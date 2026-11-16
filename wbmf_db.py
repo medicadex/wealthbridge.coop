@@ -17,6 +17,7 @@ import hashlib
 import secrets
 import time
 import urllib.parse
+import logging
 from threading import Lock
 from decimal import Decimal
 from datetime import datetime, date, timedelta
@@ -34,6 +35,7 @@ except ImportError:
 
 # Load environment configuration from .env file
 load_dotenv(override=True)
+logger = logging.getLogger("wealthbridge_db")
 
 # -----------------------------------------------------------------------------
 # CRYPTOGRAPHIC PASSWORD HASHING (PBKDF2-HMAC-SHA256)

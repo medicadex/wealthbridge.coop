@@ -2988,6 +2988,24 @@
                   </button>
                 </div>
 
+                <!-- Loan Applications View Filter (Active vs. Cancelled/Archived) -->
+                <div class="flex flex-wrap items-center justify-between gap-3 pt-1 pb-2">
+                  <div class="inline-flex p-1 bg-slate-100 rounded-xl border border-slate-200 text-xs font-semibold shadow-inner">
+                    <button type="button" id="tab-loans-active" onclick="switchLoanApplicationsTab('active')" class="px-3.5 py-1.5 rounded-lg transition bg-white text-wmcNavy-950 shadow-xs font-bold flex items-center gap-1.5">
+                      <span>⚡ Active &amp; In-Review</span>
+                      <span id="loans-count-active" class="px-1.5 py-0.2 bg-emerald-100 text-emerald-800 text-[10px] rounded-full font-mono">0</span>
+                    </button>
+                    <button type="button" id="tab-loans-archived" onclick="switchLoanApplicationsTab('archived')" class="px-3.5 py-1.5 rounded-lg transition text-slate-500 hover:text-slate-800 flex items-center gap-1.5">
+                      <span>🗄️ Cancelled / Archived</span>
+                      <span id="loans-count-archived" class="px-1.5 py-0.2 bg-slate-200 text-slate-700 text-[10px] rounded-full font-mono">0</span>
+                    </button>
+                    <button type="button" id="tab-loans-all" onclick="switchLoanApplicationsTab('all')" class="px-3.5 py-1.5 rounded-lg transition text-slate-500 hover:text-slate-800 flex items-center gap-1.5">
+                      <span>📑 All</span>
+                      <span id="loans-count-all" class="px-1.5 py-0.2 bg-slate-200 text-slate-700 text-[10px] rounded-full font-mono">0</span>
+                    </button>
+                  </div>
+                </div>
+
                 <div id="member-loans-list" class="space-y-4">
                   <div class="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-400">
                     Loading your loan applications...
@@ -9004,7 +9022,7 @@
 
 
 
-  <script src="app.js?v=20261116-squad-01"></script>
+  <script src="app.js?v=20261116-loans-01"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER

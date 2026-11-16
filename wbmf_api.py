@@ -1732,6 +1732,42 @@ def get_member_kyc_compulsory_status(member_id: int, user: Dict[str, Any] = Depe
 
 
 # -----------------------------------------------------------------------------
+# FINANCIAL HEALTH & NET WORTH SUITE ENDPOINTS
+# -----------------------------------------------------------------------------
+@app.get("/api/members/{member_id}/financial-health")
+def get_member_financial_health_endpoint(
+    member_id: int,
+    fiscal_year: Optional[int] = Query(None, description="Fiscal year (Oct-Sep), e.g. 2027"),
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Calculates member Net Worth (exit takeaway valuation) and 12-Month Fiscal Consistency Matrix.
+    Accessible by the member themselves or authorized executive officers.
+    """
+    try:
+        is_self = (int(member_id) == int(user.get("id", 0)))
+        is_privileged = bool(
+            user.get("is_executive") 
+            or "view_all_members" in user.get("permissions", []) 
+            or "manage_members" in user.get("permissions", [])
+            or "manage_finances" in user.get("permissions", [])
+        )
+        if not is_self and not is_privileged:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, 
+                detail="Access denied. You may only view your own financial health standing."
+            )
+        data = db.get_member_financial_health(member_id=member_id, fiscal_year=fiscal_year)
+        return {"status": "success", "data": data}
+    except HTTPException:
+        raise
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to load financial health: {str(e)[:200]}")
+
+
+# -----------------------------------------------------------------------------
 # MONTHLY PAYMENT ADVICE & WATERFALL AUTO-DISTRIBUTION ENDPOINTS
 # -----------------------------------------------------------------------------
 @app.get("/api/members/{member_id}/payment-advice/current")

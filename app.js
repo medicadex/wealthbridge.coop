@@ -629,10 +629,8 @@ function wmcInitAllTables() {
     "mgmt-members-tbody",
     "admin-ledgers-tbody",
     "advice-breakdown-tbody",
-    "member-loans-list",
     "rbac-roles-grid",
-    "admin-target-categories-grid",
-    "incoming-guarantor-requests-list"
+    "admin-target-categories-grid"
   ];
 
   tableIds.forEach(id => {
@@ -1880,16 +1878,32 @@ function populateProfilePageData() {
 }
 window.populateProfilePageData = populateProfilePageData;
 
-function loadLoansPageData() {
+async function loadLoansPageData() {
   if (!currentUser) return;
   const loanLimitEl = document.getElementById("loans-stat-loan-limit");
   const statLoanLimit = document.getElementById("stat-loan-limit");
 
-  if (loanLimitEl && statLoanLimit) {
-    loanLimitEl.textContent = statLoanLimit.textContent;
+  if (cachedStatement) {
+    const totalSavings = parseFloat(cachedStatement.total_savings_balance_ngn || 0);
+    const loanCap = parseFloat(cachedStatement.max_ordinary_loan_capacity_ngn || totalSavings * 2);
+    if (loanLimitEl) loanLimitEl.textContent = "₦" + loanCap.toLocaleString(undefined, { minimumFractionDigits: 2 });
+  } else if (statLoanLimit && statLoanLimit.textContent && statLoanLimit.textContent !== "₦0.00") {
+    if (loanLimitEl) loanLimitEl.textContent = statLoanLimit.textContent;
+  } else if (currentUser.id) {
+    fetch(`${API_BASE_URL}/members/${currentUser.id}/statement`, { headers: { ...getAuthHeaders() } })
+      .then(r => r.json())
+      .then(stmt => {
+        cachedStatement = stmt;
+        renderMemberStatement(stmt);
+      })
+      .catch(e => console.warn("Notice: statement fetch in loans:", e));
   }
-  loadMemberLoanApplications();
-  loadIncomingGuarantorRequests();
+
+  // Load loans and guarantor requests concurrently for fastest rendering
+  await Promise.allSettled([
+    loadMemberLoanApplications(),
+    loadIncomingGuarantorRequests()
+  ]);
 }
 window.loadLoansPageData = loadLoansPageData;
 
@@ -2043,6 +2057,8 @@ function renderMemberStatement(stmt) {
 
   const loanLimitEl = document.getElementById("stat-loan-limit");
   if (loanLimitEl) loanLimitEl.textContent = "₦" + loanCap.toLocaleString(undefined, { minimumFractionDigits: 2 });
+  const loansPageLimitEl = document.getElementById("loans-stat-loan-limit");
+  if (loansPageLimitEl) loansPageLimitEl.textContent = "₦" + loanCap.toLocaleString(undefined, { minimumFractionDigits: 2 });
   const welEl = document.getElementById("stat-welfare");
   if (welEl) welEl.textContent = "₦" + welfarePaid.toLocaleString(undefined, { minimumFractionDigits: 2 });
   const welMoEl = document.getElementById("stat-welfare-months");
@@ -8052,6 +8068,228 @@ window.rejectApplicantDossier = rejectApplicantDossier;
 // -----------------------------------------------------------------------------
 // 2. MEMBER LOAN APPLICATIONS & PROGRESS TRACKER
 // -----------------------------------------------------------------------------
+let currentLoanApplicationsTab = "active";
+let cachedMemberLoans = [];
+
+function switchLoanApplicationsTab(tabName) {
+  currentLoanApplicationsTab = tabName;
+
+  const btnActive = document.getElementById("tab-loans-active");
+  const btnArchived = document.getElementById("tab-loans-archived");
+  const btnAll = document.getElementById("tab-loans-all");
+
+  const activeClasses = ["bg-white", "text-wmcNavy-950", "shadow-xs", "font-bold"];
+
+  [btnActive, btnArchived, btnAll].forEach(btn => {
+    if (!btn) return;
+    btn.classList.remove(...activeClasses);
+    btn.classList.remove("font-bold");
+    if (!btn.classList.contains("text-slate-500")) btn.classList.add("text-slate-500");
+  });
+
+  let targetBtn = btnActive;
+  if (tabName === "archived") targetBtn = btnArchived;
+  else if (tabName === "all") targetBtn = btnAll;
+
+  if (targetBtn) {
+    targetBtn.classList.remove("text-slate-500");
+    targetBtn.classList.add(...activeClasses);
+  }
+
+  renderMemberLoanApplications();
+}
+window.switchLoanApplicationsTab = switchLoanApplicationsTab;
+
+function renderMemberLoanApplications() {
+  const container = document.getElementById("member-loans-list");
+  if (!container) return;
+
+  const loans = cachedMemberLoans || [];
+
+  // Filter based on selected tab
+  let filtered = [];
+  if (currentLoanApplicationsTab === "active") {
+    filtered = loans.filter(l => l.status !== "CANCELLED" && l.status !== "WITHDRAWN");
+  } else if (currentLoanApplicationsTab === "archived") {
+    filtered = loans.filter(l => l.status === "CANCELLED" || l.status === "WITHDRAWN");
+  } else {
+    filtered = loans;
+  }
+
+  if (filtered.length === 0) {
+    if (currentLoanApplicationsTab === "archived") {
+      container.innerHTML = `
+        <div class="p-8 rounded-2xl bg-slate-50 border border-slate-200 text-center space-y-3">
+          <span class="text-3xl">🗄️</span>
+          <h4 class="font-bold text-slate-700 text-sm">No Cancelled or Archived Applications</h4>
+          <p class="text-xs text-slate-500 max-w-md mx-auto">
+            You currently have no cancelled or withdrawn loan applications on file. All historical cancellations are archived here for statutory recordkeeping.
+          </p>
+        </div>
+      `;
+    } else {
+      container.innerHTML = `
+        <div class="p-8 rounded-2xl bg-slate-50 border border-slate-200 text-center space-y-3">
+          <span class="text-3xl">🤝</span>
+          <h4 class="font-bold text-slate-700 text-sm">${currentLoanApplicationsTab === 'active' ? 'No Active Loan Applications' : 'No Loan Applications on File'}</h4>
+          <p class="text-xs text-slate-500 max-w-md mx-auto">
+            ${currentLoanApplicationsTab === 'active' ? 'You currently have no active or pending loan requests in progress. Qualified cooperators can apply for statutory credit facilities governed by Cooperative Bye-Laws.' : 'You currently have no loan applications on file.'}
+          </p>
+          <button onclick="openLoanModal()" class="px-4 py-2 rounded-xl btn-primary font-bold text-xs shadow-md">
+            Apply for Loan Facility
+          </button>
+        </div>
+      `;
+    }
+    return;
+  }
+
+  container.innerHTML = filtered.map(l => {
+    const pct = l.approval_level_percent || 0;
+    const isDeclined = l.status === "DECLINED";
+    const isAppealed = l.status === "APPEALED" || l.has_pending_appeal;
+    const isApproved = l.status === "ACTIVE";
+    const isCancelled = l.status === "CANCELLED" || l.status === "WITHDRAWN";
+    const tenure = l.tenure_months || l.repayment_months || 6;
+    const monthly = l.monthly_installment || l.monthly_repayment_ngn || 0;
+    const prodName = l.product_name || "Ordinary loan (*2 of savings)";
+
+    const guarantorsHtml = (l.guarantors && l.guarantors.length > 0)
+      ? `<div class="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5 pt-1">
+           <span class="font-bold text-slate-700">Guarantor(s):</span>
+           ${l.guarantors.map(g => `<span class="bg-indigo-50/70 text-indigo-900 px-2 py-0.5 rounded-md border border-indigo-200 font-mono text-[10px]">👤 ${g.first_name} ${g.last_name} (₦${parseFloat(g.guaranteed_amount).toLocaleString()})</span>`).join("")}
+         </div>`
+      : "";
+
+    // Action buttons based on statutory rule:
+    let actionButtonsHtml = "";
+    if (isCancelled) {
+      actionButtonsHtml = `<div class="text-xs text-slate-400 font-semibold italic pt-2 border-t border-slate-100 flex items-center justify-between">
+        <span>Application Cancelled &bull; Archived for Recordkeeping</span>
+        <button type="button" onclick="openLoanModal()" class="px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition">Apply Fresh Loan</button>
+      </div>`;
+    } else if (!isDeclined && pct === 0 && l.status === "PENDING") {
+      actionButtonsHtml = `
+        <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onclick="openModifyLoanModal(${l.id}, ${l.principal_amount}, ${tenure}, '${(l.purpose_narration || '').replace(/'/g, "\'")}', ${l.product_id || 1})" class="px-3.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold transition flex items-center gap-1 active:scale-95">
+            <span>✏️</span>
+            <span>Modify Request</span>
+          </button>
+          <button type="button" onclick="cancelLoanRequest(${l.id})" class="px-3.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-xs font-bold transition flex items-center gap-1 active:scale-95">
+            <span>🗑️</span>
+            <span>Cancel Request</span>
+          </button>
+        </div>
+      `;
+    } else if (!isDeclined && pct >= 33) {
+      actionButtonsHtml = `
+        <div class="text-[11px] font-bold text-slate-400 pt-2 border-t border-slate-100 flex items-center gap-1.5">
+          <span>🔒</span>
+          <span>Committee review passed (${pct}% in pipeline) &bull; Modifications locked</span>
+        </div>
+      `;
+    } else if (isDeclined) {
+      actionButtonsHtml = `
+        <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onclick="openModifyLoanModal(${l.id}, ${l.principal_amount}, ${tenure}, '${(l.purpose_narration || '').replace(/'/g, "\'")}', ${l.product_id || 1})" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md transition flex items-center gap-1.5 active:scale-95">
+            <span>✏️</span>
+            <span>Modify &amp; Resubmit</span>
+          </button>
+          <button type="button" onclick="openLoanAppealModal(${l.id}, '${l.loan_reference}', '${(l.decline_reason || '').replace(/'/g, "\'")}')" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-indigo-600 hover:from-rose-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md transition flex items-center gap-1.5 active:scale-95">
+            <span>⚖️</span>
+            <span>File Statutory Appeal</span>
+          </button>
+          <button type="button" onclick="cancelLoanRequest(${l.id})" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-bold text-xs transition flex items-center gap-1.5 active:scale-95">
+            <span>🗑️</span>
+            <span>Cancel Request</span>
+          </button>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="p-6 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="font-mono font-bold text-xs text-indigo-900 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-200">
+                ${l.loan_reference}
+              </span>
+              <span class="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">${prodName}</span>
+              <span class="text-xs text-slate-400 font-mono">Applied: ${(l.application_date || '').substring(0, 10)}</span>
+            </div>
+            <h4 class="text-base font-black text-wmcNavy-950 mt-1">
+              ₦${parseFloat(l.principal_amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              <span class="text-xs font-normal text-slate-500">over ${tenure} Months (₦${parseFloat(monthly).toLocaleString(undefined, { minimumFractionDigits: 2 })}/mo)</span>
+            </h4>
+            ${guarantorsHtml}
+          </div>
+
+          <div>
+            ${isApproved ? `
+              <span class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                ✅ 100% Disbursed &amp; Active
+              </span>
+            ` : isCancelled ? `
+              <span class="px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-300">
+                🗑️ Application Cancelled
+              </span>
+            ` : isDeclined ? `
+              <span class="px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                ❌ Application Declined
+              </span>
+            ` : isAppealed ? `
+              <span class="px-3 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-800 border border-blue-200">
+                ⚖️ Under Appeal Review (${pct}%)
+              </span>
+            ` : `
+              <span class="px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                ⏳ ${pct}% Approved &bull; In Vetting
+              </span>
+            `}
+          </div>
+        </div>
+
+        <!-- 4-Stage Approval Progress Meter -->
+        <div class="space-y-2">
+          <div class="flex justify-between items-center text-xs">
+            <span class="font-bold text-slate-700">Approval Level Progress</span>
+            <span class="font-mono font-extrabold ${pct === 100 ? 'text-emerald-600' : 'text-indigo-600'}">${pct}% / 100%</span>
+          </div>
+          <div class="w-full bg-slate-100 rounded-full h-3 overflow-hidden border border-slate-200">
+            <div class="h-3 rounded-full transition-all duration-700 ${isDeclined ? 'bg-rose-500' : isCancelled ? 'bg-slate-400' : 'bg-gradient-to-r from-amber-500 via-indigo-600 to-emerald-500'}" style="width: ${pct}%"></div>
+          </div>
+          
+          <div class="grid grid-cols-4 gap-2 text-[10px] pt-1">
+            <div class="text-center ${pct >= 0 ? 'text-slate-700 font-bold' : 'text-slate-400'}">
+              <span>0% Submitted</span>
+            </div>
+            <div class="text-center ${pct >= 33 ? 'text-indigo-600 font-bold' : 'text-slate-400'}">
+              <span>33% Committee</span>
+            </div>
+            <div class="text-center ${pct >= 66 ? 'text-indigo-600 font-bold' : 'text-slate-400'}">
+              <span>66% FinSec</span>
+            </div>
+            <div class="text-center ${pct >= 100 ? 'text-emerald-600 font-bold' : 'text-slate-400'}">
+              <span>100% Disbursed</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Purpose -->
+        <div class="text-xs text-slate-600">
+          <strong>Purpose:</strong> ${l.purpose_narration || "General Micro-Credit"}
+        </div>
+
+        <!-- Action Buttons / Modify / Cancel -->
+        ${actionButtonsHtml}
+
+      </div>
+    `;
+  }).join("");
+}
+window.renderMemberLoanApplications = renderMemberLoanApplications;
+
 async function loadMemberLoanApplications() {
   if (!currentUser || !currentUser.id) return;
   const container = document.getElementById("member-loans-list");
@@ -8063,9 +8301,22 @@ async function loadMemberLoanApplications() {
     });
     if (!res.ok) throw new Error("Could not fetch loans");
     const result = await res.json();
-    const loans = Array.isArray(result) ? result : (result.data || []);
+    cachedMemberLoans = Array.isArray(result) ? result : (result.data || []);
 
-    const pendingLoans = (loans || []).filter(l => l.status === "PENDING" || (l.status !== "DECLINED" && l.status !== "ACTIVE" && l.status !== "CANCELLED" && (l.approval_level_percent || 0) < 100));
+    const activeLoans = cachedMemberLoans.filter(l => l.status !== "CANCELLED" && l.status !== "WITHDRAWN");
+    const archivedLoans = cachedMemberLoans.filter(l => l.status === "CANCELLED" || l.status === "WITHDRAWN");
+
+    // Update tab counts
+    const countActiveEl = document.getElementById("loans-count-active");
+    if (countActiveEl) countActiveEl.textContent = activeLoans.length;
+
+    const countArchivedEl = document.getElementById("loans-count-archived");
+    if (countArchivedEl) countArchivedEl.textContent = archivedLoans.length;
+
+    const countAllEl = document.getElementById("loans-count-all");
+    if (countAllEl) countAllEl.textContent = cachedMemberLoans.length;
+
+    const pendingLoans = activeLoans.filter(l => l.status === "PENDING" || (l.status !== "DECLINED" && l.status !== "ACTIVE" && (l.approval_level_percent || 0) < 100));
     const totalPending = pendingLoans.reduce((sum, l) => sum + (parseFloat(l.principal_amount) || 0), 0);
     const pendingEl = document.getElementById("loans-stat-pending-amount");
     if (pendingEl) {
@@ -8076,164 +8327,7 @@ async function loadMemberLoanApplications() {
       pendingCountEl.textContent = `${pendingLoans.length} Pending Application${pendingLoans.length === 1 ? '' : 's'}`;
     }
 
-    if (!loans || loans.length === 0) {
-      container.innerHTML = `
-        <div class="p-8 rounded-2xl bg-slate-50 border border-slate-200 text-center space-y-3">
-          <span class="text-3xl">🤝</span>
-          <h4 class="font-bold text-slate-700 text-sm">No Active or Past Loan Applications</h4>
-          <p class="text-xs text-slate-500 max-w-md mx-auto">
-            You currently have no loan applications on file. Qualified cooperators can apply for statutory credit facilities governed by Cooperative Bye-Laws.
-          </p>
-          <button onclick="openLoanModal()" class="px-4 py-2 rounded-xl btn-primary font-bold text-xs shadow-md">
-            Apply for Loan Facility
-          </button>
-        </div>
-      `;
-      return;
-    }
-
-    container.innerHTML = loans.map(l => {
-      const pct = l.approval_level_percent || 0;
-      const isDeclined = l.status === "DECLINED";
-      const isAppealed = l.status === "APPEALED" || l.has_pending_appeal;
-      const isApproved = l.status === "ACTIVE";
-      const isCancelled = l.status === "CANCELLED";
-      const tenure = l.tenure_months || l.repayment_months || 6;
-      const monthly = l.monthly_installment || l.monthly_repayment_ngn || 0;
-      const prodName = l.product_name || "Ordinary loan (*2 of savings)";
-
-      const guarantorsHtml = (l.guarantors && l.guarantors.length > 0)
-        ? `<div class="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5 pt-1">
-             <span class="font-bold text-slate-700">Guarantor(s):</span>
-             ${l.guarantors.map(g => `<span class="bg-indigo-50/70 text-indigo-900 px-2 py-0.5 rounded-md border border-indigo-200 font-mono text-[10px]">👤 ${g.first_name} ${g.last_name} (₦${parseFloat(g.guaranteed_amount).toLocaleString()})</span>`).join("")}
-           </div>`
-        : "";
-
-      // Action buttons based on statutory rule:
-      // Can modify or cancel only if:
-      // 1) 0% (pending committee review)
-      // 2) DECLINED
-      let actionButtonsHtml = "";
-      if (isCancelled) {
-        actionButtonsHtml = `<div class="text-xs text-slate-400 font-semibold italic pt-2 border-t border-slate-100">Application Cancelled</div>`;
-      } else if (!isDeclined && pct === 0 && l.status === "PENDING") {
-        actionButtonsHtml = `
-          <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
-            <button type="button" onclick="openModifyLoanModal(${l.id}, ${l.principal_amount}, ${tenure}, '${(l.purpose_narration || '').replace(/'/g, "\\'")}', ${l.product_id || 1})" class="px-3.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold transition flex items-center gap-1 active:scale-95">
-              <span>✏️</span>
-              <span>Modify Request</span>
-            </button>
-            <button type="button" onclick="cancelLoanRequest(${l.id})" class="px-3.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-xs font-bold transition flex items-center gap-1 active:scale-95">
-              <span>🗑️</span>
-              <span>Cancel Request</span>
-            </button>
-          </div>
-        `;
-      } else if (!isDeclined && pct >= 33) {
-        actionButtonsHtml = `
-          <div class="text-[11px] font-bold text-slate-400 pt-2 border-t border-slate-100 flex items-center gap-1.5">
-            <span>🔒</span>
-            <span>Committee review passed (${pct}% in pipeline) &bull; Modifications locked</span>
-          </div>
-        `;
-      } else if (isDeclined) {
-        actionButtonsHtml = `
-          <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-            <button type="button" onclick="openModifyLoanModal(${l.id}, ${l.principal_amount}, ${tenure}, '${(l.purpose_narration || '').replace(/'/g, "\\'")}', ${l.product_id || 1})" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md transition flex items-center gap-1.5 active:scale-95">
-              <span>✏️</span>
-              <span>Modify &amp; Resubmit</span>
-            </button>
-            <button type="button" onclick="openLoanAppealModal(${l.id}, '${l.loan_reference}', '${(l.decline_reason || '').replace(/'/g, "\\'")}')" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-indigo-600 hover:from-rose-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md transition flex items-center gap-1.5 active:scale-95">
-              <span>⚖️</span>
-              <span>File Statutory Appeal</span>
-            </button>
-            <button type="button" onclick="cancelLoanRequest(${l.id})" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-bold text-xs transition flex items-center gap-1.5 active:scale-95">
-              <span>🗑️</span>
-              <span>Cancel Request</span>
-            </button>
-          </div>
-        `;
-      }
-
-      return `
-        <div class="p-6 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-4">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-            <div>
-              <div class="flex items-center gap-2">
-                <span class="font-mono font-bold text-xs text-indigo-900 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-200">
-                  ${l.loan_reference}
-                </span>
-                <span class="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">${prodName}</span>
-                <span class="text-xs text-slate-400 font-mono">Applied: ${(l.application_date || '').substring(0, 10)}</span>
-              </div>
-              <h4 class="text-base font-black text-wmcNavy-950 mt-1">
-                ₦${parseFloat(l.principal_amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                <span class="text-xs font-normal text-slate-500">over ${tenure} Months (₦${parseFloat(monthly).toLocaleString(undefined, { minimumFractionDigits: 2 })}/mo)</span>
-              </h4>
-              ${guarantorsHtml}
-            </div>
-
-            <div>
-              ${isApproved ? `
-                <span class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                  ✅ 100% Disbursed &amp; Active
-                </span>
-              ` : isCancelled ? `
-                <span class="px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-300">
-                  🗑️ Application Cancelled
-                </span>
-              ` : isDeclined ? `
-                <span class="px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-200">
-                  ❌ Application Declined
-                </span>
-              ` : isAppealed ? `
-                <span class="px-3 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-800 border border-blue-200">
-                  ⚖️ Under Appeal Review (${pct}%)
-                </span>
-              ` : `
-                <span class="px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                  ⏳ ${pct}% Approved &bull; In Vetting
-                </span>
-              `}
-            </div>
-          </div>
-
-          <!-- 4-Stage Approval Progress Meter -->
-          <div class="space-y-2">
-            <div class="flex justify-between items-center text-xs">
-              <span class="font-bold text-slate-700">Approval Level Progress</span>
-              <span class="font-mono font-extrabold ${pct === 100 ? 'text-emerald-600' : 'text-indigo-600'}">${pct}% / 100%</span>
-            </div>
-            <div class="w-full bg-slate-100 rounded-full h-3 overflow-hidden border border-slate-200">
-              <div class="h-3 rounded-full transition-all duration-700 ${isDeclined ? 'bg-rose-500' : isCancelled ? 'bg-slate-400' : 'bg-gradient-to-r from-amber-500 via-indigo-600 to-emerald-500'}" style="width: ${pct}%"></div>
-            </div>
-            
-            <div class="grid grid-cols-4 gap-2 text-[10px] pt-1">
-              <div class="text-center ${pct >= 0 ? 'text-slate-700 font-bold' : 'text-slate-400'}">
-                <span>0% Submitted</span>
-              </div>
-              <div class="text-center ${pct >= 33 ? 'text-indigo-600 font-bold' : 'text-slate-400'}">
-                <span>33% Committee</span>
-              </div>
-              <div class="text-center ${pct >= 66 ? 'text-indigo-600 font-bold' : 'text-slate-400'}">
-                <span>66% FinSec</span>
-              </div>
-              <div class="text-center ${pct >= 100 ? 'text-emerald-600 font-bold' : 'text-slate-400'}">
-                <span>100% Disbursed</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Purpose -->
-          <div class="text-xs text-slate-600">
-            <strong>Purpose:</strong> ${l.purpose_narration || "General Micro-Credit"}
-          </div>
-
-          <!-- Action Buttons / Modify / Cancel -->
-          ${actionButtonsHtml}
-
-        </div>
-      `;    }).join("");
+    renderMemberLoanApplications();
 
   } catch (err) {
     console.warn("Could not load loans:", err);
@@ -12794,13 +12888,25 @@ async function cancelLoanRequest(loanId) {
     });
     const result = await res.json();
     if (res.ok) {
-      alert("Loan application successfully cancelled.");
+      if (typeof showToast === "function") {
+        showToast("Loan application successfully cancelled and moved to archives.", "success");
+      } else {
+        alert("Loan application successfully cancelled.");
+      }
       loadMemberLoanApplications();
     } else {
-      alert(result.detail || "Could not cancel loan application.");
+      if (typeof showToast === "function") {
+        showToast(result.detail || "Could not cancel loan application.", "error");
+      } else {
+        alert(result.detail || "Could not cancel loan application.");
+      }
     }
   } catch (err) {
-    alert("Connection error while cancelling loan request.");
+    if (typeof showToast === "function") {
+      showToast("Connection error while cancelling loan request.", "error");
+    } else {
+      alert("Connection error while cancelling loan request.");
+    }
   }
 }
 window.cancelLoanRequest = cancelLoanRequest;
