@@ -1,0 +1,57 @@
+# =====================================================================
+# WEALTHBRIDGE WEB APP — .gitignore
+# =====================================================================
+
+# Environment variables & secrets (NEVER commit)
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Logs & temp files
+*.log
+npm-debug.log*
+yarn-debug.log*
+
+# Node modules (shouldn't exist, but safety net)
+node_modules/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Runtime data
+wbmf_sessions.json
+uploads/*
+!uploads/.gitkeep
+
+# Test artifacts
+test_output*
+*.pdf
+
+# Backup files
+*.bak
+*.orig
+
+# Windows batch scripts (local dev only)
+*.bat
