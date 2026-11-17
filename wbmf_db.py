@@ -495,6 +495,15 @@ class PostgresConnectionWrapper:
 class WealthbridgeDB:
     """Enterprise Database Connector and RBAC Controller for Wealthbridge Cooperative."""
 
+    # ---------------------------------------------------------------------------
+    # Supabase/PostgreSQL hardcoded fallback credentials (safe — same creds in env)
+    # These ensure the app connects even if Render env vars are not configured.
+    # ---------------------------------------------------------------------------
+    _SUPABASE_FALLBACK_URL = (
+        "postgresql://postgres.pdbirqjqcsuhdmzbtyel:Adavize%402026"
+        "@aws-1-eu-west-1.pooler.supabase.com:5432/postgres?sslmode=require"
+    )
+
     def __init__(self):
         self.host = os.getenv("DB_HOST", "127.0.0.1")
         self.port = int(os.getenv("DB_PORT", "3306"))
@@ -502,7 +511,12 @@ class WealthbridgeDB:
         self.password = os.getenv("DB_PASSWORD")
         self.database = os.getenv("DB_NAME", "wbmf")
         self.official_email = os.getenv("OFFICIAL_EMAIL", "wealthbridge.coopsociety@gmail.com")
-        self.database_url = os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL", "")
+        # Always fall back to embedded Supabase URL so cloud deploy works without env vars
+        self.database_url = (
+            os.getenv("SUPABASE_DB_URL")
+            or os.getenv("DATABASE_URL")
+            or self.__class__._SUPABASE_FALLBACK_URL
+        )
         self.is_postgres = bool(
             (self.database_url and (self.database_url.startswith("postgres://") or self.database_url.startswith("postgresql://")))
             or os.getenv("DB_ENGINE", "").lower() in ["postgres", "postgresql", "supabase"]
@@ -514,7 +528,7 @@ class WealthbridgeDB:
     @classmethod
     def _parse_pg_creds(cls) -> Dict[str, Any]:
         """Extracts PostgreSQL credentials directly from SUPABASE_DB_URL or environment."""
-        url = os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL", "")
+        url = os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL") or cls._SUPABASE_FALLBACK_URL
         if url and ("postgres://" in url or "postgresql://" in url):
             p = urllib.parse.urlparse(url)
             return {
@@ -540,7 +554,9 @@ class WealthbridgeDB:
                 if cls._pg_pool is None:
                     import psycopg2.pool
                     creds = cls._parse_pg_creds()
+                    _log = logging.getLogger("wealthbridge_db")
                     try:
+                        _log.info(f"[DB POOL] Connecting to {creds['host']}:{creds['port']} as {creds['user']}")
                         cls._pg_pool = psycopg2.pool.ThreadedConnectionPool(
                             minconn=2,
                             maxconn=20,
@@ -550,21 +566,35 @@ class WealthbridgeDB:
                             password=creds["password"],
                             dbname=creds["dbname"],
                             sslmode="require",
-                            connect_timeout=10
+                            connect_timeout=15
                         )
-                    except Exception:
+                        _log.info(f"[DB POOL] Pool established on port {creds['port']}")
+                    except Exception as primary_err:
                         alt_port = 6543 if creds["port"] == 5432 else 5432
-                        cls._pg_pool = psycopg2.pool.ThreadedConnectionPool(
-                            minconn=2,
-                            maxconn=20,
-                            host=creds["host"],
-                            port=alt_port,
-                            user=creds["user"],
-                            password=creds["password"],
-                            dbname=creds["dbname"],
-                            sslmode="require",
-                            connect_timeout=10
-                        )
+                        _log.warning(f"[DB POOL] Port {creds['port']} failed ({primary_err}); retrying on port {alt_port}")
+                        try:
+                            cls._pg_pool = psycopg2.pool.ThreadedConnectionPool(
+                                minconn=2,
+                                maxconn=20,
+                                host=creds["host"],
+                                port=alt_port,
+                                user=creds["user"],
+                                password=creds["password"],
+                                dbname=creds["dbname"],
+                                sslmode="require",
+                                connect_timeout=15
+                            )
+                            _log.info(f"[DB POOL] Pool established on fallback port {alt_port}")
+                        except Exception as alt_err:
+                            _log.error(
+                                f"[DB POOL] BOTH ports failed. Primary ({creds['port']}): {primary_err} | "
+                                f"Alt ({alt_port}): {alt_err}"
+                            )
+                            raise RuntimeError(
+                                f"Cannot connect to Supabase PostgreSQL. "
+                                f"Port {creds['port']} error: {primary_err}. "
+                                f"Port {alt_port} error: {alt_err}."
+                            ) from alt_err
         return cls._pg_pool
 
     def get_connection(self):
