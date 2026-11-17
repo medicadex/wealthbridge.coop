@@ -55,3 +55,7 @@ test_output*
 
 # Windows batch scripts (local dev only)
 *.bat
+
+# Temporary scratch directory
+scratch/
+
