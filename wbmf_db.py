@@ -23,8 +23,14 @@ from decimal import Decimal
 from datetime import datetime, date, timedelta
 from typing import Dict, List, Any, Optional
 from dotenv import load_dotenv
-import mysql.connector
-from mysql.connector import errorcode
+try:
+    import mysql.connector
+    from mysql.connector import errorcode
+    MYSQL_AVAILABLE = True
+except ImportError:
+    mysql = None
+    errorcode = None
+    MYSQL_AVAILABLE = False
 
 try:
     import psycopg2
@@ -588,6 +594,8 @@ class WealthbridgeDB:
                 return PostgresConnectionWrapper(raw_conn)
 
         # Fallback to MySQL
+        if not MYSQL_AVAILABLE or mysql is None:
+            raise RuntimeError("mysql-connector-python is not installed. For cloud deployment with Supabase, set DB_ENGINE=supabase in your environment variables.")
         if not self.password:
             raise RuntimeError("DB_PASSWORD must be set in the environment.")
         try:
