@@ -139,6 +139,19 @@ function getAuthHeaders() {
 }
 window.getAuthHeaders = getAuthHeaders;
 
+// Centralized authenticated fetch helper
+async function authenticatedFetch(url, options = {}) {
+  // Normalize double /api/api/ if present
+  let cleanUrl = typeof url === "string" ? url.replace(/\/api\/api\//g, "/api/") : url;
+  const token = localStorage.getItem("wmc_token") || localStorage.getItem("token") || localStorage.getItem("wbmf_session_token");
+  const headers = new Headers(options.headers || {});
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  return fetch(cleanUrl, { ...options, headers });
+}
+window.authenticatedFetch = authenticatedFetch;
+
 // Centralized authenticated file download helper (Bearer token in header, Blob URL download)
 async function downloadAuthenticatedFile(url, suggestedFilename) {
   try {
@@ -13970,7 +13983,7 @@ window.filterByeLaws = filterByeLaws;
 // =============================================================================
 async function loadCooperativeBankAccounts() {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/cooperative-bank-accounts`);
+    const res = await fetch(`${API_BASE_URL}/cooperative-bank-accounts`);
     const data = await res.json();
     if (data.status === "success" && data.data) {
       cachedCoopBankAccounts = data.data;
@@ -14065,7 +14078,7 @@ async function loadAdminCooperativeBankAccounts() {
   tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-slate-400">Loading bank accounts...</td></tr>`;
 
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/admin/cooperative-bank-accounts`);
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/cooperative-bank-accounts`);
     const data = await res.json();
     if (data.status === "success" && data.data) {
       if (data.data.length === 0) {
@@ -14129,7 +14142,7 @@ async function handleCoopBankAccountSubmit(e) {
   const isPrimary = document.getElementById("coop-bank-is-primary").checked;
 
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/admin/cooperative-bank-accounts`, {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/cooperative-bank-accounts`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -14152,14 +14165,15 @@ async function handleCoopBankAccountSubmit(e) {
       showToast(data.detail || "Failed to add bank account", "error");
     }
   } catch (err) {
-    showToast("Network error saving bank account", "error");
+    console.error("Cooperative bank account submit error:", err);
+    showToast("Network error saving bank account: " + (err.message || err), "error");
   }
 }
 window.handleCoopBankAccountSubmit = handleCoopBankAccountSubmit;
 
 async function setCoopBankAccountPrimary(accId) {
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/admin/cooperative-bank-accounts/${accId}`, {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/cooperative-bank-accounts/${accId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ is_primary: true })
@@ -14177,7 +14191,7 @@ window.setCoopBankAccountPrimary = setCoopBankAccountPrimary;
 
 async function toggleCoopBankAccountStatus(accId, newStatus) {
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/admin/cooperative-bank-accounts/${accId}`, {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/cooperative-bank-accounts/${accId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ is_active: newStatus })
@@ -14196,7 +14210,7 @@ window.toggleCoopBankAccountStatus = toggleCoopBankAccountStatus;
 async function deleteCoopBankAccount(accId) {
   if (!confirm("Are you sure you want to delete this bank account?")) return;
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/admin/cooperative-bank-accounts/${accId}`, {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/cooperative-bank-accounts/${accId}`, {
       method: "DELETE"
     });
     if (res.ok) {
@@ -14220,7 +14234,7 @@ async function loadAdminCompulsoryDues() {
   tbody.innerHTML = `<tr><td colspan="8" class="p-4 text-center text-slate-400">Loading compulsory dues...</td></tr>`;
 
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/admin/compulsory-dues`);
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/compulsory-dues`);
     const data = await res.json();
     if (data.status === "success" && data.data) {
       if (data.data.length === 0) {
@@ -14285,7 +14299,7 @@ async function handleCompulsoryDueSubmit(e) {
   const desc = document.getElementById("compulsory-due-desc").value.trim();
 
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/admin/compulsory-dues`, {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/compulsory-dues`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -14315,7 +14329,7 @@ window.handleCompulsoryDueSubmit = handleCompulsoryDueSubmit;
 
 async function toggleCompulsoryDueStatus(dueId, newStatus) {
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/admin/compulsory-dues/${dueId}`, {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/compulsory-dues/${dueId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: newStatus })
@@ -14343,7 +14357,7 @@ async function loadVerifiedRemittancesTable() {
 
   try {
     // Fetch latest verified transactions with distributions
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/transactions?limit=50`);
+    const res = await authenticatedFetch(`${API_BASE_URL}/transactions?limit=50`);
     const data = await res.json();
     const txs = Array.isArray(data) ? data : (data.data || []);
 
@@ -14400,7 +14414,7 @@ async function prepareAndOpenRedistribution(ref, memberCode, memberName, totalPa
   let alloc = { savings: totalPaid, shares: 0, welfare: 0, admin: 0, loan: 0, fines: 0 };
 
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/members/${memberId}/unified-ledger`);
+    const res = await authenticatedFetch(`${API_BASE_URL}/members/${memberId}/unified-ledger`);
     const d = await res.json();
     if (d.status === "success" && d.data && d.data.entries) {
       const match = d.data.entries.find(e => e.transaction_ref === ref || e.channel_reference === ref);
@@ -14489,7 +14503,7 @@ async function handleRedistributeRemittanceSubmit(e) {
   const reason = document.getElementById("redist-reason").value.trim();
 
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/admin/remittances/${distId}/redistribute`, {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/remittances/${distId}/redistribute`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -14536,7 +14550,7 @@ async function loadMemberUnifiedLedger(memberId) {
   tbody.innerHTML = `<tr><td colspan="7" class="p-4 text-center text-slate-400">Loading consolidated member ledger...</td></tr>`;
 
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/members/${mId}/unified-ledger`);
+    const res = await authenticatedFetch(`${API_BASE_URL}/members/${mId}/unified-ledger`);
     const data = await res.json();
 
     if (data.status === "success" && data.data) {
