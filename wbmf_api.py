@@ -15,6 +15,10 @@ import json
 import secrets
 import logging
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+)
 logger = logging.getLogger('wealthbridge_api')
 DEFAULT_INITIAL_PASSWORD = 'Wealthbridge@2026'
 import time
@@ -77,8 +81,44 @@ db = WealthbridgeDB()
 def startup_event():
     try:
         db.ensure_super_admin_exists()
+        logger.info("[STARTUP] Super admin verified OK.")
     except Exception as e:
         logger.warning(f"[STARTUP] Super admin verification notice: {e}")
+
+@app.get("/health")
+def health_check():
+    """
+    Diagnostic endpoint — returns DB connectivity status.
+    Safe to call without authentication. Used to verify Render deployment health.
+    """
+    import os
+    db_url_set = bool(os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL"))
+    db_engine = os.getenv("DB_ENGINE", "(not set)")
+    try:
+        conn = db.get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) FROM admin_users")
+        row = cur.fetchone()
+        conn.close()
+        admin_count = row[0] if row else 0
+        return {
+            "status": "ok",
+            "db_connected": True,
+            "admin_users": admin_count,
+            "db_url_env_set": db_url_set,
+            "db_engine_env": db_engine,
+            "is_postgres": db.is_postgres,
+        }
+    except Exception as e:
+        logger.error(f"[HEALTH] DB check failed: {e}", exc_info=True)
+        return {
+            "status": "error",
+            "db_connected": False,
+            "error": str(e),
+            "db_url_env_set": db_url_set,
+            "db_engine_env": db_engine,
+            "is_postgres": db.is_postgres,
+        }
 
 bearer_scheme = HTTPBearer(auto_error=False)
 SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", "28800"))
