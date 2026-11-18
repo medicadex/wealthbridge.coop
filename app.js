@@ -17,7 +17,7 @@ var EXECUTIVE_DESKS = {
     icon: "🏛️",
     subtabs: [
       { key: "fin", label: "💰 Financial Secretary Desk" },
-      { key: "polaris", label: "🏛️ Polaris Manual Verifications", badgeId: "tab-polaris-badge" },
+      { key: "polaris", label: "💳 Remittance & Inward Payments Desk", badgeId: "tab-polaris-badge" },
       { key: "reconciliation", label: "📑 Bank Statement Reconciliation", badgeId: "tab-reconciliation-badge" }
     ]
   },
@@ -8792,51 +8792,71 @@ async function handleManualBankPaymentSubmit(e) {
 }
 window.handleManualBankPaymentSubmit = handleManualBankPaymentSubmit;
 
-async function loadPendingManualPayments() {
+// =========================================================================
+// SIMPLIFIED REMITTANCE & INWARD UPLOADS WORKFLOW
+// =========================================================================
+
+window.cachedInwardUploads = [];
+window.activeRemittanceAdvice = null;
+
+async function loadInwardUploadsQueue() {
   const tbody = document.getElementById("pending-manual-payments-tbody");
   if (!tbody) return;
 
   try {
-    const res = await fetch(`${API_BASE_URL}/admin/manual-payments/pending`);
-    if (!res.ok) throw new Error("Could not load pending manual payments");
-    const payments = await res.json();
+    const res = await authenticatedFetch(`${API_BASE_URL}/treasury/inward-uploads`);
+    if (!res.ok) throw new Error("Could not load inward upload queue");
+    const json = await res.json();
+    const payments = json.data || [];
+    window.cachedInwardUploads = payments;
 
     const countBadge = document.getElementById("exec-pending-payments-count");
     const tabBadge = document.getElementById("tab-polaris-badge");
-    if (countBadge) countBadge.textContent = `${payments.length} Pending Transfers`;
+    if (countBadge) countBadge.textContent = `${payments.length} Uploaded`;
     if (tabBadge) tabBadge.textContent = payments.length;
 
     if (!payments || payments.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-slate-400">✅ All Polaris manual bank transfers reconciled! No pending items.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-slate-400">✅ All inward payments &amp; member upload proofs have been reconciled!</td></tr>`;
       return;
     }
 
     tbody.innerHTML = payments.map(p => {
       const amount = parseFloat(p.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 });
+      const receiptLink = p.receipt_url ? `
+        <a href="${p.receipt_url}" target="_blank" class="px-2.5 py-1 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 hover:underline text-[10px] font-bold inline-flex items-center gap-1">
+          <span>🧾</span><span>View Proof</span>
+        </a>
+      ` : '<span class="text-slate-400 text-[10px]">No file</span>';
+
       return `
         <tr class="hover:bg-slate-50 transition border-b border-slate-100">
-          <td class="p-3 font-mono font-bold text-amber-900">${p.payment_reference}</td>
+          <td class="p-3">
+            <span class="font-mono font-bold text-amber-900 block text-xs">${p.payment_reference || 'N/A'}</span>
+            <span class="text-[10px] text-slate-500">${(p.payment_date || '').substring(0, 10)}</span>
+          </td>
           <td class="p-3 font-bold text-slate-900">
-            <div>${p.first_name} ${p.last_name}</div>
+            <div>${p.member_name}</div>
             <span class="text-[10px] font-mono text-slate-400">${p.member_code}</span>
           </td>
           <td class="p-3">
-            <div class="font-bold text-emerald-700">₦${amount}</div>
-            <div class="text-[10px] text-slate-500">${(p.payment_date || '').substring(0, 10)}</div>
+            <div class="font-bold text-emerald-700 text-sm">₦${amount}</div>
           </td>
-          <td class="p-3 font-mono text-slate-700">${p.bank_reference || 'N/A'}</td>
+          <td class="p-3 text-slate-700 font-semibold text-[11px]">
+            ${p.bank_name || 'Polaris Bank Limited'}
+          </td>
           <td class="p-3">
-            ${p.receipt_document_url ? `
-              <a href="${p.receipt_document_url}" target="_blank" class="px-2.5 py-1 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 hover:underline text-[10px] font-bold inline-flex items-center gap-1">
-                <span>🧾</span><span>View Receipt</span>
-              </a>
-            ` : '<span class="text-slate-400 text-[10px]">No file</span>'}
+            ${receiptLink}
+          </td>
+          <td class="p-3">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+              UPLOADED
+            </span>
           </td>
           <td class="p-3 text-right space-x-1">
-            <button onclick="verifyManualBankPayment(${p.id})" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] transition shadow-sm">
-              ✅ Verify &amp; Waterfall
+            <button onclick="openSimplifiedRemittanceModalFromQueue(${p.id})" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm transition active:scale-95 inline-flex items-center gap-1">
+              <span>⚡ Open &amp; Allocate</span>
             </button>
-            <button onclick="rejectManualBankPayment(${p.id})" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-rose-100 hover:text-rose-700 text-slate-700 font-bold text-[10px] transition">
+            <button onclick="rejectManualBankPayment(${p.id})" class="px-2 py-1.5 rounded-xl bg-slate-200 hover:bg-rose-100 hover:text-rose-700 text-slate-700 font-bold text-[10px] transition">
               Reject
             </button>
           </td>
@@ -8845,11 +8865,403 @@ async function loadPendingManualPayments() {
     }).join("");
 
   } catch (err) {
-    console.warn("Could not load manual payments:", err);
-    tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-rose-500">Error loading pending payments queue.</td></tr>`;
+    console.warn("Could not load inward upload queue:", err);
+    tbody.innerHTML = `<tr><td colspan="7" class="p-4 text-center text-rose-500">Error loading inward uploads queue.</td></tr>`;
   }
 }
-window.loadPendingManualPayments = loadPendingManualPayments;
+window.loadInwardUploadsQueue = loadInwardUploadsQueue;
+window.loadPendingManualPayments = loadInwardUploadsQueue;
+
+async function populateRemittanceBankSources() {
+  const sel = document.getElementById("remit-source");
+  if (!sel) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/cooperative-bank-accounts`);
+    if (res.ok) {
+      const data = await res.json();
+      const banks = data.data || [];
+      let opts = '';
+      if (banks.length > 0) {
+        banks.forEach(b => {
+          opts += `<option value="${b.bank_name} - ${b.account_number}">${b.bank_name} - ${b.account_number} (${b.account_name})</option>`;
+        });
+      } else {
+        opts += `<option value="Polaris Bank Limited - 1140591312">Polaris Bank Limited - 1140591312</option>`;
+      }
+      opts += `<option value="INTERNAL_TRANSFER">Internal Transfer / Cash Clearing</option>`;
+      sel.innerHTML = opts;
+    }
+  } catch (e) {
+    console.warn("Error fetching coop bank accounts:", e);
+  }
+}
+
+async function populateRemittanceMembersDropdown(selectedMemberId) {
+  const sel = document.getElementById("remit-member");
+  if (!sel) return;
+  sel.innerHTML = '<option value="">Loading members...</option>';
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/members`);
+    if (res.ok) {
+      const mems = await res.json();
+      let html = '<option value="">-- Choose Cooperator --</option>';
+      (mems || []).forEach(m => {
+        const isSel = selectedMemberId && (m.id === parseInt(selectedMemberId)) ? 'selected' : '';
+        html += `<option value="${m.id}" ${isSel}>${m.member_code} - ${m.first_name} ${m.last_name} (${m.status})</option>`;
+      });
+      sel.innerHTML = html;
+    }
+  } catch (e) {
+    console.warn("Error populating members:", e);
+    sel.innerHTML = '<option value="">Error loading members</option>';
+  }
+}
+
+async function openSimplifiedRemittanceModal(prefillData = null) {
+  const modal = document.getElementById("modal-simplified-remittance");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  modal.style.display = "flex";
+
+  await populateRemittanceBankSources();
+  await populateRemittanceMembersDropdown(prefillData ? prefillData.member_id : null);
+
+  const todayStr = new Date().toISOString().substring(0, 10);
+  document.getElementById("remit-date").value = todayStr;
+  document.getElementById("remit-type").value = "CREDIT";
+  document.getElementById("remit-linked-payment-id").value = "";
+  document.getElementById("remit-total-amount").value = "";
+  document.getElementById("remit-reference").value = "";
+  document.getElementById("remit-narration").value = "";
+
+  const previewBox = document.getElementById("remit-receipt-preview-box");
+  if (previewBox) previewBox.classList.add("hidden");
+
+  if (prefillData) {
+    document.getElementById("remit-linked-payment-id").value = prefillData.id || "";
+    document.getElementById("remit-total-amount").value = prefillData.amount || "";
+    document.getElementById("remit-date").value = (prefillData.payment_date || todayStr).substring(0, 10);
+    document.getElementById("remit-reference").value = prefillData.payment_reference || "";
+    document.getElementById("remit-narration").value = prefillData.narration || `Remittance reconciliation for ${prefillData.member_name}`;
+
+    if (prefillData.receipt_url && previewBox) {
+      previewBox.classList.remove("hidden");
+      const fn = document.getElementById("remit-receipt-filename");
+      const lk = document.getElementById("remit-receipt-link");
+      if (fn) fn.textContent = prefillData.receipt_url.split("/").pop();
+      if (lk) lk.href = prefillData.receipt_url;
+    }
+
+    if (prefillData.member_id) {
+      document.getElementById("remit-member").value = prefillData.member_id;
+      await handleRemittanceMemberChange();
+      handleAutoShareRemittance();
+    }
+  } else {
+    document.getElementById("remit-allocation-tbody").innerHTML = `
+      <tr><td colspan="4" class="p-4 text-center text-slate-400">Select a member to load their active payment advice...</td></tr>
+    `;
+    recalculateRemittanceBalance();
+  }
+}
+window.openSimplifiedRemittanceModal = openSimplifiedRemittanceModal;
+
+function openSimplifiedRemittanceModalFromQueue(paymentId) {
+  const p = (window.cachedInwardUploads || []).find(item => item.id === paymentId);
+  if (!p) {
+    alert("Payment record not found in cache. Refreshing queue...");
+    loadInwardUploadsQueue();
+    return;
+  }
+  openSimplifiedRemittanceModal(p);
+}
+window.openSimplifiedRemittanceModalFromQueue = openSimplifiedRemittanceModalFromQueue;
+
+function closeSimplifiedRemittanceModal() {
+  const modal = document.getElementById("modal-simplified-remittance");
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.style.display = "none";
+  }
+}
+window.closeSimplifiedRemittanceModal = closeSimplifiedRemittanceModal;
+
+function handleRemittanceTypeChange() {
+  const type = document.getElementById("remit-type").value;
+  const adviceContainer = document.getElementById("remit-advice-container");
+  if (type === "DEBIT") {
+    if (adviceContainer) adviceContainer.classList.add("hidden");
+  } else {
+    if (adviceContainer) adviceContainer.classList.remove("hidden");
+  }
+  recalculateRemittanceBalance();
+}
+window.handleRemittanceTypeChange = handleRemittanceTypeChange;
+
+function handleRemittanceAmountInput(e) {
+  let val = e.target.value;
+  if (typeof val === "string" && val.trim().startsWith("-")) {
+    document.getElementById("remit-type").value = "DEBIT";
+    e.target.value = val.replace("-", "").trim();
+    handleRemittanceTypeChange();
+    return;
+  }
+  recalculateRemittanceBalance();
+}
+window.handleRemittanceAmountInput = handleRemittanceAmountInput;
+
+async function handleRemittanceMemberChange() {
+  const memberId = document.getElementById("remit-member").value;
+  const tbody = document.getElementById("remit-allocation-tbody");
+  const infoEl = document.getElementById("remit-member-info");
+  if (!memberId) {
+    if (tbody) tbody.innerHTML = `<tr><td colspan="4" class="p-4 text-center text-slate-400">Select a member to load their active payment advice...</td></tr>`;
+    if (infoEl) infoEl.classList.add("hidden");
+    recalculateRemittanceBalance();
+    return;
+  }
+
+  if (tbody) tbody.innerHTML = `<tr><td colspan="4" class="p-4 text-center text-slate-400">Loading active payment advice &amp; obligations...</td></tr>`;
+
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/members/${memberId}/remittance-advice`);
+    if (!res.ok) throw new Error("Could not load member remittance advice");
+    const json = await res.json();
+    const data = json.data;
+    window.activeRemittanceAdvice = data;
+
+    if (infoEl && data.member) {
+      infoEl.classList.remove("hidden");
+      const regBadge = data.member.registration_fee_paid ? '<span class="text-emerald-600 font-bold">✓ Registration Paid</span>' : '<span class="text-amber-600 font-bold">⚠️ Registration Unpaid (₦3,000 Due)</span>';
+      infoEl.innerHTML = `Tier: <strong>${data.member.tier}</strong> &bull; Status: <strong>${data.member.status}</strong> &bull; ${regBadge}`;
+    }
+
+    const items = data.items || [];
+    tbody.innerHTML = items.map(item => {
+      const dueFormatted = item.due.toLocaleString(undefined, { minimumFractionDigits: 2 });
+      const paidFormatted = item.paid.toLocaleString(undefined, { minimumFractionDigits: 2 });
+      const rowHighlight = (item.key === 'registration_fee' && item.due > 0) ? 'bg-amber-50/60 font-semibold' : '';
+
+      return `
+        <tr class="border-b border-slate-100 hover:bg-slate-50 transition ${rowHighlight}">
+          <td class="p-2.5">
+            <div class="font-bold text-slate-800">${item.label}</div>
+            <div class="text-[10px] text-slate-400 font-mono">GL ${item.account_code} &bull; Priority ${item.priority}</div>
+          </td>
+          <td class="p-2.5 text-right font-mono font-bold text-slate-800">
+            ₦${dueFormatted}
+          </td>
+          <td class="p-2.5 text-right font-mono text-slate-500">
+            ₦${paidFormatted}
+          </td>
+          <td class="p-2.5 text-right">
+            <div class="relative">
+              <span class="absolute left-2.5 top-1.5 text-slate-400 font-bold text-[11px]">₦</span>
+              <input type="number" step="0.01" min="0" 
+                data-key="${item.key}"
+                data-due="${item.due}"
+                data-priority="${item.priority}"
+                placeholder="0.00"
+                value="0.00"
+                oninput="recalculateRemittanceBalance()"
+                class="remit-alloc-input w-28 pl-6 pr-2 py-1.5 rounded-lg border border-slate-300 font-mono text-xs font-bold text-right text-slate-900 focus:ring-2 focus:ring-amber-500">
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+
+    recalculateRemittanceBalance();
+
+  } catch (err) {
+    console.warn("Error loading remittance advice:", err);
+    if (tbody) tbody.innerHTML = `<tr><td colspan="4" class="p-4 text-center text-rose-500">Error loading payment advice for member.</td></tr>`;
+  }
+}
+window.handleRemittanceMemberChange = handleRemittanceMemberChange;
+
+function handleAutoShareRemittance() {
+  const totalAmount = parseFloat(document.getElementById("remit-total-amount").value || 0);
+  if (totalAmount <= 0) {
+    alert("Please enter a total remittance amount greater than zero first.");
+    return;
+  }
+
+  const inputs = Array.from(document.querySelectorAll(".remit-alloc-input"));
+  if (!inputs || inputs.length === 0) {
+    alert("Please select a cooperator to load their payment advice before auto sharing.");
+    return;
+  }
+
+  // Sort inputs by statutory priority
+  inputs.sort((a, b) => parseInt(a.dataset.priority || 99) - parseInt(b.dataset.priority || 99));
+
+  let remaining = totalAmount;
+  let savingsInput = null;
+
+  inputs.forEach(input => {
+    const key = input.dataset.key;
+    const due = parseFloat(input.dataset.due || 0);
+
+    if (key === "savings") {
+      savingsInput = input;
+    }
+
+    if (remaining > 0 && due > 0) {
+      const alloc = Math.min(remaining, due);
+      input.value = alloc.toFixed(2);
+      remaining -= alloc;
+    } else {
+      input.value = "0.00";
+    }
+  });
+
+  // Waterfall surplus rule: 100% of remaining funds goes to Regular Savings
+  if (remaining > 0) {
+    if (savingsInput) {
+      const curSav = parseFloat(savingsInput.value || 0);
+      savingsInput.value = (curSav + remaining).toFixed(2);
+      remaining = 0;
+    } else {
+      const lastInput = inputs[inputs.length - 1];
+      const curVal = parseFloat(lastInput.value || 0);
+      lastInput.value = (curVal + remaining).toFixed(2);
+      remaining = 0;
+    }
+  }
+
+  recalculateRemittanceBalance();
+}
+window.handleAutoShareRemittance = handleAutoShareRemittance;
+
+function recalculateRemittanceBalance() {
+  const type = document.getElementById("remit-type") ? document.getElementById("remit-type").value : "CREDIT";
+  const totalInputted = parseFloat(document.getElementById("remit-total-amount") ? document.getElementById("remit-total-amount").value : 0) || 0;
+  const submitBtn = document.getElementById("btn-submit-simplified-remittance");
+  const inputtedEl = document.getElementById("remit-summary-inputted");
+  const allocatedEl = document.getElementById("remit-summary-allocated");
+  const varianceEl = document.getElementById("remit-summary-variance");
+  const statusEl = document.getElementById("remit-balance-status");
+  const barEl = document.getElementById("remit-balance-check-bar");
+
+  if (inputtedEl) inputtedEl.textContent = `₦${totalInputted.toLocaleString(undefined, { minimumFractionDigits: 2 })}`;
+
+  if (type === "DEBIT") {
+    if (allocatedEl) allocatedEl.textContent = `₦${totalInputted.toLocaleString(undefined, { minimumFractionDigits: 2 })}`;
+    if (varianceEl) varianceEl.textContent = "₦0.00";
+    if (statusEl) statusEl.innerHTML = `<span class="text-amber-700">📤 Direct Savings Debit of ₦${totalInputted.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>`;
+    if (barEl) {
+      barEl.className = "p-3.5 rounded-2xl border transition-all text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-amber-50/70 border-amber-200";
+    }
+    if (submitBtn) submitBtn.disabled = (totalInputted <= 0);
+    return;
+  }
+
+  const inputs = Array.from(document.querySelectorAll(".remit-alloc-input"));
+  let totalAllocated = 0;
+  inputs.forEach(inp => {
+    totalAllocated += parseFloat(inp.value || 0) || 0;
+  });
+
+  totalAllocated = Math.round(totalAllocated * 100) / 100;
+  const variance = Math.round((totalInputted - totalAllocated) * 100) / 100;
+
+  if (allocatedEl) allocatedEl.textContent = `₦${totalAllocated.toLocaleString(undefined, { minimumFractionDigits: 2 })}`;
+  if (varianceEl) varianceEl.textContent = `₦${Math.abs(variance).toLocaleString(undefined, { minimumFractionDigits: 2 })}`;
+
+  const isBalanced = Math.abs(variance) < 0.05 && totalInputted > 0;
+
+  if (isBalanced) {
+    if (statusEl) statusEl.innerHTML = `<span class="text-emerald-700 font-black flex items-center gap-1"><span>✅</span><span>Balanced &amp; Ready to Post</span></span>`;
+    if (barEl) {
+      barEl.className = "p-3.5 rounded-2xl border transition-all text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-emerald-50 border-emerald-300";
+    }
+    if (submitBtn) submitBtn.disabled = false;
+  } else {
+    const diffLabel = variance > 0 ? `Unallocated Surplus: ₦${variance.toFixed(2)}` : `Over-allocated by: ₦${Math.abs(variance).toFixed(2)}`;
+    if (statusEl) statusEl.innerHTML = `<span class="text-rose-700 font-bold flex items-center gap-1"><span>⚠️</span><span>Unbalanced (${diffLabel})</span></span>`;
+    if (barEl) {
+      barEl.className = "p-3.5 rounded-2xl border transition-all text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-rose-50 border-rose-300";
+    }
+    if (submitBtn) submitBtn.disabled = true;
+  }
+}
+window.recalculateRemittanceBalance = recalculateRemittanceBalance;
+
+async function handleSimplifiedRemittanceSubmit(e) {
+  e.preventDefault();
+  const submitBtn = document.getElementById("btn-submit-simplified-remittance");
+  const memberId = parseInt(document.getElementById("remit-member").value);
+  const source = document.getElementById("remit-source").value;
+  const type = document.getElementById("remit-type").value;
+  const date = document.getElementById("remit-date").value;
+  const totalAmount = parseFloat(document.getElementById("remit-total-amount").value || 0);
+  const reference = document.getElementById("remit-reference").value;
+  const narration = document.getElementById("remit-narration").value;
+  const linkedPaymentId = document.getElementById("remit-linked-payment-id").value ? parseInt(document.getElementById("remit-linked-payment-id").value) : null;
+
+  if (!memberId) {
+    alert("Please select a cooperator.");
+    return;
+  }
+  if (totalAmount <= 0) {
+    alert("Please enter a valid remittance amount.");
+    return;
+  }
+
+  const allocations = {};
+  if (type === "CREDIT") {
+    const inputs = document.querySelectorAll(".remit-alloc-input");
+    inputs.forEach(inp => {
+      allocations[inp.dataset.key] = parseFloat(inp.value || 0) || 0;
+    });
+  }
+
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = "<span>⏳ Processing...</span>";
+  }
+
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/treasury/process-remittance`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        member_id: memberId,
+        source: source,
+        transaction_type: type,
+        payment_date: date,
+        total_amount: totalAmount,
+        payment_reference: reference,
+        narration: narration,
+        allocations: allocations,
+        linked_payment_id: linkedPaymentId
+      })
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || data.message || "Failed to process remittance");
+    }
+
+    alert(`✅ Remittance Processed Successfully!\n\n${data.message || 'Ledgers updated and balanced GL journal posted.'}`);
+    closeSimplifiedRemittanceModal();
+    loadInwardUploadsQueue();
+    if (typeof loadFinancialDeskAdvices === "function") loadFinancialDeskAdvices();
+    if (typeof loadVerifiedRemittancesTable === "function") loadVerifiedRemittancesTable();
+    if (typeof loadAdminDashboard === "function") loadAdminDashboard();
+
+  } catch (err) {
+    console.error("Remittance error:", err);
+    alert(`❌ Remittance Error: ${err.message}`);
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = "<span>💾 Submit Remittance</span>";
+    }
+  }
+}
+window.handleSimplifiedRemittanceSubmit = handleSimplifiedRemittanceSubmit;
 
 async function verifyManualBankPayment(paymentId) {
   if (!confirm("Confirm Polaris bank deposit verification? This will automatically distribute funds via the statutory waterfall (Ordinary Savings, Shares, Welfare).")) return;

@@ -704,6 +704,17 @@ class DirectMemberDebitRequest(BaseModel):
     bank_name: Optional[str] = Field(None, description="Beneficiary Bank Name")
     account_number: Optional[str] = Field(None, description="Beneficiary Account Number")
 
+class ProcessSimplifiedRemittanceRequest(BaseModel):
+    member_id: int = Field(..., description="Cooperator member ID")
+    source: str = Field(default="Polaris Bank Limited - 1140591312", description="Where the money was removed/transferred (Bank or Internal Transfer)")
+    transaction_type: str = Field(default="CREDIT", description="CREDIT or DEBIT")
+    payment_date: Optional[str] = Field(default=None, description="Transaction date (YYYY-MM-DD)")
+    total_amount: float = Field(..., description="Total remittance amount")
+    payment_reference: Optional[str] = Field(default=None, description="Teller number, transaction ref, or receipt code")
+    narration: Optional[str] = Field(default=None, description="Audit narration")
+    allocations: Optional[Dict[str, float]] = Field(default=None, description="Granular row allocation amounts")
+    linked_payment_id: Optional[int] = Field(default=None, description="Optional manual_bank_payments row ID to reconcile")
+
 class CooperativeBankAccountRequest(BaseModel):
     bank_name: str = Field(..., min_length=2, description="Bank Name")
     account_name: str = Field(..., min_length=2, description="Account Name")
@@ -2856,6 +2867,57 @@ def get_pending_manual_payments(user: Dict[str, Any] = Depends(get_current_user)
         payments = db.get_pending_manual_payments()
         return {"status": "success", "data": payments}
     except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/treasury/inward-uploads")
+def get_treasury_inward_uploads_queue(user: Dict[str, Any] = Depends(get_current_user)):
+    """Retrieves all pending inward member uploads and manual payments for the Simplified Remittance Desk."""
+    if not ({"verify_contributions", "manage_inward_remittances", "authorize_disbursements"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Treasury clearance required.")
+    try:
+        queue = db.get_inward_upload_queue()
+        return {"status": "success", "data": queue}
+    except Exception as e:
+        logger.error(f"[TREASURY INWARD UPLOADS] error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/members/{member_id}/remittance-advice")
+def get_member_remittance_advice_endpoint(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    """Fetches real-time remittance advice line items for dynamic allocation."""
+    if member_id != user["id"] and not ({"verify_contributions", "manage_inward_remittances", "manage_finances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    try:
+        data = db.get_member_remittance_advice(member_id)
+        return {"status": "success", "data": data}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[REMITTANCE ADVICE] error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/treasury/process-remittance")
+def process_simplified_remittance_endpoint(payload: ProcessSimplifiedRemittanceRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Processes credit or debit remittance with granular advice allocation and real-time balance check."""
+    if not ({"verify_contributions", "manage_inward_remittances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Treasury executive privileges required.")
+    try:
+        res = db.process_simplified_remittance(
+            member_id=payload.member_id,
+            source=payload.source,
+            transaction_type=payload.transaction_type,
+            payment_date=payload.payment_date,
+            total_amount=payload.total_amount,
+            payment_ref=payload.payment_reference,
+            narration=payload.narration,
+            allocations=payload.allocations or {},
+            linked_payment_id=payload.linked_payment_id,
+            officer_id=user["id"]
+        )
+        return res
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[SIMPLIFIED REMITTANCE] error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/admin/manual-payments/{payment_id}/verify")

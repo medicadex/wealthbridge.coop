@@ -423,6 +423,61 @@ When adding new features or financial facilities to the Wealthbridge platform:
    - Sync modified files across local working paths.
    - Commit and push to GitHub `master` branch using GitHub Desktop.
    - Render will build and deploy the update automatically within 2-3 minutes.
+
+====================================================================================================
+14. SIMPLIFIED REMITTANCE & INWARD UPLOAD ALLOCATION DESK (RELEASE NOV 18, 2026)
+====================================================================================================
+A. Core Purpose & Architectural Motivation:
+Prior to this release, inward payment reconciliation required distinct manual workflows across 
+onboarding registration fees and regular monthly remittances, creating complexity when prospective 
+or active cooperators paid lump-sum amounts (e.g. ₦10,000 or ₦7,000) that covered registration fees 
+with remaining surplus intended for savings, shares, and welfare.
+
+B. Key Architectural Capabilities:
+1. Dynamic Restoration of Registration Fees in Payment Advice:
+   - In `generate_or_get_monthly_advice`, if a member's `registration_fee_paid == False`, the system 
+     dynamically attaches the statutory ₦3,000 Registration & Passbook Fee (₦2,000 Entrance Fee + ₦1,000 
+     Passbook Fee) as Priority 2 in their active payment advice.
+   - Once settled, `registration_fee_paid` is updated to `TRUE`, `registration_verification_status` to 
+     `CONFIRMED`, and the cooperator's profile is fully activated (`ACTIVE`).
+
+2. Unified Inward Uploads Queue (`status == 'UPLOADED'`):
+   - All payment receipts uploaded by cooperators (whether onboarding registration proofs or monthly 
+     bank transfer receipts) are queued into `manual_bank_payments` with raw status `PENDING_RECONCILIATION`.
+   - Exposed via `GET /api/treasury/inward-uploads`, rendered in the Treasury Desk with status badge 
+     `UPLOADED`.
+   - Each queue item includes: Ref Code, Cooperator (Name & Code), Amount, Source Bank, View Proof link, 
+     and a one-click `⚡ Open & Allocate` action.
+
+3. Simplified Remittance Modal & Workflow:
+   - **Source Selector**: Choose between Polaris Bank Limited (`1140591312`), dynamic cooperative bank 
+     accounts, or `Internal Transfer / Cash Clearing` (GL 1020).
+   - **Transaction Type**: Credit (Inflow) or Debit (Outflow). Typing a negative amount (e.g. `-5000`) 
+     automatically toggles Type to `DEBIT` and sanitizes the amount.
+   - **Date Picker**: Editable date field defaulting to current day.
+   - **Select Member**: Dropdown loading all active & provisional cooperators.
+   - **Live Payment Advice & Allocation Table**: Renders active obligation rows with editable amount inputs:
+     1. Disciplinary Fines (GL 4040)
+     2. Statutory Registration & Passbook Fee (GL 4020 / 4030)
+     3. Active Loan Principal Repayment (GL 1030)
+     4. Welfare Solidarity Pool Levy (GL 2030)
+     5. Administrative Dues & Levies (GL 4060)
+     6. Share Capital Equity (GL 3010)
+     7. Regular Savings (GL 2010)
+     8. Target Savings Vaults (GL 2020)
+   - **⚡ Auto Share Button**: One-click algorithm that distributes total funds strictly according to 
+     the statutory waterfall priority, allocating surplus funds 100% into Regular Savings.
+   - **Real-Time Balance Check**: Real-time comparison bar:
+     `Total Inputted vs. Total Allocated vs. Variance`. Blocks submission until `Variance == 0.00`.
+   - **Submit**: Invokes `POST /api/treasury/process-remittance` which credits/debits member accounts, 
+     updates `payment_advices` and `manual_bank_payments`, and posts balanced double-entry General 
+     Ledger journals (`source_module = 'REMITTANCE_WATERFALL'`).
+
+C. New API Endpoints:
+- `GET /api/treasury/inward-uploads` (Fetches pending uploaded receipts queue)
+- `GET /api/members/{member_id}/remittance-advice` (Fetches itemized advice for allocation)
+- `POST /api/treasury/process-remittance` (Processes credit/debit remittance with GL journals)
+
 ====================================================================================================
 [END OF SYSTEM DOCUMENTATION — READY FOR ONGOING APPENDS]
 ====================================================================================================

@@ -4264,35 +4264,40 @@
           <!-- DESK 6: POLARIS BANK RECONCILIATION & DIRECT EXECUTIVE CREDITS -->
           <div id="desk-polaris" class="hidden space-y-6">
             
-            <!-- Polaris Desk Header Card -->
+            <!-- Treasury Remittance Desk Header Card -->
             <div class="bg-gradient-to-r from-slate-900 via-amber-950 to-slate-900 text-white p-6 rounded-2xl shadow-md border border-amber-900/40">
               <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
                   <div class="flex items-center gap-2 mb-1">
-                    <span class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold uppercase tracking-wider">Treasury Custody</span>
-                    <h3 class="text-xl font-bold font-serif-title text-white">Polaris Bank Manual Transfer Reconciliation Desk</h3>
+                    <span class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold uppercase tracking-wider">Treasury Operations</span>
+                    <h3 class="text-xl font-bold font-serif-title text-white">Remittance Desk &amp; Inward Payments Queue</h3>
                   </div>
                   <p class="text-xs text-amber-200 max-w-2xl">
-                    Cooperatives reconcile direct bank teller receipts and Polaris mobile transfers. Authorized Treasury Officers (Financial Secretary, Treasurer, President) verify proof of payment to auto-distribute remittances across savings, shares, and welfare, or issue direct account adjustments.
+                    Simplified remittance processing for credit and debit transactions across Polaris Bank and internal clearing. One-click queue inspection, automated advice distribution, real-time balance check, and double-entry General Ledger journal verification.
                   </p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" onclick="loadPendingManualPayments()" class="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition flex items-center gap-1.5 shadow-sm active:scale-95">
+                  <button type="button" onclick="openSimplifiedRemittanceModal()" class="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition flex items-center gap-1.5 shadow-md active:scale-95">
+                    <span>💳 + Log Remittance</span>
+                  </button>
+                  <button type="button" onclick="loadInwardUploadsQueue()" class="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition flex items-center gap-1.5 shadow-sm active:scale-95">
                     <span>↻ Refresh Queue</span>
                   </button>
                 </div>
               </div>
             </div>
 
-            <!-- Queue: Member Polaris Bank Transfers Awaiting Verification -->
+            <!-- Queue: Member Inward Uploads & Bank Transfers Awaiting Allocation -->
             <div class="glass-panel p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
                 <div>
-                  <h4 class="text-base font-bold text-wmcNavy-950">Inward Bank Transfers Verification Queue</h4>
-                  <p class="text-xs text-slate-500">Transfers logged by cooperators with Polaris Bank teller receipts or bank transfer screenshots</p>
+                  <h4 class="text-base font-bold text-wmcNavy-950 flex items-center gap-2">
+                    <span>📥 Pending Inward Member Uploads Queue</span>
+                  </h4>
+                  <p class="text-xs text-slate-500">Receipts and tellers uploaded by prospective &amp; active cooperators. Click "Open &amp; Allocate" to prefill and distribute.</p>
                 </div>
-                <span id="exec-pending-payments-count" class="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-200">
-                  0 Pending Transfers
+                <span id="exec-pending-payments-count" class="px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                  0 Uploaded
                 </span>
               </div>
 
@@ -4300,17 +4305,18 @@
                 <table class="w-full text-left text-xs">
                   <thead class="bg-slate-50 text-slate-500 uppercase font-semibold">
                     <tr>
-                      <th class="p-3">Ref Code</th>
+                      <th class="p-3">Reference / Date</th>
                       <th class="p-3">Cooperator</th>
-                      <th class="p-3">Amount &amp; Date</th>
-                      <th class="p-3">Bank Ref / Teller No</th>
+                      <th class="p-3">Amount (₦)</th>
+                      <th class="p-3">Source / Channel</th>
                       <th class="p-3">Receipt Document</th>
-                      <th class="p-3 text-right">Treasury Verification</th>
+                      <th class="p-3">Status</th>
+                      <th class="p-3 text-right">Treasury Action</th>
                     </tr>
                   </thead>
                   <tbody id="pending-manual-payments-tbody" class="divide-y divide-slate-100">
                     <tr>
-                      <td colspan="6" class="p-4 text-center text-slate-400">Loading pending manual payments...</td>
+                      <td colspan="7" class="p-4 text-center text-slate-400">Loading pending member upload queue...</td>
                     </tr>
                   </tbody>
                 </table>
@@ -9020,9 +9026,177 @@
     </div>
   </div>
 
+  <!-- =========================================================================
+       MODAL: SIMPLIFIED REMITTANCE & INWARD ALLOCATION DESK
+       ========================================================================= -->
+  <div id="modal-simplified-remittance" class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md hidden flex items-center justify-center p-4 overflow-y-auto">
+    <div class="glass-panel bg-white w-full max-w-2xl rounded-3xl p-6 sm:p-8 shadow-2xl border border-slate-200 space-y-5 my-8 animate-scale-up">
+      
+      <!-- Modal Header -->
+      <div class="flex justify-between items-start pb-3 border-b border-slate-200">
+        <div class="flex items-center gap-3">
+          <div class="w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center text-2xl font-black shrink-0">
+            💳
+          </div>
+          <div>
+            <span class="text-[10px] font-black uppercase tracking-wider text-amber-600 block">Treasury Remittance Desk</span>
+            <h3 class="text-xl font-bold font-serif-title text-wmcNavy-950">Record / Process Remittance</h3>
+            <p class="text-xs text-slate-500">Credit or Debit cooperator accounts with real-time advice allocation and balance check.</p>
+          </div>
+        </div>
+        <button type="button" onclick="closeSimplifiedRemittanceModal()" class="text-slate-400 hover:text-slate-700 text-2xl font-bold leading-none">&times;</button>
+      </div>
+
+      <form id="form-simplified-remittance" onsubmit="handleSimplifiedRemittanceSubmit(event)" class="space-y-4 text-xs">
+        <input type="hidden" id="remit-linked-payment-id" value="">
+
+        <!-- Top Row: Source, Type, Date -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <!-- 1. Source -->
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Source Account *</label>
+            <select id="remit-source" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold text-slate-800 focus:ring-2 focus:ring-amber-500">
+              <option value="Polaris Bank Limited - 1140591312">Polaris Bank Limited (1140591312)</option>
+              <option value="INTERNAL_TRANSFER">Internal Transfer / Cash Clearing</option>
+            </select>
+          </div>
+
+          <!-- 2. Type -->
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Transaction Type *</label>
+            <select id="remit-type" onchange="handleRemittanceTypeChange()" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold text-slate-800 focus:ring-2 focus:ring-amber-500">
+              <option value="CREDIT">CREDIT (Inflow / Payment)</option>
+              <option value="DEBIT">DEBIT (Outflow / Deduction)</option>
+            </select>
+          </div>
+
+          <!-- 3. Date Picker -->
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Transaction Date *</label>
+            <input type="date" id="remit-date" required class="w-full px-3 py-2 rounded-xl border border-slate-300 text-slate-800 focus:ring-2 focus:ring-amber-500">
+          </div>
+        </div>
+
+        <!-- Middle Row: Member Selector & Total Amount -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <!-- 4. Select Member -->
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Select Member *</label>
+            <select id="remit-member" onchange="handleRemittanceMemberChange()" required class="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold text-slate-800 focus:ring-2 focus:ring-amber-500">
+              <option value="">-- Choose Cooperator --</option>
+            </select>
+            <div id="remit-member-info" class="mt-1 text-[11px] text-slate-500 hidden"></div>
+          </div>
+
+          <!-- 5. Total Amount -->
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Total Amount (₦) *</label>
+            <div class="relative">
+              <span class="absolute left-3 top-2 text-slate-400 font-bold">₦</span>
+              <input type="number" step="0.01" id="remit-total-amount" oninput="handleRemittanceAmountInput(event)" placeholder="0.00" required class="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-300 font-mono font-bold text-base text-wmcNavy-950 focus:ring-2 focus:ring-amber-500">
+            </div>
+            <span class="text-[10px] text-slate-400 mt-0.5 block">Tip: Typing negative amount (e.g. -5000) automatically switches to DEBIT.</span>
+          </div>
+        </div>
+
+        <!-- Reference & Narration -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Bank Reference / Teller No.</label>
+            <input type="text" id="remit-reference" placeholder="e.g. POL-TRF-091244" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-slate-800 focus:ring-2 focus:ring-amber-500">
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Audit Narration</label>
+            <input type="text" id="remit-narration" placeholder="e.g. Monthly Remittance + Onboarding" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-slate-800 focus:ring-2 focus:ring-amber-500">
+          </div>
+        </div>
+
+        <!-- Uploaded Proof Preview (if opened from queue) -->
+        <div id="remit-receipt-preview-box" class="p-3 bg-amber-50/70 border border-amber-200 rounded-2xl flex items-center justify-between hidden">
+          <div class="flex items-center gap-2">
+            <span class="text-xl">🧾</span>
+            <div>
+              <span class="font-bold text-amber-900 block text-xs">Member Uploaded Payment Proof</span>
+              <span id="remit-receipt-filename" class="text-[10px] text-amber-700 font-mono">receipt.jpg</span>
+            </div>
+          </div>
+          <a id="remit-receipt-link" href="#" target="_blank" class="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-xs transition">
+            View Proof ↗
+          </a>
+        </div>
+
+        <!-- Dynamic Payment Advice & Allocation Section (Credit Mode) -->
+        <div id="remit-advice-container" class="space-y-3 pt-2 border-t border-slate-200">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h4 class="font-bold text-sm text-wmcNavy-950 flex items-center gap-1.5">
+                <span>📋 Member Payment Advice &amp; Allocation</span>
+              </h4>
+              <p class="text-[11px] text-slate-500">Input allocated amounts per obligation row or click Auto Share to distribute by statutory priority.</p>
+            </div>
+            <button type="button" onclick="handleAutoShareRemittance()" class="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-sm transition flex items-center gap-1 active:scale-95 shrink-0">
+              <span>⚡ Auto Share</span>
+            </button>
+          </div>
+
+          <!-- Allocation Table -->
+          <div class="overflow-x-auto rounded-xl border border-slate-200">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 text-slate-600 font-bold uppercase text-[10px]">
+                <tr>
+                  <th class="p-2.5">Obligation / Bucket</th>
+                  <th class="p-2.5 text-right">Advised Due</th>
+                  <th class="p-2.5 text-right">Already Paid</th>
+                  <th class="p-2.5 text-right w-36">Allocated Amount (₦)</th>
+                </tr>
+              </thead>
+              <tbody id="remit-allocation-tbody" class="divide-y divide-slate-100">
+                <tr>
+                  <td colspan="4" class="p-4 text-center text-slate-400">Select a member to load their active payment advice...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Real-Time Balance Check Bar -->
+          <div id="remit-balance-check-bar" class="p-3.5 rounded-2xl border transition-all text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50 border-slate-200">
+            <div class="flex items-center gap-4">
+              <div>
+                <span class="text-[10px] uppercase font-bold text-slate-400 block">Total Inputted</span>
+                <span id="remit-summary-inputted" class="font-mono font-bold text-slate-800 text-sm">₦0.00</span>
+              </div>
+              <div>
+                <span class="text-[10px] uppercase font-bold text-slate-400 block">Total Allocated</span>
+                <span id="remit-summary-allocated" class="font-mono font-bold text-slate-800 text-sm">₦0.00</span>
+              </div>
+              <div>
+                <span class="text-[10px] uppercase font-bold text-slate-400 block">Variance</span>
+                <span id="remit-summary-variance" class="font-mono font-bold text-slate-800 text-sm">₦0.00</span>
+              </div>
+            </div>
+            <div id="remit-balance-status" class="font-bold text-xs flex items-center gap-1 text-slate-500">
+              <span>⚖️ Balance check pending...</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Submit Button Footer -->
+        <div class="flex items-center justify-end gap-3 pt-4 border-t border-slate-200">
+          <button type="button" onclick="closeSimplifiedRemittanceModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-100 transition">
+            Cancel
+          </button>
+          <button type="submit" id="btn-submit-simplified-remittance" class="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition shadow-md flex items-center gap-1.5 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed">
+            <span>💾 Submit Remittance</span>
+          </button>
+        </div>
+
+      </form>
+    </div>
+  </div>
 
 
-  <script src="app.js?v=20261118-onboarding-04"></script>
+
+  <script src="app.js?v=20261118-remittance-01"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER
