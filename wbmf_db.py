@@ -12750,7 +12750,17 @@ class WealthbridgeDB:
             result = []
             for r in rows:
                 amt = float(r["amount"] or 0.0)
-                rec_url = r.get("receipt_file_path") or r.get("registration_receipt_url") or ""
+                # Prefer the properly-uploaded URL from members table (e.g. /uploads/wmc_1_xxx.jpg).
+                # receipt_file_path in manual_bank_payments may be just a bare filename — unusable as a URL.
+                # Only fall back to it if it starts with "/" or "http" (i.e. is a real URL/path).
+                raw_path = r.get("receipt_file_path") or ""
+                reg_url = r.get("registration_receipt_url") or ""
+                if reg_url and reg_url.startswith("/"):
+                    rec_url = reg_url
+                elif raw_path.startswith("/") or raw_path.startswith("http"):
+                    rec_url = raw_path
+                else:
+                    rec_url = reg_url  # may be empty string — that's fine
                 result.append({
                     "id": r["id"],
                     "member_id": r["member_id"],
@@ -12999,28 +13009,41 @@ class WealthbridgeDB:
                     """, (clean_date, member_id))
 
                 if alloc_reg > 0:
-                    cursor.execute("""
-                        INSERT INTO transactions (
-                            transaction_ref, member_id, transaction_type, ledger_category,
-                            amount, payment_method, channel_reference, narration, status, transaction_date
-                        ) VALUES (
-                            %s, %s, 'CREDIT', 'REGISTRATION_FEE', %s, %s, %s, %s, 'VERIFIED', %s
-                        );
-                    """, (
-                        f"TXN-REG-{member_id}-{ts_batch}", member_id, Decimal(str(alloc_reg)),
-                        payment_method, clean_ref, f"Registration & Passbook Onboarding Fee ({clean_narration})", clean_date
-                    ))
-                    cfg = self.get_system_config()
-                    min_statutory = float(cfg.get("REGISTRATION_FEE", 2000.00)) + float(cfg.get("PASSBOOK_FEE", 1000.00))
-                    if alloc_reg >= min_statutory or not bool(member["registration_fee_paid"]):
+                    # Only post a registration fee transaction if the member hasn't already had it confirmed.
+                    # This prevents duplicate GL entries when processing a queued receipt for an already-approved member.
+                    already_paid = bool(member.get("registration_fee_paid"))
+                    if already_paid:
+                        # Registration already confirmed — silently redirect this allocation to Regular Savings
+                        # so the total still balances and no duplicate fee is recorded.
+                        alloc_savings += alloc_reg
+                        alloc_reg = 0.0
+                        logger.info(
+                            f"[REMITTANCE] Member {member_id} reg fee already CONFIRMED — "
+                            f"redirecting ₦{alloc_reg:.2f} to Regular Savings to avoid duplicate."
+                        )
+                    else:
                         cursor.execute("""
-                            UPDATE members
-                            SET registration_fee_paid = TRUE,
-                                registration_verification_status = 'CONFIRMED',
-                                registration_verified_by = %s,
-                                status = 'ACTIVE'
-                            WHERE id = %s;
-                        """, (officer_id_clean, member_id))
+                            INSERT INTO transactions (
+                                transaction_ref, member_id, transaction_type, ledger_category,
+                                amount, payment_method, channel_reference, narration, status, transaction_date
+                            ) VALUES (
+                                %s, %s, 'CREDIT', 'REGISTRATION_FEE', %s, %s, %s, %s, 'VERIFIED', %s
+                            );
+                        """, (
+                            f"TXN-REG-{member_id}-{ts_batch}", member_id, Decimal(str(alloc_reg)),
+                            payment_method, clean_ref, f"Registration & Passbook Onboarding Fee ({clean_narration})", clean_date
+                        ))
+                        cfg = self.get_system_config()
+                        min_statutory = float(cfg.get("REGISTRATION_FEE", 2000.00)) + float(cfg.get("PASSBOOK_FEE", 1000.00))
+                        if alloc_reg >= min_statutory or not already_paid:
+                            cursor.execute("""
+                                UPDATE members
+                                SET registration_fee_paid = TRUE,
+                                    registration_verification_status = 'CONFIRMED',
+                                    registration_verified_by = %s,
+                                    status = 'ACTIVE'
+                                WHERE id = %s;
+                            """, (officer_id_clean, member_id))
 
                 if alloc_loan > 0:
                     cursor.execute("""

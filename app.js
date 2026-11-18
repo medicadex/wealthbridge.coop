@@ -8823,9 +8823,9 @@ async function loadInwardUploadsQueue() {
     tbody.innerHTML = payments.map(p => {
       const amount = parseFloat(p.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 });
       const receiptLink = p.receipt_url ? `
-        <a href="${p.receipt_url}" target="_blank" class="px-2.5 py-1 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 hover:underline text-[10px] font-bold inline-flex items-center gap-1">
+        <button type="button" onclick="openViewReceiptModal('${p.receipt_url}', '${(p.payment_reference || 'Receipt').replace(/'/g, '')}', '${(p.payment_reference || '').replace(/'/g, '')}')" class="px-2.5 py-1 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold inline-flex items-center gap-1">
           <span>🧾</span><span>View Proof</span>
-        </a>
+        </button>
       ` : '<span class="text-slate-400 text-[10px]">No file</span>';
 
       return `
@@ -8949,7 +8949,14 @@ async function openSimplifiedRemittanceModal(prefillData = null) {
       const fn = document.getElementById("remit-receipt-filename");
       const lk = document.getElementById("remit-receipt-link");
       if (fn) fn.textContent = prefillData.receipt_url.split("/").pop();
-      if (lk) lk.href = prefillData.receipt_url;
+      if (lk) {
+        // Open inline modal viewer instead of navigating to new tab
+        lk.href = "#";
+        lk.onclick = (e) => {
+          e.preventDefault();
+          openViewReceiptModal(prefillData.receipt_url, prefillData.payment_reference || "Receipt", prefillData.payment_reference || "");
+        };
+      }
     }
 
     if (prefillData.member_id) {
