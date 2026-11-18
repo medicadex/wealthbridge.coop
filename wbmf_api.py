@@ -382,7 +382,12 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Secur
 
 def require_permission(permission: str) -> Callable:
     def dependency(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
-        if permission not in user["permissions"]:
+        user_roles = set(user.get("roles", []))
+        if user.get("primary_role"):
+            user_roles.add(user["primary_role"])
+        if "SUPER_ADMIN" in user_roles or "PRESIDENT" in user_roles or user.get("is_super_admin"):
+            return user
+        if permission not in user.get("permissions", []):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not authorized for this action.")
         return user
     return dependency

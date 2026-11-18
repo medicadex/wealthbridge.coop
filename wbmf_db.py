@@ -180,12 +180,18 @@ ROLE_PERMISSIONS: Dict[str, List[str]] = {
         "governance_signoff",
         "view_all_members",
         "manage_members",
+        "approve_kyc",
+        "reject_kyc",
+        "issue_passbook",
         "view_financial_statements",
         "manage_meetings",
         "manage_accounting",
         "approve_manual_journal",
         "simulate_dividends",
-        "approve_dividends"
+        "approve_dividends",
+        "manage_inward_remittances",
+        "verify_contributions",
+        "authorize_disbursements"
     ],
     "LEGAL_COMPLIANCE_LEAD": [
         "view_own_profile",
@@ -790,7 +796,7 @@ class WealthbridgeDB:
 
                 # Determine roles: use admin_user.role or fall back to SUPER_ADMIN for legacy dev account
                 raw_role = (admin_user.get("role") or "SUPER_ADMIN").upper()
-                is_super = raw_role in ("SUPER_ADMIN", "TECHNOLOGY_SYSTEMS_LEAD")
+                is_super = raw_role in ("SUPER_ADMIN", "TECHNOLOGY_SYSTEMS_LEAD", "PRESIDENT")
 
                 if is_super:
                     admin_roles = [
@@ -1014,7 +1020,7 @@ class WealthbridgeDB:
                 return None
 
             raw_role = (admin_user.get("role") or "SUPER_ADMIN").upper()
-            is_super = raw_role in ("SUPER_ADMIN", "TECHNOLOGY_SYSTEMS_LEAD")
+            is_super = raw_role in ("SUPER_ADMIN", "TECHNOLOGY_SYSTEMS_LEAD", "PRESIDENT")
 
             if is_super:
                 admin_roles = [
