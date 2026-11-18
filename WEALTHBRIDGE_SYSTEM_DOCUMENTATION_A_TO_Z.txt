@@ -1,0 +1,428 @@
+====================================================================================================
+WEALTHBRIDGE MULTIPURPOSE COOPERATIVE SOCIETY LIMITED (WMC)
+ENTERPRISE MANAGEMENT PLATFORM — COMPREHENSIVE ARCHITECTURE & DEVELOPER MANUAL (A TO Z)
+====================================================================================================
+Document Version : 2.0.0-PROD
+Last Updated     : November 18, 2026
+Official Contact : wealthbridge.coopsociety@gmail.com
+Legal Framework  : Lagos State Cooperative Societies Law (Cap C15)
+Repository       : https://github.com/medicadex/wealthbridge.coop.git (master branch)
+Production URL   : https://wealthbridge-app.onrender.com/
+Local Sandbox    : http://127.0.0.1:8000 (Local MySQL Engine: wbmf on port 3306)
+
+====================================================================================================
+TABLE OF CONTENTS
+====================================================================================================
+1. EXECUTIVE OVERVIEW & PHILOSOPHY
+2. CORE ARCHITECTURE & SYSTEM TOPOLOGY
+3. DUAL-ENGINE DATABASE STRATEGY (PRODUCTION POSTGRESQL VS. LOCAL MYSQL SANDBOX)
+4. FULL CHART OF ACCOUNTS & DOUBLE-ENTRY ACCOUNTING LEDGER
+5. AUTHENTICATION, RBAC & EXECUTIVE ROLES HIERARCHY
+6. END-TO-END COOPERATOR LIFECYCLE & ONBOARDING WATERFALL
+7. FINANCIAL PRODUCTS, SAVINGS LEDGERS & CREDIT FACILITIES
+8. AUTOMATED DIVIDEND ALLOCATION ENGINE (LAGOS CAP C15 COMPLIANT)
+9. THIRD-PARTY GATEWAY & BANKING INTEGRATIONS (GTSQUAD & POLARIS BANK)
+10. LOCAL SANDBOX TESTING PROTOCOL & DEVELOPER ENVIRONMENT
+11. COMPLETE REPOSITORY DIRECTORY STRUCTURE & CRITICAL FILES
+12. HISTORICAL CHANGELOG OF IMPLEMENTED FEATURES & AUDIT FIXES
+13. SYSTEM EXTENSION GUIDELINES FOR FUTURE DEVELOPERS
+
+====================================================================================================
+1. EXECUTIVE OVERVIEW & PHILOSOPHY
+====================================================================================================
+Wealthbridge Multipurpose Cooperative Society Limited (WMC) is an institutional-grade, zero-interest 
+socioeconomic cooperative entity registered and operating under the Lagos State Cooperative Societies 
+Law (Cap C15). 
+
+The platform serves three distinct user classes:
+1. Active Cooperators (Members): Managing monthly contributions, 0.0% interest soft loans, targeted 
+   savings vaults, share equity, and annual dividend distributions.
+2. Secretariat & Executive Leadership: President/Chairman, General Secretary, Financial Secretary, 
+   Treasurer, and System Administrators exercising oversight, loan approvals, receipt reconciliation, 
+   and statutory financial reporting.
+3. Prospective Cooperators (Applicants): Seamless digital enrollment, automatic sequential member code 
+   assignment (WMC-2026-xxx), statutory fee reconciliation, and provisional onboarding.
+
+Core Architectural Invariants:
+- Zero-Interest Principle: Interest on loans is strictly 0.0%. Financial sustainability is achieved 
+  via nominal administrative cost-recovery fees.
+- Mathematical Accounting Invariant: Every financial transaction creates a zero-variance, double-entry 
+  General Ledger posting where Total Debits equal Total Credits.
+- Statutory Secretariat Contact: All official correspondence, receipts, notifications, and portal 
+  alerts strictly reference wealthbridge.coopsociety@gmail.com.
+
+====================================================================================================
+2. CORE ARCHITECTURE & SYSTEM TOPOLOGY
+====================================================================================================
+The Wealthbridge Web Platform is designed as an ultra-responsive, zero-dependency Single Page 
+Application (SPA) backed by a high-throughput Python FastAPI microservice architecture:
+
+A. Presentation Tier (Frontend):
+   - Pure Vanilla ES6+ JavaScript (`app.js`), Modern HTML5 (`index.html`), and Tailwind CSS with 
+     custom brand extensions (wmcNavy, wmcAmber, wmcGold).
+   - Zero heavy frontend framework overhead (no React, Vue, or Angular build steps required).
+   - Component rendering is hash-routed (`#/dashboard`, `#/profile`, `#/dues`, `#/targets`, `#/loans`, 
+     `#/health`, `#/executive`).
+   - Dynamic cache busting implemented via version query strings (`app.js?v=20261118-onboarding-04`).
+
+B. Application Tier (Backend):
+   - Framework: FastAPI (Python 3.10+) running under ASGI Uvicorn workers.
+   - Core API Router: `wbmf_api.py` exposing RESTful JSON endpoints with Pydantic validation schemas.
+   - Core Data Access Layer: `wbmf_db.py` encapsulating database connection pooling, schema migrations, 
+     financial calculations, and SQL sanitization.
+   - Specialized Service Engines:
+     * `squad_service.py`: HabariPay / GTCO GTSquad Payment Gateway checkout and webhook parsing.
+     * `id_card_pdf_service.py`: Automated cryptographic digital cooperator ID card PDF generator.
+     * `report_pdf_service.py`: Secretariat financial statement and audit PDF generation.
+     * `verifyme_service.py`: National Identity (NIN/BVN) biometric and biodata verification.
+
+C. Infrastructure Tier (Cloud Hosting & CDN):
+   - Production Cloud Platform: Render (Web Service deployed from GitHub `master` branch).
+   - Production Database: Supabase Cloud PostgreSQL (AWS eu-west-1 connection pooler).
+   - Static Asset Caching: In-memory and browser local storage caching with explicit TTL expiration.
+
+====================================================================================================
+3. DUAL-ENGINE DATABASE STRATEGY (PRODUCTION POSTGRESQL VS. LOCAL MYSQL SANDBOX)
+====================================================================================================
+To eliminate risks of experimenting on live production money or member data, the platform implements 
+an intelligent Dual-Engine database bridge inside `wbmf_db.py`:
+
+Engine A: Supabase Cloud PostgreSQL (Production Mode)
+   - Activated when: `DB_ENGINE=supabase` or `DB_ENGINE=postgres`
+   - Connection string read from: `SUPABASE_DB_URL`
+   - Managed via: psycopg2 connection pool with automatic query translation (`translate_mysql_to_postgres`)
+   - Used exclusively on the live Render web service.
+
+Engine B: Local MySQL Sandbox (Offline Development Mode)
+   - Activated when: `DB_ENGINE=mysql`
+   - Host: `127.0.0.1` | Port: `3306` | User: `root` | Database: `wbmf`
+   - Managed via: `mysql-connector-python`
+   - Complete 39-table schema mirror running locally on the developer workstation.
+   - Safe for truncating, unit testing, schema migrations, and batch remittance simulation.
+
+SQL Dialect Translation Engine:
+`wbmf_db.py` contains an automated query translation layer (`translate_mysql_to_postgres`) that translates:
+- `%s` parameter placeholders
+- `NOW()` and `CURRENT_TIMESTAMP`
+- `INSERT ... ON DUPLICATE KEY UPDATE` to PostgreSQL `ON CONFLICT (...) DO UPDATE`
+- Auto-incrementing sequences with `RETURNING id`
+This allows identical Python business logic to run interchangeably against both MySQL and PostgreSQL.
+
+====================================================================================================
+4. FULL CHART OF ACCOUNTS & DOUBLE-ENTRY ACCOUNTING LEDGER
+====================================================================================================
+Wealthbridge operates a 24-account standard Chart of Accounts divided into Assets (1000s), Liabilities 
+(2000s), Equity (3000s), Income (4000s), and Expenses (5000s):
+
+--- ASSETS (1000 - 1999) ---
+1010 | Polaris Bank Current Escrow Account (Primary Operational Commercial Bank)
+1020 | Dedicated Virtual Accounts (DVA) Clearing
+1030 | Member Loan Facilities Receivable (Principal Outward Loans)
+1040 | Disciplinary Fines Receivable
+
+--- LIABILITIES (2000 - 2999) ---
+2010 | Member Regular Savings Deposits (Withdrawable cooperator savings)
+2020 | Member Target Savings Deposits (Locked goal-oriented savings vaults)
+2030 | Welfare Solidarity Pool (Mutual assistance & bereavement pool)
+2040 | Unallocated Remittance Suspense (Unmatched bank credits awaiting proof)
+
+--- EQUITY & RESERVES (3000 - 3999) ---
+3010 | Member Paid-Up Share Capital (Statutory equity units @ NGN 1,000/unit)
+3020 | Statutory Reserve Fund (Mandatory Cap C15 reserve, >= 50% net surplus)
+3030 | Education & Cooperative Development Reserve
+3040 | Retained Operating Surplus
+
+--- OPERATING INCOME (4000 - 4999) ---
+4010 | Loan Administrative Cost-Recovery Fees (Zero-interest service recovery)
+4020 | Member Entrance & Registration Fees (Non-refundable admission fees)
+4030 | Passbook & Physical ID Card Issuance Fees (Cooperator passbook issuance)
+4040 | Disciplinary Fines Collected
+4050 | Membership Exit Processing Fees
+4060 | Sundry & Incidental Income
+4070 | Developmental Levy
+
+--- OPERATING EXPENSES (5000 - 5999) ---
+5010 | Bank & Payment Gateway Processing Charges (Squad/Polaris charges)
+5020 | Bereavement & Welfare Assistance Grants Paid
+5030 | Annual General Meeting & Governance Expenses
+5040 | Secretariat, Legal & Audit Retainer Fees
+5050 | Technology Infrastructure & SMS Alerting
+
+Accounting Invariant Enforcement:
+All ledger entries are recorded in `journal_entries` and `journal_entry_lines`. The engine rejects 
+any entry where `abs(total_debits - total_credits) > 0.00`.
+
+Source Modules Allowed in Journal Entries:
+- `MEMBER_ONBOARDING`: Registration & passbook fee recognition.
+- `REMITTANCE_WATERFALL`: Monthly dues distribution across savings, shares, and welfare.
+- `LOAN_DISBURSEMENT`: Outward loan issuance debiting receivables and crediting bank escrow.
+- `LOAN_REPAYMENT`: Credit inflows paying down principal receivables.
+- `EXIT_SETTLEMENT`: Net terminal disbursement upon voluntary exit or deceased estate settlement.
+- `WELFARE_PAYOUT`: Approved grants credited from Welfare Solidarity Pool.
+- `DIVIDEND_DISTRIBUTION`: AGM-ratified surplus allocation credited to member savings.
+- `MANUAL_JOURNAL`: Dual-authorized audit adjustment vouchers.
+- `LOAN_FORECLOSURE`: Statutory offset against borrower savings/collateral at 90 days default.
+
+====================================================================================================
+5. AUTHENTICATION, RBAC & EXECUTIVE ROLES HIERARCHY
+====================================================================================================
+A. Authentication Flow:
+- Login accepts: Member Code (`WMC-2026-xxx`), Registered Email Address, or Phone Number.
+- Password Security: Evaluated via PBKDF2 with SHA-256 (`$pbkdf2-sha256$100000$...`) and dynamic salts.
+- Session Management: High-performance Bearer token (`wmc_adm_...` or `wmc_sess_...`) cached in-memory 
+  with server-side expiration and automated activity timers.
+
+B. User Roles & Clearance Matrix:
+1. `SUPER_ADMIN` (System Administrator):
+   Unrestricted root access to system config, database migrations, logs, and all desks.
+2. `PRESIDENT` (Chairman of the Board of Trustees):
+   Supreme executive oversight, credit committee ratification, manual journal sign-off, dividend 
+   execution, and complete member/KYC approval authority.
+3. `GENERAL_SECRETARY`:
+   Custodian of the Cooperator Register, KYC admission, meeting minutes, and passbook issuance.
+4. `FINANCIAL_SECRETARY`:
+   Billing schedule calculation, bank statement reconciliation, remittance tagging, and disciplinary fines.
+5. `TREASURER`:
+   Custody of commercial bank accounts, outward payout authorizations, liquidity monitoring, and GL posting.
+6. `MEMBER` (Standard Cooperator):
+   Personal profile, savings balance, loan applications, target vaults, passbook statement.
+
+Executive Desks in Admin Console:
+- `desk:members`: Registry, pending KYC approvals, registration fee verification.
+- `desk:treasury`: Cooperative bank accounts, disbursement vouchers, bank statement parsing.
+- `desk:credit`: Loan origination queue, guarantor review, risk assessment, default monitoring.
+- `desk:accounting`: General Ledger, Chart of Accounts, Trial Balance, Journal Entry posting.
+- `desk:governance`: AGM planning, officer elections, dividend simulations, constitutional bylaws.
+
+====================================================================================================
+6. END-TO-END COOPERATOR LIFECYCLE & ONBOARDING WATERFALL
+====================================================================================================
+Step 1: Public Registration Application:
+- Prospective applicant selects contribution tier (Standard ₦10k, Plus ₦25k, Premium ₦50k).
+- Submits biodata, email, phone, residential address, and chosen password.
+- System executes validation: rejects duplicate emails or phone numbers.
+- System inserts member into `members` table in `PENDING_KYC` standing.
+- Automatically generates sequential member code: `WMC-2026-001`, `WMC-2026-002`, etc.
+- Automatically provisions zero-balance accounts in:
+  * `savings_accounts`
+  * `share_accounts` (initial 0 units)
+  * `welfare_accounts`
+
+Step 2: Statutory Onboarding Fee Presentation:
+- Applicant is shown the Welcome Modal with:
+  * Assigned Member Code (e.g. WMC-2026-001)
+  * Statutory Fees Breakdown (read dynamically from `system_config`):
+    - Entrance Fee: ₦2,000.00
+    - Passbook & Digital ID Fee: ₦1,000.00
+    - Total: ₦3,000.00
+  * Cooperative Commercial Bank Account Details (read dynamically from `cooperative_bank_accounts`):
+    - Bank Name: Polaris Bank Limited
+    - Account Number: 1140591312
+    - Account Name: Wealthbridge Society
+    - Mandatory Reference Narration: Member Code
+
+Step 3: Fee Payment & Proof Submission:
+- Option A: Instant online checkout via GTCO Squad gateway (activates account immediately).
+- Option B: Commercial bank mobile app/USSD transfer to Polaris Bank (1140591312).
+  Applicant logs into portal, uploads transfer receipt screenshot or teller reference.
+  Status shifts to `RECEIPT_UPLOADED` (Under Secretariat Review).
+
+Step 4: Secretariat Verification & Ledger Recognition:
+- Executive Officer (Chairman, General Secretary, or Super Admin) reviews proof in Admin Desk.
+- Clicks "✓ Confirm & Activate":
+  1. Updates `members.registration_fee_paid = TRUE` and `status = 'ACTIVE'`.
+  2. Inserts credit record into `transactions` table under `REGISTRATION_FEE`.
+  3. Posts balanced double-entry journal to General Ledger:
+     - DR 1010 Polaris Bank Current Escrow: ₦3,000.00
+     - CR 4020 Member Entrance & Registration Fees: ₦2,000.00
+     - CR 4030 Passbook & Physical ID Card Issuance: ₦1,000.00
+  4. Automatically issues cryptographic cooperator digital identity card with official seals.
+
+====================================================================================================
+7. FINANCIAL PRODUCTS, SAVINGS LEDGERS & CREDIT FACILITIES
+====================================================================================================
+A. Tripartite Savings Structure:
+1. Ordinary Savings Ledger (`savings_accounts`):
+   - Monthly recurring remittance based on cooperator tier.
+   - Fully accessible for approved withdrawals or loan collateral backing.
+2. Target Savings Vaults (`target_savings_accounts`):
+   - Customized lock periods (e.g. 6 months, 12 months, Ramadan/Christmas, Asset acquisition).
+   - Strict lock discipline: premature withdrawals penalized to protect savings goals.
+3. Welfare Solidarity Pool (`welfare_accounts`):
+   - Mandatory monthly solidarity levy (₦1,000/month).
+   - Funds bereavement assistance grants, medical emergencies, and member relief.
+
+B. Monthly Remittance Waterfall:
+When a member remits their monthly dues (e.g. ₦16,000):
+1. First ₦1,000 is credited to Welfare Solidarity Pool.
+2. If the member has an active loan repayment due, next portion services loan principal.
+3. If share capital is below statutory 5 units (₦5,000), funds purchase shares.
+4. All residual funds are credited to Ordinary Savings Deposits.
+
+C. Zero-Interest Credit Facilities (Loans):
+- Strict Invariant: 0.0% compounding interest.
+- Qualification Criteria:
+  1. Minimum 6 consecutive months of uninterrupted monthly remittances.
+  2. Minimum 5 paid-up share equity units (₦5,000).
+  3. Total loan amount cannot exceed 200% (2x) of borrower's unencumbered savings.
+  4. Two verified cooperator guarantors whose free savings equal or exceed the borrowed sum.
+- 3-Tier Approval Workflow:
+  1. Credit Committee Review
+  2. Guarantor Digital Endorsement
+  3. Presidential / Board of Trustees Ratification & Disbursement Voucher
+
+D. 90-Day Foreclosure Protocol:
+If a borrower defaults for >= 90 days:
+- System issues persistent alerts to Financial Secretary and President.
+- Executive desk triggers statutory foreclosure offset:
+  Recovers outstanding balance by debiting borrower savings first, then guarantor savings pools.
+  Posts balanced double-entry journal: DR 2010 (Savings) / CR 1030 (Loan Receivables).
+
+====================================================================================================
+8. AUTOMATED DIVIDEND ALLOCATION ENGINE (LAGOS CAP C15 COMPLIANT)
+====================================================================================================
+Annual operational surplus is apportioned under strict adherence to Lagos State Cooperative Law:
+1. Minimum 50% of Net Operating Surplus is transferred directly into Account 3020 (Statutory Reserve).
+2. The remaining distributable surplus (<= 50%) is apportioned between:
+   - Share Capital Dividend Pool: Distributed pro-rata based on cooperator paid-up share units.
+   - Savings Patronage Dividend Pool: Distributed based on average savings volume and consistency.
+3. Live Simulation Desk:
+   Allows the President and Treasurer to model scenarios before AGM ratification.
+   Upon Presidential sign-off, system credits all member savings accounts in batch and writes 
+   balanced General Ledger entries.
+
+====================================================================================================
+9. THIRD-PARTY GATEWAY & BANKING INTEGRATIONS (GTSQUAD & POLARIS BANK)
+====================================================================================================
+A. GTCO HabariPay (GTSquad):
+- Integrated via `squad_service.py` for online debit card, USSD, and bank transfer checkout.
+- Webhook listener: `/api/squad/webhook` verifying HMAC-SHA512 cryptographic signatures.
+- Automatically confirms member registration and dues payments in real-time.
+
+B. Polaris Bank Commercial Treasury:
+- Primary Settlement Account: `1140591312` (Polaris Bank Limited).
+- Bank Statement Reconciliation: Supports automated CSV parser in Admin Desk matching bank 
+  statement lines to cooperator member codes with 1-click ledger postings.
+
+====================================================================================================
+10. LOCAL SANDBOX TESTING PROTOCOL & DEVELOPER ENVIRONMENT
+====================================================================================================
+To run the platform locally in offline sandbox mode without touching live production records:
+
+Prerequisites:
+1. Python 3.10+ installed and on PATH.
+2. MySQL Server running locally on `127.0.0.1:3306` (Database: `wbmf`, User: `root`, Pass: `Loveth123.`).
+
+Quick Start Sandbox Instructions:
+Step 1: Open a terminal in the project directory:
+   cd "C:\Users\Qadebowale\Documents\GitHub\wealthbridge.coop"
+
+Step 2: Run the automated sandbox launcher:
+   .\run_local_sandbox.bat
+
+   (Or execute manually in PowerShell):
+   $env:DB_ENGINE="mysql"
+   $env:DB_HOST="127.0.0.1"
+   $env:DB_PORT="3306"
+   $env:DB_USER="root"
+   $env:DB_PASSWORD="Loveth123."
+   $env:DB_NAME="wbmf"
+   python -m uvicorn wbmf_api:app --reload --host 127.0.0.1 --port 8000
+
+Step 3: Open your browser to:
+   http://127.0.0.1:8000
+
+Step 4: Test Freely:
+- Create dummy members, test payment vouchers, simulate loan approvals.
+- You can wipe the local MySQL database anytime using MySQL Workbench without affecting Supabase.
+
+Switching to Cloud Testing (Staging/Production):
+To test against the Supabase cloud database locally:
+   $env:DB_ENGINE="supabase"
+   python -m uvicorn wbmf_api:app --reload --port 8000
+
+====================================================================================================
+11. COMPLETE REPOSITORY DIRECTORY STRUCTURE & CRITICAL FILES
+====================================================================================================
+Directory Root:
+│
+├── index.html                  # Single Page Application UI, markup, modals, dashboards
+├── app.js                      # Core frontend application engine, DOM hydrators, API transport
+├── wbmf_api.py                 # FastAPI application, route controllers, permission gates
+├── wbmf_db.py                  # Database access layer, connection pooling, SQL engines
+├── squad_service.py            # HabariPay GTSquad payment gateway client
+├── id_card_pdf_service.py      # Automated cooperator electronic ID card PDF generator
+├── report_pdf_service.py       # General Ledger & financial statement PDF generator
+├── verifyme_service.py         # KYC National Identity & biometric lookup engine
+├── requirements.txt            # Python dependencies (fastapi, uvicorn, psycopg2-binary, etc.)
+├── run_local_sandbox.bat       # 1-Click offline local MySQL sandbox launcher
+├── .env                        # Local credentials & engine configuration (never committed to git)
+│
+├── static/                     # Assets, logos, signature specimens, cooperative seal
+└── uploads/                    # Secure local directory for uploaded member transfer receipts
+
+Local Working Repositories Kept in Sync:
+1. `C:\Users\Qadebowale\Documents\GitHub\wealthbridge.coop` (Primary git-tracked repo for GitHub Desktop)
+2. `C:\Users\Qadebowale\Documents\GitHub\The-Official-Corporators` (Secondary mirror)
+3. `c:\Users\Qadebowale\Desktop\The Official Corporators\WEALTHBRIDGE_WEB_APP` (Active desktop workspace)
+
+====================================================================================================
+12. HISTORICAL CHANGELOG OF IMPLEMENTED FEATURES & AUDIT FIXES
+====================================================================================================
+[Nov 18, 2026 - Commit d5a28f8]
+- Resolved Chairman authorization block on member approvals.
+- Expanded `ROLE_PERMISSIONS["PRESIDENT"]` to include `approve_kyc`, `reject_kyc`, `manage_members`, 
+  `issue_passbook`, `manage_inward_remittances`, and `authorize_disbursements`.
+- Updated `is_super` in `authenticate_user` and `get_member_authorization_context` to grant the 
+  `PRESIDENT` role omni-desk clearance alongside `SUPER_ADMIN`.
+- Updated `require_permission` in `wbmf_api.py` with automatic executive override.
+
+[Nov 18, 2026 - Commit e55cf83]
+- Connected `verify_registration_payment` to the double-entry General Ledger.
+- Every approved registration now writes balanced journals: DR 1010 Polaris Escrow / CR 4020 Entrance / 
+  CR 4030 Passbook.
+- Expanded `journal_entries_source_module_check` PostgreSQL constraint to include `MEMBER_ONBOARDING`.
+- Executed database backfill posting 6 historical balanced journal entries (₦18,000 total recognized).
+
+[Nov 18, 2026 - Commit 645d7b9]
+- Eradicated all hardcoded ₦7,000 fee references across index.html, bylaws, and app.js.
+- Replaced with dynamic ₦3,000 statutory fee (₦2,000 Entrance + ₦1,000 Passbook) from `system_config`.
+- Bumped client asset cache-buster to `app.js?v=20261118-onboarding-04`.
+
+[Nov 18, 2026 - Commit e68cc0a]
+- Corrected Article 20 Commercial Bank account number in Bylaws HTML (1771891979 -> 1140591312).
+- Wired `bank_details` into the JSON response of `POST /api/register`.
+
+[Nov 18, 2026 - Commit 5f789d8]
+- Exposed dedicated registration endpoints:
+  * `GET /api/members/{member_id}/onboarding-status`
+  * `POST /api/members/{member_id}/upload-registration-receipt`
+  * `POST /api/members/{member_id}/squad-registration-success`
+  * `GET /api/admin/pending-registration-payments`
+  * `POST /api/members/{member_id}/verify-registration-payment`
+
+[Nov 17, 2026]
+- Fixed commercial bank registration modal. Added dynamic `cooperative_bank_accounts` table.
+- Primary commercial account established: Polaris Bank Limited — 1140591312 (Wealthbridge Society).
+
+====================================================================================================
+13. SYSTEM EXTENSION GUIDELINES FOR FUTURE DEVELOPERS
+====================================================================================================
+When adding new features or financial facilities to the Wealthbridge platform:
+1. Always maintain the Double-Entry Accounting Invariant:
+   Never write a balance update to a cooperator's table without invoking `_post_journal_entry_with_cursor` 
+   or creating a corresponding balanced record in `journal_entries`.
+2. Keep the Dual-Engine Compatibility:
+   Do not write Postgres-only or MySQL-only raw SQL without registering it in `translate_mysql_to_postgres` 
+   inside `wbmf_db.py`.
+3. Invariant Official Support Email:
+   Always use `wealthbridge.coopsociety@gmail.com` as the primary contact email across all templates, 
+   UI alerts, error handlers, and PDF report footers.
+4. Deployment Protocol:
+   - Make and test changes in the Local Sandbox environment first (`run_local_sandbox.bat`).
+   - Sync modified files across local working paths.
+   - Commit and push to GitHub `master` branch using GitHub Desktop.
+   - Render will build and deploy the update automatically within 2-3 minutes.
+====================================================================================================
+[END OF SYSTEM DOCUMENTATION — READY FOR ONGOING APPENDS]
+====================================================================================================
