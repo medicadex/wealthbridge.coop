@@ -9145,6 +9145,7 @@ function recalculateRemittanceBalance() {
   const type = document.getElementById("remit-type") ? document.getElementById("remit-type").value : "CREDIT";
   const totalInputted = parseFloat(document.getElementById("remit-total-amount") ? document.getElementById("remit-total-amount").value : 0) || 0;
   const submitBtn = document.getElementById("btn-submit-simplified-remittance");
+  const footerBtn = document.getElementById("btn-submit-simplified-remittance-footer");
   const inputtedEl = document.getElementById("remit-summary-inputted");
   const allocatedEl = document.getElementById("remit-summary-allocated");
   const varianceEl = document.getElementById("remit-summary-variance");
@@ -9160,7 +9161,9 @@ function recalculateRemittanceBalance() {
     if (barEl) {
       barEl.className = "p-3.5 rounded-2xl border transition-all text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-amber-50/70 border-amber-200";
     }
-    if (submitBtn) submitBtn.disabled = (totalInputted <= 0);
+    const disabled = totalInputted <= 0;
+    if (submitBtn) submitBtn.disabled = disabled;
+    if (footerBtn) footerBtn.disabled = disabled;
     return;
   }
 
@@ -9184,6 +9187,7 @@ function recalculateRemittanceBalance() {
       barEl.className = "p-3.5 rounded-2xl border transition-all text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-emerald-50 border-emerald-300";
     }
     if (submitBtn) submitBtn.disabled = false;
+    if (footerBtn) { footerBtn.disabled = false; footerBtn.classList.remove("opacity-50","cursor-not-allowed"); }
   } else {
     const diffLabel = variance > 0 ? `Unallocated Surplus: ₦${variance.toFixed(2)}` : `Over-allocated by: ₦${Math.abs(variance).toFixed(2)}`;
     if (statusEl) statusEl.innerHTML = `<span class="text-rose-700 font-bold flex items-center gap-1"><span>⚠️</span><span>Unbalanced (${diffLabel})</span></span>`;
@@ -9191,6 +9195,7 @@ function recalculateRemittanceBalance() {
       barEl.className = "p-3.5 rounded-2xl border transition-all text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-rose-50 border-rose-300";
     }
     if (submitBtn) submitBtn.disabled = true;
+    if (footerBtn) { footerBtn.disabled = true; footerBtn.classList.add("opacity-50","cursor-not-allowed"); }
   }
 }
 window.recalculateRemittanceBalance = recalculateRemittanceBalance;
