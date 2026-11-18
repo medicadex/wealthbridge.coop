@@ -1004,6 +1004,7 @@ def register_member(payload: RegistrationRequest):
             "full_name": result["full_name"],
             "default_password": pwd,
             "is_custom_password": is_custom_pw,
+            "bank_details": result.get("bank_details"),
             "message": resp_msg
         }
     except ValueError as ve:
