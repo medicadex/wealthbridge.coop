@@ -12515,7 +12515,10 @@ class WealthbridgeDB:
 
                 # Record transaction in transactions table
                 cfg = self.get_system_config()
-                total_fee = float(cfg.get("REGISTRATION_FEE", 2000.00)) + float(cfg.get("PASSBOOK_FEE", 1000.00))
+                entrance_fee = float(cfg.get("REGISTRATION_FEE", 2000.00))
+                passbook_fee = float(cfg.get("PASSBOOK_FEE", 1000.00))
+                total_fee = entrance_fee + passbook_fee
+                tx_ref = f"TX-REG-{member['member_code']}-{int(time.time())}"
                 cursor.execute("""
                     INSERT INTO transactions (
                         transaction_ref, member_id, transaction_type, ledger_category, amount, 
@@ -12525,7 +12528,27 @@ class WealthbridgeDB:
                         'POLARIS_BANK_TRANSFER', %s, 'Statutory Entrance & Passbook/ID Fee - Verified',
                         'VERIFIED', %s, CURRENT_DATE
                     );
-                """, (f"TX-REG-{member['member_code']}-{int(time.time())}", member_id, Decimal(str(total_fee)), f"REG-FEE-{member['member_code']}", int(admin_id) if str(admin_id).isdigit() else 1))
+                """, (tx_ref, member_id, Decimal(str(total_fee)), f"REG-FEE-{member['member_code']}", int(admin_id) if str(admin_id).isdigit() else 1))
+
+                # Post balanced double-entry journal to General Ledger
+                # DR 1010 Polaris Bank Escrow (Asset increases)
+                # CR 4020 Member Entrance & Registration Fees (Income — entrance portion)
+                # CR 4030 Passbook & Physical ID Card Issuance Fees (Income — passbook portion)
+                self._post_journal_entry_with_cursor(
+                    cursor,
+                    entry_date=datetime.now().date(),
+                    source_module="MEMBER_ONBOARDING",
+                    source_reference=tx_ref,
+                    narration=f"Registration fee received — {member['first_name']} {member['last_name']} ({member['member_code']})",
+                    lines=[
+                        {"account_code": "1010", "line_type": "DEBIT",  "amount": Decimal(str(total_fee)),   "memo": f"Cash received into Polaris Bank Escrow — {member['member_code']}"},
+                        {"account_code": "4020", "line_type": "CREDIT", "amount": Decimal(str(entrance_fee)), "memo": f"Entrance fee income — {member['member_code']}"},
+                        {"account_code": "4030", "line_type": "CREDIT", "amount": Decimal(str(passbook_fee)), "memo": f"Passbook/ID issuance fee income — {member['member_code']}"},
+                    ],
+                    created_by=int(admin_id) if str(admin_id).isdigit() else 1,
+                    approved_by=int(admin_id) if str(admin_id).isdigit() else 1,
+                    status="POSTED"
+                )
 
                 conn.commit()
 
