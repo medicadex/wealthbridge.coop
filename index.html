@@ -3212,23 +3212,23 @@
                   <span class="text-slate-400 font-bold uppercase text-[10px] block">Statutory Breakdown</span>
                   <div class="flex justify-between text-slate-700">
                     <span>Entrance / Registration Fee:</span>
-                    <span class="font-bold text-slate-900">₦5,000.00</span>
+                    <span id="onboarding-entrance-fee-amount" class="font-bold text-slate-900">₦2,000.00</span>
                   </div>
                   <div class="flex justify-between text-slate-700">
                     <span>Passbook &amp; Cryptographic Digital ID:</span>
-                    <span class="font-bold text-slate-900">₦2,000.00</span>
+                    <span id="onboarding-passbook-fee-amount" class="font-bold text-slate-900">₦1,000.00</span>
                   </div>
                   <div class="flex justify-between text-amber-950 pt-1 border-t border-slate-200 font-black">
                     <span>Total Statutory Due:</span>
-                    <span class="font-mono text-sm text-amber-600 font-extrabold">₦7,000.00</span>
+                    <span id="onboarding-total-fee-amount" class="font-mono text-sm text-amber-600 font-extrabold">₦3,000.00</span>
                   </div>
                 </div>
 
                 <div class="bg-white/80 p-4 rounded-2xl border border-amber-200/60 space-y-1.5">
                   <span class="text-slate-400 font-bold uppercase text-[10px] block">Corporate Custody Bank</span>
-                  <p class="font-bold text-wmcNavy-950">Polaris Bank Limited</p>
-                  <p class="font-mono text-xs font-bold text-slate-800">1771891979</p>
-                  <p class="text-[11px] text-slate-500">Name: Wealthbridge Multipurpose Coop</p>
+                  <p id="onboarding-custody-bank-name" class="font-bold text-wmcNavy-950">Polaris Bank Limited</p>
+                  <p id="onboarding-custody-account-num" class="font-mono text-xs font-bold text-slate-800">1140591312</p>
+                  <p id="onboarding-custody-account-name" class="text-[11px] text-slate-500">Name: Wealthbridge Society</p>
                   <p class="text-[10px] text-amber-700 font-bold">Narration: Use your Member Code</p>
                 </div>
 
@@ -8506,10 +8506,10 @@
       <div class="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-2">
         <div class="flex justify-between font-bold">
           <span>Registration &amp; Onboarding Fee:</span>
-          <span class="font-mono text-sm text-amber-700 font-black">₦7,000.00</span>
+          <span id="prompt-fee-total" class="font-mono text-sm text-amber-700 font-black">₦3,000.00</span>
         </div>
-        <p class="text-amber-800 leading-relaxed text-[11px]">
-          Your cooperator membership activates upon payment of the <strong>₦5,000 Entrance Fee</strong> and <strong>₦2,000 Passbook/Digital ID Fee</strong>.
+        <p id="prompt-fee-breakdown" class="text-amber-800 leading-relaxed text-[11px]">
+          Your cooperator membership activates upon payment of the <strong>₦2,000 Entrance Fee</strong> and <strong>₦1,000 Passbook/Digital ID Fee</strong>.
         </p>
       </div>
 
@@ -8521,15 +8521,15 @@
         <div class="grid grid-cols-2 gap-2 text-slate-700 pt-1">
           <div>
             <span class="text-slate-400 block text-[10px]">Bank:</span>
-            <strong class="text-slate-900">Polaris Bank Limited</strong>
+            <strong id="prompt-bank-name" class="text-slate-900">Polaris Bank Limited</strong>
           </div>
           <div>
             <span class="text-slate-400 block text-[10px]">Account Number:</span>
-            <strong class="font-mono text-slate-900 text-sm">1771891979</strong>
+            <strong id="prompt-account-num" class="font-mono text-slate-900 text-sm">1140591312</strong>
           </div>
           <div class="col-span-2">
             <span class="text-slate-400 block text-[10px]">Account Name:</span>
-            <strong class="text-slate-900">Wealthbridge Multipurpose Cooperative Society Limited</strong>
+            <strong id="prompt-account-name" class="text-slate-900">Wealthbridge Society</strong>
           </div>
           <div class="col-span-2 p-2 rounded-xl bg-white border border-slate-200 text-amber-900 font-bold">
             💡 Narration / Reference: <span id="prompt-bank-narration" class="font-mono font-black text-slate-950">WMC-2026-000</span> (Important)
@@ -8575,8 +8575,8 @@
 
         <div>
           <label class="block font-bold text-slate-700 mb-1">Amount Transferred (₦) *</label>
-          <input type="number" id="receipt-upload-amount" required value="7000" min="7000" class="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 bg-slate-50" readonly>
-          <span class="text-[10px] text-slate-400">Statutory ₦5,000 entrance fee + ₦2,000 passbook/ID</span>
+          <input type="number" id="receipt-upload-amount" required value="3000" min="1000" class="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 bg-slate-50">
+          <span id="receipt-upload-amount-helper" class="text-[10px] text-slate-400">Statutory ₦2,000 entrance fee + ₦1,000 passbook/ID = ₦3,000</span>
         </div>
 
         <div>
@@ -9022,7 +9022,7 @@
 
 
 
-  <script src="app.js?v=20261117-bank-01"></script>
+  <script src="app.js?v=20261118-onboarding-02"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER

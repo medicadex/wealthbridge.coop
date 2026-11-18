@@ -727,6 +727,21 @@ class RedistributeRemittanceRequest(BaseModel):
     new_allocations: Dict[str, float] = Field(..., description="Map of bucket names to new amounts")
     reason: Optional[str] = Field(default="", description="Audit reason for redistribution")
 
+class UploadRegistrationReceiptRequest(BaseModel):
+    payment_reference: str = Field(..., min_length=3, description="Transaction reference / teller number")
+    receipt_url: str = Field(..., description="Uploaded file URL")
+    receipt_filename: Optional[str] = Field(default=None, description="Original filename")
+    payment_method: Optional[str] = Field(default="BANK_TRANSFER", description="Payment method used")
+    amount: Optional[float] = Field(default=None, description="Amount transferred")
+
+class SquadRegistrationSuccessRequest(BaseModel):
+    transaction_ref: str = Field(..., min_length=3, description="Squad transaction reference")
+    amount: Optional[float] = Field(default=None, description="Amount paid in NGN")
+
+class VerifyRegistrationPaymentRequest(BaseModel):
+    action: str = Field(default="APPROVE", description="APPROVE or REJECT")
+    notes: Optional[str] = Field(default=None, description="Secretariat verification remarks")
+
 class ModifyAdviceRequest(BaseModel):
     scope: str = Field(default="THIS_MONTH_ONLY", description="THIS_MONTH_ONLY or PERMANENT_COMMITMENT")
     statutory_justification: str = Field(..., min_length=10, description="Mandatory justification note")
@@ -1768,6 +1783,104 @@ def get_member_kyc_compulsory_status(member_id: int, user: Dict[str, Any] = Depe
     except ValueError as ve:
         raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# STATUTORY ONBOARDING & REGISTRATION FEE ENDPOINTS
+# -----------------------------------------------------------------------------
+@app.get("/api/members/{member_id}/onboarding-status")
+def get_member_onboarding_status_endpoint(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    """Retrieves dynamic statutory onboarding fee requirements, breakdown, bank details, and verification status."""
+    if member_id != user["id"] and "view_all_members" not in user.get("permissions", []) and not user.get("is_executive"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    try:
+        return db.get_registration_payment_status(member_id)
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/members/{member_id}/upload-registration-receipt")
+def upload_registration_receipt_endpoint(
+    member_id: int,
+    payload: UploadRegistrationReceiptRequest,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Submits proof of payment / receipt for statutory entrance and passbook fee."""
+    if member_id != user["id"] and not user.get("is_executive"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    try:
+        return db.upload_registration_receipt(
+            member_id=member_id,
+            payment_reference=payload.payment_reference,
+            receipt_url=payload.receipt_url,
+            receipt_filename=payload.receipt_filename,
+            payment_method=payload.payment_method or "BANK_TRANSFER",
+            amount_paid=payload.amount
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[REGISTRATION RECEIPT] error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/members/{member_id}/squad-registration-success")
+def squad_registration_success_endpoint(
+    member_id: int,
+    payload: SquadRegistrationSuccessRequest,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Instant automated activation when Squad online gateway transaction succeeds."""
+    if member_id != user["id"] and not user.get("is_executive"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    try:
+        return db.confirm_squad_registration_payment(
+            member_id=member_id,
+            transaction_ref=payload.transaction_ref,
+            amount_paid=payload.amount
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[SQUAD REGISTRATION] error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/admin/pending-registration-payments")
+def get_pending_registration_payments_endpoint(user: Dict[str, Any] = Depends(get_current_user)):
+    """Secretariat desk: Lists all members with pending or unverified registration payments."""
+    if not ({"manage_members", "approve_kyc", "manage_inward_remittances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Secretariat executive privileges required.")
+    try:
+        return {"status": "success", "data": db.get_pending_registration_payments()}
+    except Exception as e:
+        logger.error(f"[PENDING REGISTRATIONS] error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/members/{member_id}/verify-registration-payment")
+def verify_registration_payment_endpoint(
+    member_id: int,
+    payload: VerifyRegistrationPaymentRequest,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Secretariat desk: Confirms or rejects a cooperator's registration payment."""
+    if not ({"manage_members", "approve_kyc", "manage_inward_remittances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Secretariat executive privileges required.")
+    try:
+        return db.verify_registration_payment(
+            member_id=member_id,
+            admin_id=user["id"],
+            action=payload.action,
+            notes=payload.notes
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[VERIFY REGISTRATION] error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 

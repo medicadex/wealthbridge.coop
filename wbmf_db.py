@@ -2401,6 +2401,28 @@ class WealthbridgeDB:
                 VALUES (%s, 0.00, 0, NULL);
             """, (new_id,))
 
+            cfg = self.get_system_config()
+            entrance_fee = float(cfg.get("REGISTRATION_FEE", 2000.00))
+            passbook_fee = float(cfg.get("PASSBOOK_FEE", 1000.00))
+            total_fee = entrance_fee + passbook_fee
+
+            cursor.execute("""
+                SELECT bank_name, account_name, account_number, sort_code_or_branch
+                FROM cooperative_bank_accounts
+                WHERE is_active = TRUE
+                ORDER BY is_primary DESC, id ASC
+                LIMIT 1;
+            """)
+            primary_bank = cursor.fetchone()
+            if primary_bank:
+                bank_name = primary_bank["bank_name"]
+                account_name = primary_bank["account_name"]
+                account_number = primary_bank["account_number"]
+            else:
+                bank_name = cfg.get("BANK_NAME", "Polaris Bank Limited")
+                account_name = "Wealthbridge Society"
+                account_number = cfg.get("COOPERATIVE_BANK_ACCOUNT_NO", "1140591312")
+
             return {
                 "member_id": new_id,
                 "member_code": generated_code,
@@ -2410,15 +2432,15 @@ class WealthbridgeDB:
                 "status": "PENDING_KYC",
                 "registration_fee_paid": False,
                 "registration_verification_status": "UNPAID",
-                "registration_fee_amount": 7000.00,
+                "registration_fee_amount": total_fee,
                 "bank_details": {
-                    "bank_name": "Polaris Bank Limited",
-                    "account_name": "Wealthbridge Multipurpose Cooperative Society Limited",
-                    "account_number": "1771891979",
+                    "bank_name": bank_name,
+                    "account_name": account_name,
+                    "account_number": account_number,
                     "reference_narration": generated_code,
-                    "entrance_fee": 5000.00,
-                    "passbook_id_fee": 2000.00,
-                    "total_amount": 7000.00
+                    "entrance_fee": entrance_fee,
+                    "passbook_id_fee": passbook_fee,
+                    "total_amount": total_fee
                 },
                 "default_password": plain_pass
             }
@@ -12321,9 +12343,26 @@ class WealthbridgeDB:
                 raise ValueError("Member not found.")
 
             cfg = self.get_system_config()
-            entrance_fee = float(cfg.get("REGISTRATION_FEE", 5000.00))
-            passbook_fee = float(cfg.get("PASSBOOK_FEE", 2000.00))
+            entrance_fee = float(cfg.get("REGISTRATION_FEE", 2000.00))
+            passbook_fee = float(cfg.get("PASSBOOK_FEE", 1000.00))
             total_fee = entrance_fee + passbook_fee
+
+            cursor.execute("""
+                SELECT bank_name, account_name, account_number, sort_code_or_branch
+                FROM cooperative_bank_accounts
+                WHERE is_active = TRUE
+                ORDER BY is_primary DESC, id ASC
+                LIMIT 1;
+            """)
+            primary_bank = cursor.fetchone()
+            if primary_bank:
+                bank_name = primary_bank["bank_name"]
+                account_name = primary_bank["account_name"]
+                account_number = primary_bank["account_number"]
+            else:
+                bank_name = cfg.get("BANK_NAME", "Polaris Bank Limited")
+                account_name = "Wealthbridge Society"
+                account_number = cfg.get("COOPERATIVE_BANK_ACCOUNT_NO", "1140591312")
 
             return {
                 "member_id": member["id"],
@@ -12346,9 +12385,9 @@ class WealthbridgeDB:
                     "total_amount": total_fee
                 },
                 "bank_details": {
-                    "bank_name": "Polaris Bank Limited",
-                    "account_name": "Wealthbridge Multipurpose Cooperative Society Limited",
-                    "account_number": "1771891979",
+                    "bank_name": bank_name,
+                    "account_name": account_name,
+                    "account_number": account_number,
                     "reference_narration": member["member_code"]
                 }
             }
@@ -12363,7 +12402,7 @@ class WealthbridgeDB:
         receipt_url: str,
         receipt_filename: str = None,
         payment_method: str = "BANK_TRANSFER",
-        amount_paid: float = 7000.00
+        amount_paid: Optional[float] = None
     ) -> Dict[str, Any]:
         """Uploads proof of registration payment and sets verification status to RECEIPT_UPLOADED."""
         if not payment_reference or len(payment_reference.strip()) < 3:
@@ -12391,6 +12430,11 @@ class WealthbridgeDB:
                     registration_paid_at = NOW()
                 WHERE id = %s;
             """, (payment_method, clean_ref, receipt_url, receipt_filename or "registration_receipt", member_id))
+
+            cfg = self.get_system_config()
+            total_fee = float(cfg.get("REGISTRATION_FEE", 2000.00)) + float(cfg.get("PASSBOOK_FEE", 1000.00))
+            if amount_paid is None or float(amount_paid) <= 0:
+                amount_paid = total_fee
 
             # Also log into manual_bank_payments for institutional treasury visibility
             cursor.execute("""
@@ -12470,16 +12514,18 @@ class WealthbridgeDB:
                 """, (int(admin_id) if str(admin_id).isdigit() else 1, member_id))
 
                 # Record transaction in transactions table
+                cfg = self.get_system_config()
+                total_fee = float(cfg.get("REGISTRATION_FEE", 2000.00)) + float(cfg.get("PASSBOOK_FEE", 1000.00))
                 cursor.execute("""
                     INSERT INTO transactions (
                         transaction_ref, member_id, transaction_type, ledger_category, amount, 
                         payment_method, channel_reference, narration, status, verified_by_officer_id, transaction_date
                     ) VALUES (
-                        %s, %s, 'CREDIT', 'REGISTRATION_FEE', 7000.00,
-                        'POLARIS_BANK_TRANSFER', %s, 'Statutory Entrance (₦5,000) & Passbook/ID Fee (₦2,000) - Verified',
+                        %s, %s, 'CREDIT', 'REGISTRATION_FEE', %s,
+                        'POLARIS_BANK_TRANSFER', %s, 'Statutory Entrance & Passbook/ID Fee - Verified',
                         'VERIFIED', %s, CURRENT_DATE
                     );
-                """, (f"TX-REG-{member['member_code']}-{int(time.time())}", member_id, f"REG-FEE-{member['member_code']}", int(admin_id) if str(admin_id).isdigit() else 1))
+                """, (f"TX-REG-{member['member_code']}-{int(time.time())}", member_id, Decimal(str(total_fee)), f"REG-FEE-{member['member_code']}", int(admin_id) if str(admin_id).isdigit() else 1))
 
                 conn.commit()
 
@@ -12528,7 +12574,7 @@ class WealthbridgeDB:
         self,
         member_id: int,
         transaction_ref: str,
-        amount_paid: float = 7000.00
+        amount_paid: Optional[float] = None
     ) -> Dict[str, Any]:
         """Instant automated activation when Squad online gateway transaction succeeds."""
         conn = self.get_connection()

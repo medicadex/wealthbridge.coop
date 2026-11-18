@@ -13408,9 +13408,31 @@ function openRegistrationBankPromptModal(memberCode, bankDetails) {
   if (!modal) return;
   const codeEl = document.getElementById("prompt-assigned-code");
   const narrEl = document.getElementById("prompt-bank-narration");
-  const code = memberCode || window._pendingRegisteredMemberCode || "WMC-MEMBER";
+  const code = memberCode || window._pendingRegisteredMemberCode || (currentUser ? currentUser.member_code : "WMC-MEMBER");
   if (codeEl) codeEl.textContent = code;
   if (narrEl) narrEl.textContent = code;
+
+  const details = bankDetails || window._pendingBankDetails || (window._memberOnboardingStatus ? window._memberOnboardingStatus.bank_details : null);
+  if (details) {
+    const bName = document.getElementById("prompt-bank-name");
+    const aNum = document.getElementById("prompt-account-num");
+    const aName = document.getElementById("prompt-account-name");
+    if (bName && details.bank_name) bName.textContent = details.bank_name;
+    if (aNum && details.account_number) aNum.textContent = details.account_number;
+    if (aName && details.account_name) aName.textContent = details.account_name;
+
+    const total = details.total_amount || (window._memberOnboardingStatus ? window._memberOnboardingStatus.fee_breakdown?.total_amount : null);
+    const ent = details.entrance_fee || (window._memberOnboardingStatus ? window._memberOnboardingStatus.fee_breakdown?.entrance_fee : null);
+    const pass = details.passbook_id_fee || details.passbook_fee || (window._memberOnboardingStatus ? window._memberOnboardingStatus.fee_breakdown?.passbook_fee : null);
+
+    const feeEl = document.getElementById("prompt-fee-total");
+    const breakdownEl = document.getElementById("prompt-fee-breakdown");
+    if (feeEl && total) feeEl.textContent = `₦${Number(total).toLocaleString(undefined, {minimumFractionDigits: 2})}`;
+    if (breakdownEl && ent && pass) {
+      breakdownEl.innerHTML = `Your cooperator membership activates upon payment of the <strong>₦${Number(ent).toLocaleString()} Entrance Fee</strong> and <strong>₦${Number(pass).toLocaleString()} Passbook/Digital ID Fee</strong>.`;
+    }
+  }
+
   modal.classList.remove("hidden");
 }
 window.openRegistrationBankPromptModal = openRegistrationBankPromptModal;
@@ -13462,6 +13484,28 @@ async function hydrateOnboardingStatusCard() {
     const previewBox = document.getElementById("onboarding-receipt-preview-box");
     const filenameEl = document.getElementById("onboarding-receipt-filename");
 
+    const totalFee = data.fee_breakdown?.total_amount || 3000.00;
+    const entFee = data.fee_breakdown?.entrance_fee || 2000.00;
+    const passFee = data.fee_breakdown?.passbook_fee || 1000.00;
+
+    // Dynamically update custody bank details
+    if (data.bank_details) {
+      const bName = document.getElementById("onboarding-custody-bank-name");
+      const aNum = document.getElementById("onboarding-custody-account-num");
+      const aName = document.getElementById("onboarding-custody-account-name");
+      if (bName) bName.textContent = data.bank_details.bank_name;
+      if (aNum) aNum.textContent = data.bank_details.account_number;
+      if (aName) aName.textContent = `Name: ${data.bank_details.account_name}`;
+    }
+
+    // Dynamically update fee breakdown card
+    const entEl = document.getElementById("onboarding-entrance-fee-amount");
+    const passEl = document.getElementById("onboarding-passbook-fee-amount");
+    const totalEl = document.getElementById("onboarding-total-fee-amount");
+    if (entEl) entEl.textContent = `₦${Number(entFee).toLocaleString(undefined, {minimumFractionDigits: 2})}`;
+    if (passEl) passEl.textContent = `₦${Number(passFee).toLocaleString(undefined, {minimumFractionDigits: 2})}`;
+    if (totalEl) totalEl.textContent = `₦${Number(totalFee).toLocaleString(undefined, {minimumFractionDigits: 2})}`;
+
     // Update navigation locking state
     updateNavigationLockingUI(!currentUser.registration_fee_paid);
 
@@ -13473,7 +13517,7 @@ async function hydrateOnboardingStatusCard() {
       if (detailBox) {
         detailBox.innerHTML = `
           <p class="font-bold text-emerald-700">✅ Statutory Standing Confirmed</p>
-          <p class="text-[11px] text-slate-500">Your ₦7,000 onboarding fee (₦5,000 Entrance + ₦2,000 Passbook/ID) has been verified. All cooperative facilities are active.</p>
+          <p class="text-[11px] text-slate-500">Your ₦${Number(totalFee).toLocaleString()} onboarding fee (₦${Number(entFee).toLocaleString()} Entrance + ₦${Number(passFee).toLocaleString()} Passbook/ID) has been verified. All cooperative facilities are active.</p>
         `;
       }
       if (squadBtn) squadBtn.classList.add("hidden");
@@ -13490,7 +13534,7 @@ async function hydrateOnboardingStatusCard() {
       if (detailBox) {
         detailBox.innerHTML = `
           <p class="font-bold text-blue-700">⏳ Audit Reconciliation in Progress</p>
-          <p class="text-[11px] text-slate-600">Transfer Ref: <strong class="font-mono">${data.registration_payment_reference || 'POLARIS'}</strong>. The Secretariat is matching your credit on the Polaris statement. You may complete your KYC biodata below.</p>
+          <p class="text-[11px] text-slate-600">Transfer Ref: <strong class="font-mono">${data.registration_payment_reference || 'BANK'}</strong>. The Secretariat is matching your credit on the statement. You may complete your KYC biodata below.</p>
         `;
       }
       if (squadBtn) squadBtn.classList.add("hidden");
@@ -13504,7 +13548,7 @@ async function hydrateOnboardingStatusCard() {
       }
     } else {
       if (badge) {
-        badge.textContent = "PAYMENT REQUIRED (₦7,000) ⚠️";
+        badge.textContent = `PAYMENT REQUIRED (₦${Number(totalFee).toLocaleString()}) ⚠️`;
         badge.className = "text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300";
       }
       if (detailBox) {
@@ -13513,7 +13557,10 @@ async function hydrateOnboardingStatusCard() {
           <p class="text-[11px] text-slate-500">All financial facilities (loans, dues, targets) remain restricted until verified. You may complete your KYC biodata below.</p>
         `;
       }
-      if (squadBtn) squadBtn.classList.remove("hidden");
+      if (squadBtn) {
+        squadBtn.textContent = `⚡ Pay ₦${Number(totalFee).toLocaleString()} Online`;
+        squadBtn.classList.remove("hidden");
+      }
       if (uploadBtn) uploadBtn.classList.remove("hidden");
       if (previewBox) previewBox.classList.add("hidden");
     }
@@ -13565,6 +13612,21 @@ function openUploadRegistrationReceiptModal() {
   const refInput = document.getElementById("receipt-upload-ref");
   if (refInput && currentUser) {
     refInput.value = `${currentUser.member_code}-TRF`;
+  }
+  const amtInput = document.getElementById("receipt-upload-amount");
+  const helperEl = document.getElementById("receipt-upload-amount-helper");
+  const status = window._memberOnboardingStatus;
+  if (status && status.fee_breakdown) {
+    const total = status.fee_breakdown.total_amount;
+    const ent = status.fee_breakdown.entrance_fee;
+    const pass = status.fee_breakdown.passbook_fee;
+    if (amtInput) {
+      amtInput.value = total;
+      amtInput.min = total;
+    }
+    if (helperEl) {
+      helperEl.textContent = `Statutory ₦${Number(ent).toLocaleString()} entrance fee + ₦${Number(pass).toLocaleString()} passbook/ID = ₦${Number(total).toLocaleString()}`;
+    }
   }
   const alertBox = document.getElementById("receipt-upload-alert");
   if (alertBox) alertBox.classList.add("hidden");
@@ -13630,7 +13692,7 @@ async function handleRegistrationReceiptUploadSubmit(e) {
         receipt_url: fileUrl,
         receipt_filename: filename,
         payment_method: method,
-        amount: 7000.00
+        amount: parseFloat(document.getElementById("receipt-upload-amount")?.value || "3000")
       })
     });
 
@@ -13671,7 +13733,8 @@ function launchSquadRegistrationPayment() {
   if (!currentUser) return;
 
   const email = currentUser.email;
-  const amountKobo = 7000 * 100; // ₦7,000 in Kobo
+  const totalAmount = window._memberOnboardingStatus?.fee_breakdown?.total_amount || 3000.00;
+  const amountKobo = Math.round(totalAmount * 100);
   const txRef = `WMC_REG_${currentUser.member_code}_${Date.now()}`;
 
   // Check if Squad widget is loaded
@@ -13697,7 +13760,7 @@ function launchSquadRegistrationPayment() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               transaction_ref: transaction.reference || txRef,
-              amount: 7000.00
+              amount: totalAmount
             })
           });
           if (res.ok) {
