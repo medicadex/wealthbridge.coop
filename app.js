@@ -1615,7 +1615,7 @@ function handleRoute() {
     }
     // Gating for unconfirmed registration fee
     if (!currentUser.is_admin_only && !currentUser.registration_fee_paid && ["dashboard", "dues", "targets", "loans", "health"].includes(route)) {
-      alert("⚠️ Statutory Onboarding Required: Your ₦7,000 entrance & passbook fee is pending confirmation. All financial services remain restricted until verified. You may complete your KYC biodata on your Profile page.");
+      alert(`⚠️ Statutory Onboarding Required: Your entrance & passbook fee is pending confirmation. All financial services remain restricted until verified. You may complete your KYC biodata on your Profile page.`);
       window.location.hash = "#/profile";
       return;
     }
@@ -13581,7 +13581,7 @@ function updateNavigationLockingUI(isLocked) {
     if (sideLink) {
       if (isLocked) {
         sideLink.classList.add("nav-locked");
-        sideLink.title = "Locked: Statutory ₦7,000 Onboarding Fee Required";
+        sideLink.title = "Locked: Statutory Onboarding Fee Required";
       } else {
         sideLink.classList.remove("nav-locked");
         sideLink.title = "";

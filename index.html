@@ -1792,9 +1792,9 @@
           <div class="mt-14 p-6 rounded-2xl bg-slate-900 text-white flex flex-col md:flex-row items-center justify-between gap-6">
             <div class="space-y-1">
               <span class="text-amber-400 font-mono text-xs font-bold uppercase tracking-wider">Statutory Payments for New Members</span>
-              <h4 class="text-base font-bold">₦7,000 Administrative Onboarding + ₦5,000 Minimum Equity</h4>
+              <h4 class="text-base font-bold" id="hero-onboarding-fee-label">₦3,000 Administrative Onboarding + ₦5,000 Minimum Equity</h4>
               <p class="text-xs text-slate-400">
-                Entrance Fee (₦5,000) &bull; Passbook &amp; Cryptographic Digital ID (₦2,000) &bull; 5 Share Units (₦5,000 minimum equity for benefit qualification).
+                Entrance Fee (₦2,000) &bull; Passbook &amp; Cryptographic Digital ID (₦1,000) &bull; 5 Share Units (₦5,000 minimum equity for benefit qualification).
               </p>
             </div>
             <button onclick="openRegistrationModal()" class="px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap transition">
@@ -3181,7 +3181,7 @@
                         Statutory Onboarding
                       </span>
                       <span id="onboarding-badge-status" class="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200">
-                        Payment Required (₦7,000)
+                        Payment Required (₦3,000)
                       </span>
                     </div>
                     <h3 class="text-base sm:text-lg font-black text-wmcNavy-950 mt-1">
@@ -3197,7 +3197,7 @@
                   </button>
                   <button type="button" id="btn-onboarding-squad-pay" onclick="launchSquadRegistrationPayment()" class="px-4 py-2 rounded-xl text-xs font-black bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-md transition flex items-center gap-1.5 active:scale-95">
                     <span>⚡</span>
-                    <span>Pay ₦7,000 Online</span>
+                    <span>Pay Online</span>
                   </button>
                   <button type="button" id="btn-onboarding-upload-receipt" onclick="openUploadRegistrationReceiptModal()" class="px-4 py-2 rounded-xl text-xs font-bold bg-wmcNavy-900 hover:bg-wmcNavy-800 text-white shadow-md transition flex items-center gap-1.5 active:scale-95">
                     <span>📤</span>
@@ -3667,7 +3667,7 @@
                     <h4 class="text-base font-bold text-wmcNavy-950">Registration Onboarding Fees &amp; Receipt Verification</h4>
                     <span id="tab-regpayments-badge" class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white">0</span>
                   </div>
-                  <p class="text-xs text-slate-500">Statutory ₦7,000 entrance &amp; passbook fees awaiting Secretariat payment confirmation before full portal activation</p>
+                  <p class="text-xs text-slate-500">Statutory entrance &amp; passbook fees awaiting Secretariat payment confirmation before full portal activation</p>
                 </div>
                 <button onclick="loadPendingRegistrationPayments()" class="text-xs text-amber-600 font-bold hover:underline">
                   ↻ Refresh Queue
@@ -8253,7 +8253,7 @@
             <div class="byelaw-card p-4 rounded-2xl bg-slate-50 border border-slate-200" data-search="article 7 registration entrance fee passbook fee 7000 5000 2000 non-refundable">
               <h5 class="font-bold text-wmcNavy-950 text-sm">Article 7 — Registration Fees & Onboarding Dues</h5>
               <p class="mt-1.5 text-xs text-slate-600 leading-relaxed">
-                Every applicant pays a one-time non-refundable Entrance Fee of <strong>₦5,000</strong> and a Passbook/Digital ID Fee of <strong>₦2,000</strong> (total <strong>₦7,000</strong>). Full membership standing and credit privileges activate once payment is confirmed.
+                Every applicant pays a one-time non-refundable Entrance Fee of <strong>₦2,000</strong> and a Passbook/Digital ID Fee of <strong>₦1,000</strong> (total <strong>₦3,000</strong>). Full membership standing and credit privileges activate once payment is confirmed.
               </p>
             </div>
 
@@ -9022,7 +9022,7 @@
 
 
 
-  <script src="app.js?v=20261118-onboarding-03"></script>
+  <script src="app.js?v=20261118-onboarding-04"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER
