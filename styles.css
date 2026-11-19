@@ -390,3 +390,62 @@ body[data-view-mode="full"] #mobile-bottom-nav {
   background-color: #fbfcfe;
   border-radius: 0.5rem;
 }
+
+
+/* =============================================================================
+   GLOBAL MODAL SCROLL SAFETY — ensures all modals never overflow viewport
+   Added: 2026-11-19
+   ============================================================================= */
+
+/* All modal overlays: scroll the backdrop, not the viewport */
+[id^="modal-"] {
+  overflow-y: auto !important;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Inner modal panels: cap height and scroll their content */
+[id^="modal-"] > div:first-child,
+[id^="modal-"] > .glass-panel,
+[id^="modal-"] > .bg-white {
+  max-height: 92vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Scrollbar styling — thin and tasteful */
+[id^="modal-"] ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+[id^="modal-"] ::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-radius: 999px;
+}
+[id^="modal-"] ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+[id^="modal-"] ::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Tables inside modals: horizontal scroll wrapper */
+[id^="modal-"] .overflow-x-auto,
+[id^="modal-"] table {
+  max-width: 100%;
+}
+
+/* Remittance modal — sticky header + footer, scrollable body */
+#modal-simplified-remittance > div {
+  display: flex;
+  flex-direction: column;
+  max-height: 94vh;
+  overflow: hidden; /* let children scroll, not the outer panel */
+}
+#modal-simplified-remittance > div > .overflow-y-auto {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+}

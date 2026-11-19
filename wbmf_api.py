@@ -382,7 +382,12 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Secur
 
 def require_permission(permission: str) -> Callable:
     def dependency(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
-        if permission not in user["permissions"]:
+        user_roles = set(user.get("roles", []))
+        if user.get("primary_role"):
+            user_roles.add(user["primary_role"])
+        if "SUPER_ADMIN" in user_roles or "PRESIDENT" in user_roles or user.get("is_super_admin"):
+            return user
+        if permission not in user.get("permissions", []):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not authorized for this action.")
         return user
     return dependency
@@ -699,6 +704,17 @@ class DirectMemberDebitRequest(BaseModel):
     bank_name: Optional[str] = Field(None, description="Beneficiary Bank Name")
     account_number: Optional[str] = Field(None, description="Beneficiary Account Number")
 
+class ProcessSimplifiedRemittanceRequest(BaseModel):
+    member_id: int = Field(..., description="Cooperator member ID")
+    source: str = Field(default="Polaris Bank Limited - 1140591312", description="Where the money was removed/transferred (Bank or Internal Transfer)")
+    transaction_type: str = Field(default="CREDIT", description="CREDIT or DEBIT")
+    payment_date: Optional[str] = Field(default=None, description="Transaction date (YYYY-MM-DD)")
+    total_amount: float = Field(..., description="Total remittance amount")
+    payment_reference: Optional[str] = Field(default=None, description="Teller number, transaction ref, or receipt code")
+    narration: Optional[str] = Field(default=None, description="Audit narration")
+    allocations: Optional[Dict[str, float]] = Field(default=None, description="Granular row allocation amounts")
+    linked_payment_id: Optional[int] = Field(default=None, description="Optional manual_bank_payments row ID to reconcile")
+
 class CooperativeBankAccountRequest(BaseModel):
     bank_name: str = Field(..., min_length=2, description="Bank Name")
     account_name: str = Field(..., min_length=2, description="Account Name")
@@ -726,6 +742,13 @@ class UpdateCompulsoryDueRequest(BaseModel):
 class RedistributeRemittanceRequest(BaseModel):
     new_allocations: Dict[str, float] = Field(..., description="Map of bucket names to new amounts")
     reason: Optional[str] = Field(default="", description="Audit reason for redistribution")
+
+class ModifyTransactionRequest(BaseModel):
+    amount: Optional[float] = Field(default=None, description="Corrected transaction amount")
+    narration: Optional[str] = Field(default=None, description="Updated narration note")
+
+class ReverseTransactionRequest(BaseModel):
+    reason: str = Field(..., min_length=3, description="Mandatory audit reason for reversal/deletion")
 
 class UploadRegistrationReceiptRequest(BaseModel):
     payment_reference: str = Field(..., min_length=3, description="Transaction reference / teller number")
@@ -1004,6 +1027,7 @@ def register_member(payload: RegistrationRequest):
             "full_name": result["full_name"],
             "default_password": pwd,
             "is_custom_password": is_custom_pw,
+            "bank_details": result.get("bank_details"),
             "message": resp_msg
         }
     except ValueError as ve:
@@ -1328,11 +1352,103 @@ def process_onboarding(payload: OnboardingRequest, user: Dict[str, Any] = Depend
     return res
 
 @app.get("/api/transactions")
-def get_transactions(limit: int = Query(default=15, ge=1, le=100), _: Dict[str, Any] = Depends(require_permission("view_ledger_audit"))):
-    """Retrieves latest double-entry ledger transactions."""
+def get_transactions(
+    limit: int = Query(default=50, ge=1, le=500),
+    consolidated: bool = Query(default=False),
+    search: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Retrieves double-entry ledger transactions.
+    - Read-Only access for: Financial Secretary, Treasurer, General Secretary, Internal Auditor, President, Super Admin.
+    - Consolidated=true: Groups multi-bucket lines from one remittance into a single row with itemized distribution.
+    """
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+    
+    allowed_roles = {"PRESIDENT", "SUPER_ADMIN", "TREASURER", "FINANCIAL_SECRETARY", "GENERAL_SECRETARY", "INTERNAL_AUDITOR"}
+    has_perm = "view_ledger_audit" in user.get("permissions", []) or bool(allowed_roles.intersection(user_roles)) or user.get("is_admin_only")
+    if not has_perm:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Ledger inspection clearance required.")
+
     try:
-        return db.get_recent_transactions(limit=limit)
+        return db.get_recent_transactions(limit=limit, consolidated=consolidated, search=search)
     except Exception as e:
+        logger.error(f"[GET TRANSACTIONS ERROR] {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.put("/api/transactions/{transaction_id}")
+def modify_transaction(
+    transaction_id: int,
+    payload: ModifyTransactionRequest,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    STRICTLY RESTRICTED TO CHAIRMAN (PRESIDENT) & SUPER ADMIN ONLY.
+    Modifies amount or narration, recalculates ledger variance and adjusts cooperator balances.
+    """
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+
+    is_chairman = "PRESIDENT" in user_roles or "SUPER_ADMIN" in user_roles or user.get("is_super_admin")
+    if not is_chairman:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Only the Chairman / President has authority to modify transactions."
+        )
+
+    try:
+        officer_name = user.get("full_name") or user.get("first_name", "Chairman")
+        return db.update_transaction_details(
+            transaction_id=transaction_id,
+            officer_id=user["id"],
+            officer_name=officer_name,
+            new_amount=payload.amount,
+            new_narration=payload.narration
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[MODIFY TRANSACTION ERROR] {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/api/transactions/{transaction_id}")
+def delete_or_reverse_transaction(
+    transaction_id: int,
+    payload: ReverseTransactionRequest,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    STRICTLY RESTRICTED TO CHAIRMAN (PRESIDENT) & SUPER ADMIN ONLY.
+    Reverses cooperator ledger balances, flags transaction as REVERSED, and writes to audit log.
+    """
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+
+    is_chairman = "PRESIDENT" in user_roles or "SUPER_ADMIN" in user_roles or user.get("is_super_admin")
+    if not is_chairman:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Only the Chairman / President has authority to reverse or delete transactions."
+        )
+
+    try:
+        officer_name = user.get("full_name") or user.get("first_name", "Chairman")
+        return db.reverse_or_delete_transaction(
+            transaction_id=transaction_id,
+            officer_id=user["id"],
+            officer_name=officer_name,
+            reason=payload.reason
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[REVERSE TRANSACTION ERROR] {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/members/{member_id}/profile")
@@ -2850,6 +2966,57 @@ def get_pending_manual_payments(user: Dict[str, Any] = Depends(get_current_user)
         payments = db.get_pending_manual_payments()
         return {"status": "success", "data": payments}
     except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/treasury/inward-uploads")
+def get_treasury_inward_uploads_queue(user: Dict[str, Any] = Depends(get_current_user)):
+    """Retrieves all pending inward member uploads and manual payments for the Simplified Remittance Desk."""
+    if not ({"verify_contributions", "manage_inward_remittances", "authorize_disbursements"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Treasury clearance required.")
+    try:
+        queue = db.get_inward_upload_queue()
+        return {"status": "success", "data": queue}
+    except Exception as e:
+        logger.error(f"[TREASURY INWARD UPLOADS] error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/members/{member_id}/remittance-advice")
+def get_member_remittance_advice_endpoint(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    """Fetches real-time remittance advice line items for dynamic allocation."""
+    if member_id != user["id"] and not ({"verify_contributions", "manage_inward_remittances", "manage_finances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    try:
+        data = db.get_member_remittance_advice(member_id)
+        return {"status": "success", "data": data}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[REMITTANCE ADVICE] error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/treasury/process-remittance")
+def process_simplified_remittance_endpoint(payload: ProcessSimplifiedRemittanceRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Processes credit or debit remittance with granular advice allocation and real-time balance check."""
+    if not ({"verify_contributions", "manage_inward_remittances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Treasury executive privileges required.")
+    try:
+        res = db.process_simplified_remittance(
+            member_id=payload.member_id,
+            source=payload.source,
+            transaction_type=payload.transaction_type,
+            payment_date=payload.payment_date,
+            total_amount=payload.total_amount,
+            payment_ref=payload.payment_reference,
+            narration=payload.narration,
+            allocations=payload.allocations or {},
+            linked_payment_id=payload.linked_payment_id,
+            officer_id=user["id"]
+        )
+        return res
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[SIMPLIFIED REMITTANCE] error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/admin/manual-payments/{payment_id}/verify")

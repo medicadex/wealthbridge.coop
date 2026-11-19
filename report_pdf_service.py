@@ -15,6 +15,7 @@ Official Secretariat Invariant Email: wealthbridge.coopsociety@gmail.com
 """
 
 import io
+import os
 from datetime import datetime
 from typing import Dict, Any, List, Optional
 from reportlab.lib.pagesizes import letter
@@ -23,6 +24,66 @@ from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable, KeepTogether
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.lib.fonts import addMapping
+
+# Font registry state
+_FONTS_INITIALIZED = False
+_PDF_FONT_REGULAR = "Helvetica"
+_PDF_FONT_BOLD = "Helvetica-Bold"
+
+def _ensure_report_fonts():
+    """
+    Registers true unicode fonts (Arial, DejaVuSans, LiberationSans) that natively support
+    the Nigerian Naira currency glyph (₦ - U+20A6) and bullet points (• - U+2022).
+    Falls back gracefully to standard Helvetica if local TTF files are missing.
+    """
+    global _FONTS_INITIALIZED, _PDF_FONT_REGULAR, _PDF_FONT_BOLD
+    if _FONTS_INITIALIZED:
+        return _PDF_FONT_REGULAR, _PDF_FONT_BOLD
+
+    curr_dir = os.path.dirname(os.path.abspath(__file__))
+    fonts_dir = os.path.join(curr_dir, "fonts")
+
+    reg_candidates = [
+        os.path.join(fonts_dir, "arial.ttf"),
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+    ]
+    bold_candidates = [
+        os.path.join(fonts_dir, "arialbd.ttf"),
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+    ]
+
+    reg_path = next((p for p in reg_candidates if os.path.exists(p)), None)
+    bold_path = next((p for p in bold_candidates if os.path.exists(p)), None)
+
+    if reg_path:
+        try:
+            reg_name = "WB-Arial"
+            bold_name = "WB-Arial-Bold" if bold_path else reg_name
+            if reg_name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(reg_name, reg_path))
+            if bold_path and bold_name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(bold_name, bold_path))
+
+            addMapping(reg_name, 0, 0, reg_name)
+            addMapping(reg_name, 1, 0, bold_name)
+
+            _PDF_FONT_REGULAR = reg_name
+            _PDF_FONT_BOLD = bold_name
+        except Exception:
+            _PDF_FONT_REGULAR = "Helvetica"
+            _PDF_FONT_BOLD = "Helvetica-Bold"
+
+    _FONTS_INITIALIZED = True
+    return _PDF_FONT_REGULAR, _PDF_FONT_BOLD
 
 
 class ReportPdfService:
@@ -37,6 +98,8 @@ class ReportPdfService:
     @classmethod
     def _create_common_styles(cls):
         styles = getSampleStyleSheet()
+        fn, bn = _ensure_report_fonts()
+
         c_navy = colors.HexColor("#0A192F")
         c_gold = colors.HexColor("#B45309")
         c_emerald = colors.HexColor("#047857")
@@ -50,7 +113,7 @@ class ReportPdfService:
             "title": ParagraphStyle(
                 "OrgTitle",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=12,
                 leading=15,
                 textColor=c_navy,
@@ -59,7 +122,7 @@ class ReportPdfService:
             "sub": ParagraphStyle(
                 "OrgSub",
                 parent=styles["Normal"],
-                fontName="Helvetica",
+                fontName=fn,
                 fontSize=7.5,
                 leading=10,
                 textColor=c_slate,
@@ -68,7 +131,7 @@ class ReportPdfService:
             "email": ParagraphStyle(
                 "OrgEmail",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=7.5,
                 leading=10,
                 textColor=c_gold,
@@ -77,7 +140,7 @@ class ReportPdfService:
             "banner": ParagraphStyle(
                 "DocBanner",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=9.5,
                 leading=12,
                 textColor=colors.white,
@@ -86,7 +149,7 @@ class ReportPdfService:
             "meta_lbl": ParagraphStyle(
                 "MetaLbl",
                 parent=styles["Normal"],
-                fontName="Helvetica",
+                fontName=fn,
                 fontSize=7.5,
                 leading=9.5,
                 textColor=colors.HexColor("#64748B")
@@ -94,7 +157,7 @@ class ReportPdfService:
             "meta_val": ParagraphStyle(
                 "MetaVal",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=8,
                 leading=10,
                 textColor=c_navy
@@ -102,7 +165,7 @@ class ReportPdfService:
             "kpi_lbl": ParagraphStyle(
                 "KpiLbl",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=7,
                 leading=9,
                 textColor=colors.HexColor("#475569"),
@@ -111,7 +174,7 @@ class ReportPdfService:
             "kpi_val": ParagraphStyle(
                 "KpiVal",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=10,
                 leading=12,
                 textColor=c_navy,
@@ -120,7 +183,7 @@ class ReportPdfService:
             "kpi_val_green": ParagraphStyle(
                 "KpiValGreen",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=10,
                 leading=12,
                 textColor=c_emerald,
@@ -129,7 +192,7 @@ class ReportPdfService:
             "tbl_hdr": ParagraphStyle(
                 "TableHdr",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=7.5,
                 leading=9.5,
                 textColor=colors.white
@@ -137,7 +200,7 @@ class ReportPdfService:
             "tbl_hdr_right": ParagraphStyle(
                 "TableHdrRight",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=7.5,
                 leading=9.5,
                 textColor=colors.white,
@@ -146,7 +209,7 @@ class ReportPdfService:
             "tbl_cell": ParagraphStyle(
                 "TableCell",
                 parent=styles["Normal"],
-                fontName="Helvetica",
+                fontName=fn,
                 fontSize=7.5,
                 leading=9.5,
                 textColor=c_navy
@@ -154,7 +217,7 @@ class ReportPdfService:
             "tbl_cell_bold": ParagraphStyle(
                 "TableCellBold",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=7.5,
                 leading=9.5,
                 textColor=c_navy
@@ -162,7 +225,7 @@ class ReportPdfService:
             "tbl_cell_right": ParagraphStyle(
                 "TableCellRight",
                 parent=styles["Normal"],
-                fontName="Helvetica",
+                fontName=fn,
                 fontSize=7.5,
                 leading=9.5,
                 textColor=c_navy,
@@ -171,7 +234,7 @@ class ReportPdfService:
             "tbl_cell_green": ParagraphStyle(
                 "TableCellGreen",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=7.5,
                 leading=9.5,
                 textColor=c_emerald,
@@ -180,7 +243,7 @@ class ReportPdfService:
             "tbl_cell_red": ParagraphStyle(
                 "TableCellRed",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=7.5,
                 leading=9.5,
                 textColor=colors.HexColor("#B91C1C"),
@@ -189,7 +252,7 @@ class ReportPdfService:
             "tbl_foot": ParagraphStyle(
                 "TableFoot",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=8,
                 leading=10,
                 textColor=colors.white
@@ -197,7 +260,7 @@ class ReportPdfService:
             "tbl_foot_right": ParagraphStyle(
                 "TableFootRight",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=8,
                 leading=10,
                 textColor=colors.HexColor("#FEF08A"),
@@ -206,7 +269,7 @@ class ReportPdfService:
             "legal_note": ParagraphStyle(
                 "LegalNote",
                 parent=styles["Normal"],
-                fontName="Helvetica",
+                fontName=fn,
                 fontSize=6.5,
                 leading=8.5,
                 textColor=colors.HexColor("#64748B")
@@ -214,7 +277,7 @@ class ReportPdfService:
             "attest_bold": ParagraphStyle(
                 "AttestBold",
                 parent=styles["Normal"],
-                fontName="Helvetica-Bold",
+                fontName=bn,
                 fontSize=7.5,
                 leading=9.5,
                 textColor=c_navy
@@ -222,7 +285,7 @@ class ReportPdfService:
             "attest_sub": ParagraphStyle(
                 "AttestSub",
                 parent=styles["Normal"],
-                fontName="Helvetica",
+                fontName=fn,
                 fontSize=7,
                 leading=9,
                 textColor=c_slate
@@ -236,18 +299,20 @@ class ReportPdfService:
         story.append(Paragraph("WEALTHBRIDGE MULTIPURPOSE COOPERATIVE SOCIETY LIMITED", styles["title"]))
         story.append(Spacer(1, 1))
         story.append(Paragraph(
-            "Regulated under Lagos State Cooperative Societies Law (Cap C15) &bull; Registered Office: 13, Agbaje Iloro Street, Odogunyan, Ikorodu",
+            "Regulated under Lagos State Cooperative Societies Law (Cap C15) • Registered Office: 13, Agbaje Iloro Street, Odogunyan, Ikorodu",
             styles["sub"]
         ))
         story.append(Spacer(1, 1))
         story.append(Paragraph(
-            "Secretariat Official Correspondence: wealthbridge.coopsociety@gmail.com &bull; Portal: https://wealthbridge.coop",
+            "Secretariat Official Correspondence: wealthbridge.coopsociety@gmail.com • Portal: https://wealthbridge.coop",
             styles["email"]
         ))
         story.append(Spacer(1, 5))
 
+        # Preserve unicode bullets and proper HTML entities before upper()
+        clean_banner = banner_title.replace("&bull;", "•").replace("&BULL;", "•").replace("&amp;", "&").upper()
         banner_table = Table(
-            [[Paragraph(banner_title.upper(), styles["banner"])]],
+            [[Paragraph(clean_banner, styles["banner"])]],
             colWidths=[540],
             style=TableStyle([
                 ("BACKGROUND", (0, 0), (-1, -1), styles["c_navy"]),
@@ -285,7 +350,7 @@ class ReportPdfService:
             ],
             [
                 Paragraph("<b>Contact Phone / Email:</b>", styles["meta_lbl"]),
-                Paragraph(f"{m_phone} &bull; {m_email}", styles["meta_val"]),
+                Paragraph(f"{m_phone} • {m_email}", styles["meta_val"]),
                 Paragraph("<b>Audit Period:</b>", styles["meta_lbl"]),
                 Paragraph(f"<b>{period_label}</b>", styles["meta_val"]),
             ],
@@ -354,7 +419,7 @@ class ReportPdfService:
         story = []
 
         period_label = ledger_data.get("period_label", "Annual Ledger")
-        story.extend(cls._build_header(styles, f"STATUTORY PASSBOOK LEDGER STATEMENT &bull; {period_label}"))
+        story.extend(cls._build_header(styles, f"STATUTORY PASSBOOK LEDGER STATEMENT • {period_label}"))
         story.append(cls._build_member_meta_box(styles, ledger_data.get("member", {}), period_label))
         story.append(Spacer(1, 6))
 
@@ -489,7 +554,7 @@ class ReportPdfService:
         story = []
 
         period_label = credits_data.get("period_label", "All Credits")
-        story.extend(cls._build_header(styles, f"INWARD REMITTANCES &amp; CREDITS AUDIT &bull; {period_label}"))
+        story.extend(cls._build_header(styles, f"INWARD REMITTANCES & CREDITS AUDIT • {period_label}"))
         story.append(cls._build_member_meta_box(styles, credits_data.get("member", {}), period_label))
         story.append(Spacer(1, 6))
 
@@ -529,9 +594,9 @@ class ReportPdfService:
         tbl_data = [
             [
                 Paragraph("Date / Ref", styles["tbl_hdr"]),
-                Paragraph("Ledger Category", styles["tbl_hdr"]),
-                Paragraph("Payment Channel", styles["tbl_hdr"]),
-                Paragraph("Narration / Session ID", styles["tbl_hdr"]),
+                Paragraph("Remittance &amp; Sub-Ledger Allocation", styles["tbl_hdr"]),
+                Paragraph("Channel", styles["tbl_hdr"]),
+                Paragraph("Audit Narration", styles["tbl_hdr"]),
                 Paragraph("Amount Remitted", styles["tbl_hdr_right"]),
                 Paragraph("Status", styles["tbl_hdr_right"]),
             ]
@@ -553,12 +618,39 @@ class ReportPdfService:
                 cat_str = (e.get("ledger_category", "") or "").replace("_", " ").title()
                 meth_str = (e.get("payment_method", "") or "").replace("_", " ").title()
                 narr_str = e.get("narration") or e.get("channel_reference") or ""
-                if len(narr_str) > 40:
-                    narr_str = narr_str[:38] + "..."
+                if len(narr_str) > 42:
+                    narr_str = narr_str[:40] + "..."
+
+                # Build consolidated distribution sub-breakdown pill line if available
+                dist = e.get("distribution") or {}
+                dist_parts = []
+                if dist.get("savings", 0) > 0:
+                    dist_parts.append(f"<font color='#047857'>Savings: ₦{dist['savings']:,.2f}</font>")
+                if dist.get("shares", 0) > 0:
+                    dist_parts.append(f"<font color='#1E40AF'>Shares: ₦{dist['shares']:,.2f}</font>")
+                if dist.get("welfare", 0) > 0:
+                    dist_parts.append(f"<font color='#B45309'>Welfare: ₦{dist['welfare']:,.2f}</font>")
+                if dist.get("registration", 0) > 0:
+                    dist_parts.append(f"<font color='#6B21A8'>Reg: ₦{dist['registration']:,.2f}</font>")
+                if dist.get("loan", 0) > 0:
+                    dist_parts.append(f"<font color='#DC2626'>Loan: ₦{dist['loan']:,.2f}</font>")
+                if dist.get("admin_levy", 0) > 0:
+                    dist_parts.append(f"<font color='#475569'>Admin: ₦{dist['admin_levy']:,.2f}</font>")
+                if dist.get("fines", 0) > 0:
+                    dist_parts.append(f"<font color='#991B1B'>Fines: ₦{dist['fines']:,.2f}</font>")
+
+                if dist_parts:
+                    dist_html = " • ".join(dist_parts)
+                    alloc_cell = Paragraph(
+                        f"<b>Unified Remittance</b><br/><font size='6' color='#334155'>{dist_html}</font>",
+                        styles["tbl_cell"]
+                    )
+                else:
+                    alloc_cell = Paragraph(f"<b>{cat_str}</b>", styles["tbl_cell"])
 
                 tbl_data.append([
                     Paragraph(f"<b>{dt_str}</b><br/>{ref_str[:16]}", styles["tbl_cell"]),
-                    Paragraph(f"<b>{cat_str}</b>", styles["tbl_cell"]),
+                    alloc_cell,
                     Paragraph(meth_str, styles["tbl_cell"]),
                     Paragraph(narr_str, styles["tbl_cell"]),
                     Paragraph(f"<b>{cls.format_currency(e.get('amount', 0))}</b>", styles["tbl_cell_green"]),
@@ -567,14 +659,14 @@ class ReportPdfService:
 
         tbl_data.append([
             Paragraph("TOTAL REMITTANCES", styles["tbl_foot"]),
-            Paragraph(f"{len(entries)} Inward Entries", styles["tbl_foot"]),
+            Paragraph(f"{len(entries)} Inward Remittances", styles["tbl_foot"]),
             Paragraph("", styles["tbl_foot"]),
             Paragraph("", styles["tbl_foot"]),
             Paragraph(cls.format_currency(summ.get("total_remitted", 0)), styles["tbl_foot_right"]),
             Paragraph("100% RECONCILED", styles["tbl_foot_right"]),
         ])
 
-        tx_tbl = Table(tbl_data, colWidths=[90, 85, 95, 140, 75, 55], repeatRows=1)
+        tx_tbl = Table(tbl_data, colWidths=[80, 155, 90, 110, 60, 45], repeatRows=1)
         tx_tbl.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), styles["c_navy"]),
             ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
@@ -611,7 +703,7 @@ class ReportPdfService:
         story = []
 
         period_label = debits_data.get("period_label", "All Debits")
-        story.extend(cls._build_header(styles, f"DISBURSEMENTS, WITHDRAWALS &amp; CLAIMS AUDIT &bull; {period_label}"))
+        story.extend(cls._build_header(styles, f"DISBURSEMENTS, WITHDRAWALS & CLAIMS AUDIT • {period_label}"))
         story.append(cls._build_member_meta_box(styles, debits_data.get("member", {}), period_label))
         story.append(Spacer(1, 6))
 
@@ -732,7 +824,7 @@ class ReportPdfService:
         styles = cls._create_common_styles()
         story = []
 
-        story.extend(cls._build_header(styles, "LOAN FACILITIES &amp; AMORTIZATION STATEMENT &bull; 0% INTEREST"))
+        story.extend(cls._build_header(styles, "LOAN FACILITIES & AMORTIZATION STATEMENT • 0% INTEREST"))
         story.append(cls._build_member_meta_box(styles, loans_data.get("member", {}), "Active &amp; Historical Facilities"))
         story.append(Spacer(1, 6))
 
@@ -843,7 +935,7 @@ class ReportPdfService:
         story = []
 
         period_label = targets_data.get("period_label", "Active Target Savings")
-        story.extend(cls._build_header(styles, f"TARGET SAVINGS VAULTS &amp; LOGS AUDIT &bull; {period_label}"))
+        story.extend(cls._build_header(styles, f"TARGET SAVINGS VAULTS & LOGS AUDIT • {period_label}"))
         story.append(cls._build_member_meta_box(styles, targets_data.get("member", {}), period_label))
         story.append(Spacer(1, 6))
 
