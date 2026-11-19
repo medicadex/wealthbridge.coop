@@ -60,3 +60,69 @@ B. Modify & Reverse/Delete Authority (Strictly Chairman / Super Admin):
 - Quick Search Bar (`#exec-txns-search-input`):
   Debounced live search across member names, member codes, and transaction/teller references.
 ================================================================================
+
+
+================================================================================
+SECTION 16: REVERSED TRANSACTION EXCLUSION FROM FINANCIAL REPORTS & LEDGERS
+================================================================================
+Date Implemented: 2026-11-19
+
+1. PROBLEM
+----------
+When the Chairman modifies a remittance (e.g. changes the transaction date), the
+reverse-and-repost flow marks the original ledger lines as `REVERSED` and posts
+new corrected lines under the same reference. However, several financial report
+and ledger queries did NOT filter out `REVERSED` rows. This caused:
+  - Double-counting in the Financial Health monthly payment matrix (the old
+    reversed line on its original date AND the new reposted line on the new date
+    were both counted, making it appear the member paid twice).
+  - Inflated totals in the Inward Remittances (Credits) audit report.
+  - Stale "last payment date" values pointing to reversed transactions.
+  - Duplicate entries in the member's unified ledger and passbook.
+
+2. FIX
+------
+Added `AND status <> 'REVERSED'` (or `t.status <> 'REVERSED'`) to every
+transaction SELECT used for reporting, totals, and running balances. Functions
+updated in `wbmf_db.py`:
+
+  A. `get_recent_transactions` (consolidated & non-consolidated):
+     - WHERE clause now excludes `REVERSED` rows.
+     - The consolidated SUM/JSON_AGG CASE/FILTER guards remain as belt-and-braces.
+
+  B. `get_member_report_years`:
+     - Excludes reversed transactions when listing available report years.
+
+  C. `get_member_passbook_ledger`:
+     - Opening balance aggregation (prior-year SUM) excludes REVERSED.
+     - In-period chronological transaction list excludes REVERSED.
+
+  D. `get_member_credits_statement` (Inward Remittances audit report):
+     - Both yearly and all-time queries exclude REVERSED.
+
+  E. `get_member_debits_statement` (Disbursements audit report):
+     - Both yearly and all-time queries exclude REVERSED.
+
+  F. `get_payment_waterfall_breakdown`:
+     - Fallback transaction-by-reference lookup excludes REVERSED.
+
+  G. `get_member_financial_health`:
+     - 12-month fiscal consistency matrix (SUM/COUNT per month) excludes REVERSED.
+     - Last-payment-date lookups for Savings, Shares, Loan Repayment and Welfare
+       all exclude REVERSED.
+
+  H. `get_member_unified_ledger`:
+     - Main chronological transaction feed excludes REVERSED.
+
+3. INTENTIONAL EXCEPTIONS
+--------------------------
+The following queries deliberately INCLUDE `REVERSED` rows:
+  - `modify_grouped_remittance`: selects the live (non-reversed) lines to reverse.
+  - Bank-statement reconciliation de-duplication cache: includes reversed refs so
+    a reversed deposit is not re-suggested for reconciliation.
+  - `sync_transactions_to_general_ledger`: already filters `status = 'VERIFIED'`.
+
+4. VERIFICATION
+---------------
+`python -m py_compile wbmf_db.py` exits 0.
+================================================================================

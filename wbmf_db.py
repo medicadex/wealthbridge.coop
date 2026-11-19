@@ -2757,10 +2757,12 @@ class WealthbridgeDB:
                     JOIN members m ON t.member_id = m.id
                 """
                 params = []
+                where_clauses = ["t.status <> 'REVERSED'"]
                 if search and search.strip():
-                    query += " WHERE (m.member_code ILIKE %s OR m.first_name ILIKE %s OR m.last_name ILIKE %s OR t.transaction_ref ILIKE %s OR t.channel_reference ILIKE %s)"
+                    where_clauses.append("(m.member_code ILIKE %s OR m.first_name ILIKE %s OR m.last_name ILIKE %s OR t.transaction_ref ILIKE %s OR t.channel_reference ILIKE %s)")
                     term = f"%{search.strip()}%"
                     params.extend([term, term, term, term, term])
+                query += " WHERE " + " AND ".join(where_clauses)
                 query += " ORDER BY t.id DESC LIMIT %s;"
                 params.append(limit)
                 cursor.execute(query, tuple(params))
@@ -2794,10 +2796,12 @@ class WealthbridgeDB:
                     JOIN members m ON t.member_id = m.id
                 """
                 params = []
+                where_clauses = ["t.status <> 'REVERSED'"]
                 if search and search.strip():
-                    query += " WHERE (m.member_code ILIKE %s OR m.first_name ILIKE %s OR m.last_name ILIKE %s OR t.transaction_ref ILIKE %s OR t.channel_reference ILIKE %s)"
+                    where_clauses.append("(m.member_code ILIKE %s OR m.first_name ILIKE %s OR m.last_name ILIKE %s OR t.transaction_ref ILIKE %s OR t.channel_reference ILIKE %s)")
                     term = f"%{search.strip()}%"
                     params.extend([term, term, term, term, term])
+                query += " WHERE " + " AND ".join(where_clauses)
                 query += """
                     GROUP BY group_key, t.member_id, m.member_code, m.first_name, m.last_name, t.transaction_type
                     ORDER BY MAX(t.id) DESC
@@ -5217,7 +5221,7 @@ class WealthbridgeDB:
             cursor.execute("""
                 SELECT DISTINCT YEAR(transaction_date) AS yr
                 FROM transactions
-                WHERE member_id = %s
+                WHERE member_id = %s AND status <> 'REVERSED'
                 ORDER BY yr DESC;
             """, (member_id,))
             years = [r["yr"] for r in cursor.fetchall() if r.get("yr")]
@@ -5275,7 +5279,9 @@ class WealthbridgeDB:
                         transaction_type,
                         SUM(amount) AS cat_sum
                     FROM transactions
-                    WHERE member_id = %s AND transaction_date < %s
+                    WHERE member_id = %s 
+                      AND status <> 'REVERSED'
+                      AND transaction_date < %s
                     GROUP BY ledger_category, transaction_type;
                 """, (member_id, start_of_year))
                 for row in cursor.fetchall():
@@ -5304,6 +5310,7 @@ class WealthbridgeDB:
                         status, transaction_date
                     FROM transactions
                     WHERE member_id = %s 
+                      AND status <> 'REVERSED'
                       AND transaction_date >= %s 
                       AND transaction_date <= %s
                     ORDER BY transaction_date ASC, id ASC;
@@ -5316,6 +5323,7 @@ class WealthbridgeDB:
                         status, transaction_date
                     FROM transactions
                     WHERE member_id = %s
+                      AND status <> 'REVERSED'
                     ORDER BY transaction_date ASC, id ASC;
                 """, (member_id,))
 
@@ -5473,6 +5481,7 @@ class WealthbridgeDB:
                     FROM transactions
                     WHERE member_id = %s 
                       AND transaction_type = 'CREDIT'
+                      AND status <> 'REVERSED'
                       AND transaction_date >= %s 
                       AND transaction_date <= %s
                     ORDER BY transaction_date DESC, id DESC;
@@ -5484,7 +5493,9 @@ class WealthbridgeDB:
                         amount, payment_method, channel_reference, narration,
                         status, transaction_date
                     FROM transactions
-                    WHERE member_id = %s AND transaction_type = 'CREDIT'
+                    WHERE member_id = %s 
+                      AND transaction_type = 'CREDIT'
+                      AND status <> 'REVERSED'
                     ORDER BY transaction_date DESC, id DESC;
                 """, (member_id,))
 
@@ -5638,6 +5649,7 @@ class WealthbridgeDB:
                     FROM transactions
                     WHERE member_id = %s 
                       AND transaction_type = 'DEBIT'
+                      AND status <> 'REVERSED'
                       AND transaction_date >= %s 
                       AND transaction_date <= %s
                     ORDER BY transaction_date DESC, id DESC;
@@ -5649,7 +5661,9 @@ class WealthbridgeDB:
                         amount, payment_method, channel_reference, narration,
                         status, transaction_date
                     FROM transactions
-                    WHERE member_id = %s AND transaction_type = 'DEBIT'
+                    WHERE member_id = %s 
+                      AND transaction_type = 'DEBIT'
+                      AND status <> 'REVERSED'
                     ORDER BY transaction_date DESC, id DESC;
                 """, (member_id,))
 
@@ -7475,7 +7489,9 @@ class WealthbridgeDB:
             
             cursor.execute("""
                 SELECT * FROM transactions
-                WHERE member_id = %s AND (channel_reference = %s OR transaction_ref = %s);
+                WHERE member_id = %s 
+                  AND (channel_reference = %s OR transaction_ref = %s)
+                  AND status <> 'REVERSED';
             """, (member_id, str(ref_or_id), str(ref_or_id)))
             txns = cursor.fetchall()
             if not txns:
@@ -7603,6 +7619,7 @@ class WealthbridgeDB:
                     SELECT COALESCE(SUM(amount), 0.00) AS total_paid, COUNT(*) AS txn_count
                     FROM transactions
                     WHERE member_id = %s AND transaction_type = 'CREDIT'
+                      AND status <> 'REVERSED'
                       AND DATE(transaction_date) >= %s AND DATE(transaction_date) <= %s;
                 """, (member_id, start_dt, end_dt))
                 paid_row = cursor.fetchone()
@@ -7643,6 +7660,7 @@ class WealthbridgeDB:
                 SELECT transaction_date, amount, transaction_ref, narration
                 FROM transactions
                 WHERE member_id = %s AND transaction_type = 'CREDIT'
+                  AND status <> 'REVERSED'
                   AND (ledger_category ILIKE '%SAVINGS%' OR narration ILIKE '%SAVINGS%')
                 ORDER BY transaction_date DESC LIMIT 1;
             """, (member_id,))
@@ -7653,6 +7671,7 @@ class WealthbridgeDB:
                 SELECT transaction_date, amount, transaction_ref, narration
                 FROM transactions
                 WHERE member_id = %s AND transaction_type = 'CREDIT'
+                  AND status <> 'REVERSED'
                   AND (ledger_category ILIKE '%SHARE%' OR narration ILIKE '%SHARE%')
                 ORDER BY transaction_date DESC LIMIT 1;
             """, (member_id,))
@@ -7676,6 +7695,7 @@ class WealthbridgeDB:
                     SELECT transaction_date, amount
                     FROM transactions
                     WHERE member_id = %s AND transaction_type = 'CREDIT'
+                      AND status <> 'REVERSED'
                       AND (narration ILIKE %s OR ledger_category = 'LOAN_REPAYMENT')
                     ORDER BY transaction_date DESC LIMIT 1;
                 """, (member_id, f"%{ln['loan_reference']}%"))
@@ -7737,6 +7757,7 @@ class WealthbridgeDB:
                 SELECT transaction_date, amount
                 FROM transactions
                 WHERE member_id = %s AND transaction_type = 'CREDIT'
+                  AND status <> 'REVERSED'
                   AND (ledger_category ILIKE '%WELFARE%' OR narration ILIKE '%WELFARE%')
                 ORDER BY transaction_date DESC LIMIT 1;
             """, (member_id,))
@@ -10487,6 +10508,7 @@ class WealthbridgeDB:
                 LEFT JOIN payment_advice_distributions pad 
                     ON (pad.payment_reference = t.channel_reference OR pad.payment_reference = t.transaction_ref)
                 WHERE t.member_id = %s
+                  AND t.status <> 'REVERSED'
                 ORDER BY t.transaction_date DESC, t.id DESC
                 LIMIT %s OFFSET %s;
             """, (member_id, limit, offset))
