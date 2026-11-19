@@ -9130,7 +9130,9 @@ async function handleRemittanceMemberChange() {
   if (tbody) tbody.innerHTML = `<tr><td colspan="4" class="p-4 text-center text-slate-400">Loading active payment advice &amp; obligations...</td></tr>`;
 
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/members/${memberId}/remittance-advice`);
+    const modifyRef = (document.getElementById("remit-modify-ref") ? document.getElementById("remit-modify-ref").value : "").trim();
+    const excludeParam = modifyRef ? `?exclude_reference=${encodeURIComponent(modifyRef)}` : "";
+    const res = await authenticatedFetch(`${API_BASE_URL}/members/${memberId}/remittance-advice${excludeParam}`);
     if (!res.ok) throw new Error("Could not load member remittance advice");
     const json = await res.json();
     const data = json.data;

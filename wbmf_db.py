@@ -504,6 +504,25 @@ class WealthbridgeDB:
         "@aws-1-eu-west-1.pooler.supabase.com:5432/postgres?sslmode=require"
     )
 
+    @staticmethod
+    def _clean_officer_id(val: Any, default: int = 1) -> int:
+        """Safely sanitizes officer/user IDs (e.g. 'admin-2' -> 2, None -> 1) for integer DB columns."""
+        if val is None:
+            return default
+        if isinstance(val, int):
+            return val
+        s = str(val).strip()
+        if s.isdigit():
+            return int(s)
+        if s.startswith("admin-"):
+            digits = s.replace("admin-", "")
+            if digits.isdigit():
+                return int(digits)
+        extracted = "".join(ch for ch in s if ch.isdigit())
+        if extracted:
+            return int(extracted)
+        return default
+
     def __init__(self):
         self.host = os.getenv("DB_HOST", "127.0.0.1")
         self.port = int(os.getenv("DB_PORT", "3306"))
@@ -3122,13 +3141,15 @@ class WealthbridgeDB:
                 # Remove stale distribution rows tied to this reference
                 cursor.execute("DELETE FROM payment_advice_distributions WHERE member_id = %s AND payment_reference = %s;", (member_id, group_reference))
 
+            clean_officer_id = self._clean_officer_id(officer_id)
+
             # 3) Post balanced reversing General Ledger entry
             rev_entry = self._reverse_journal_entry_with_cursor(
                 cursor=cursor,
                 source_reference=group_reference,
                 entry_date=(str(payment_date)[:10] if payment_date else datetime.now().strftime("%Y-%m-%d")),
                 narration=f"Chairman Reversal — modifying remittance {group_reference}. Reason: {reason}",
-                created_by=officer_id
+                created_by=clean_officer_id
             )
 
             # 4) Mark original lines REVERSED
@@ -3151,14 +3172,15 @@ class WealthbridgeDB:
                 narration=narration,
                 allocations=allocations or {},
                 linked_payment_id=None,
-                officer_id=officer_id,
+                officer_id=clean_officer_id,
+                allow_registration_override=True,
                 _external_cursor=cursor
             )
 
             conn.commit()
 
             self.log_audit_event(
-                user_id=officer_id,
+                user_id=clean_officer_id,
                 actor_name=officer_name,
                 actor_role="CHAIRMAN_PRESIDENT",
                 action="REMITTANCE_MODIFIED",
@@ -9521,6 +9543,8 @@ class WealthbridgeDB:
 
         entry_num = f"JE-{datetime.now().strftime('%Y%m%d')}-{secrets.token_hex(4).upper()}"
         e_date = entry_date if isinstance(entry_date, (date, datetime)) else datetime.strptime(str(entry_date)[:10], "%Y-%m-%d").date()
+        c_by = self._clean_officer_id(created_by)
+        a_by = self._clean_officer_id(approved_by) if approved_by is not None else None
 
         cursor.execute("""
             INSERT INTO journal_entries (
@@ -9534,8 +9558,8 @@ class WealthbridgeDB:
             );
         """, (
             entry_num, e_date, source_module, source_reference, narration,
-            tot_debit, tot_credit, bool(is_balanced), status, created_by,
-            approved_by, datetime.now() if status == 'POSTED' and approved_by else None,
+            tot_debit, tot_credit, bool(is_balanced), status, c_by,
+            a_by, datetime.now() if status == 'POSTED' and a_by else None,
             supporting_doc_url
         ))
         entry_id = cursor.lastrowid
@@ -13348,10 +13372,12 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
-    def get_member_remittance_advice(self, member_id: int) -> Dict[str, Any]:
+    def get_member_remittance_advice(self, member_id: int, exclude_reference: Optional[str] = None) -> Dict[str, Any]:
         """
         Retrieves active payment advice items for a cooperator,
         formatted for the Simplified Remittance Desk with real-time allocation rows.
+        If exclude_reference is supplied, rollback all paid figures from that transaction group
+        so that the live payment advice reflects obligations assuming that transaction is not on record.
         """
         advice = self.generate_or_get_monthly_advice(member_id)
         if not advice:
@@ -13365,15 +13391,55 @@ class WealthbridgeDB:
             if not mem:
                 raise ValueError(f"Member ID {member_id} not found.")
 
+            # Calculate rollback amounts if modifying an existing transaction
+            cat_rollback = {}
+            if exclude_reference:
+                cursor.execute("""
+                    SELECT ledger_category, amount
+                    FROM transactions
+                    WHERE member_id = %s
+                      AND COALESCE(NULLIF(channel_reference, ''), transaction_ref) = %s
+                      AND status <> 'REVERSED';
+                """, (member_id, str(exclude_reference).strip()))
+                etxs = cursor.fetchall() or []
+                for etx in etxs:
+                    cat = str(etx.get("ledger_category") or "").upper().strip()
+                    k = self._REMITTANCE_CATEGORY_KEYS.get(cat)
+                    if k:
+                        cat_rollback[k] = cat_rollback.get(k, 0.0) + float(etx.get("amount") or 0.0)
+                
+                # If registration fee was in this transaction, assume it is unpaid for this re-allocation
+                if cat_rollback.get("registration_fee", 0.0) > 0:
+                    mem["registration_fee_paid"] = False
+
             b = advice.get("breakdown", {})
-            fines_due = float(b.get("fines", {}).get("remaining", 0.0) or 0.0)
-            reg_due = float(b.get("registration_fee", {}).get("remaining", 0.0) or 0.0)
-            loan_due = float(b.get("loan_repayment", {}).get("remaining", 0.0) or 0.0)
-            welfare_due = float(b.get("welfare", {}).get("remaining", 0.0) or 0.0)
-            admin_due = float(b.get("admin_levies", {}).get("remaining", 0.0) or 0.0)
-            shares_due = float(b.get("share_capital", {}).get("remaining", 0.0) or 0.0)
-            savings_due = float(b.get("regular_savings", {}).get("remaining", 0.0) or 0.0)
-            target_due = float(b.get("target_savings", {}).get("remaining", 0.0) or 0.0)
+            fines_paid = max(0.0, float(b.get("fines", {}).get("paid", 0.0) or 0.0) - cat_rollback.get("fines", 0.0))
+            fines_due = max(0.0, float(b.get("fines", {}).get("expected", 0.0) or 0.0) - fines_paid)
+
+            reg_exp = float(b.get("registration_fee", {}).get("expected", 0.0) or 0.0)
+            if not mem["registration_fee_paid"] and reg_exp <= 0.0:
+                cfg = self.get_system_config()
+                reg_exp = float(cfg.get("REGISTRATION_FEE", 2000.00)) + float(cfg.get("PASSBOOK_FEE", 1000.00))
+            reg_paid = max(0.0, float(b.get("registration_fee", {}).get("paid", 0.0) or 0.0) - cat_rollback.get("registration_fee", 0.0))
+            reg_due = max(0.0, reg_exp - reg_paid)
+
+            loan_paid = max(0.0, float(b.get("loan_repayment", {}).get("paid", 0.0) or 0.0) - cat_rollback.get("loan_repayment", 0.0))
+            loan_due = max(0.0, float(b.get("loan_repayment", {}).get("expected", 0.0) or 0.0) - loan_paid)
+
+            welfare_paid = max(0.0, float(b.get("welfare", {}).get("paid", 0.0) or 0.0) - cat_rollback.get("welfare", 0.0))
+            welfare_due = max(0.0, float(b.get("welfare", {}).get("expected", 0.0) or 0.0) - welfare_paid)
+
+            admin_paid = max(0.0, float(b.get("admin_levies", {}).get("paid", 0.0) or 0.0) - cat_rollback.get("admin_levies", 0.0))
+            admin_due = max(0.0, float(b.get("admin_levies", {}).get("expected", 0.0) or 0.0) - admin_paid)
+
+            shares_paid = max(0.0, float(b.get("share_capital", {}).get("paid", 0.0) or 0.0) - cat_rollback.get("shares", 0.0))
+            shares_due = max(0.0, float(b.get("share_capital", {}).get("expected", 0.0) or 0.0) - shares_paid)
+
+            savings_paid = max(0.0, float(b.get("regular_savings", {}).get("paid", 0.0) or 0.0) - cat_rollback.get("savings", 0.0))
+            savings_due = max(0.0, float(b.get("regular_savings", {}).get("expected", 0.0) or 0.0) - savings_paid)
+
+            target_paid = max(0.0, float(b.get("target_savings", {}).get("paid", 0.0) or 0.0) - cat_rollback.get("target_savings", 0.0))
+            target_due = max(0.0, float(b.get("target_savings", {}).get("expected", 0.0) or 0.0) - target_paid)
 
             items = [
                 {
@@ -13381,7 +13447,7 @@ class WealthbridgeDB:
                     "label": "Disciplinary Fines / Penalties",
                     "account_code": "4040",
                     "expected": float(b.get("fines", {}).get("expected", 0.0) or 0.0),
-                    "paid": float(b.get("fines", {}).get("paid", 0.0) or 0.0),
+                    "paid": fines_paid,
                     "due": fines_due,
                     "priority": 1,
                     "is_mandatory": True
@@ -13390,8 +13456,8 @@ class WealthbridgeDB:
                     "key": "registration_fee",
                     "label": "Statutory Registration & Passbook Fee",
                     "account_code": "4020/4030",
-                    "expected": float(b.get("registration_fee", {}).get("expected", 0.0) or 0.0),
-                    "paid": float(b.get("registration_fee", {}).get("paid", 0.0) or 0.0),
+                    "expected": reg_exp,
+                    "paid": reg_paid,
                     "due": reg_due,
                     "priority": 2,
                     "is_mandatory": not bool(mem["registration_fee_paid"])
@@ -13401,7 +13467,7 @@ class WealthbridgeDB:
                     "label": "Active Loan Principal Repayment",
                     "account_code": "1030",
                     "expected": float(b.get("loan_repayment", {}).get("expected", 0.0) or 0.0),
-                    "paid": float(b.get("loan_repayment", {}).get("paid", 0.0) or 0.0),
+                    "paid": loan_paid,
                     "due": loan_due,
                     "priority": 3,
                     "is_mandatory": loan_due > 0
@@ -13411,7 +13477,7 @@ class WealthbridgeDB:
                     "label": "Welfare Solidarity Pool Levy",
                     "account_code": "2030",
                     "expected": float(b.get("welfare", {}).get("expected", 0.0) or 0.0),
-                    "paid": float(b.get("welfare", {}).get("paid", 0.0) or 0.0),
+                    "paid": welfare_paid,
                     "due": welfare_due,
                     "priority": 4,
                     "is_mandatory": True
@@ -13421,7 +13487,7 @@ class WealthbridgeDB:
                     "label": "Administrative Dues & Levies",
                     "account_code": "4060",
                     "expected": float(b.get("admin_levies", {}).get("expected", 0.0) or 0.0),
-                    "paid": float(b.get("admin_levies", {}).get("paid", 0.0) or 0.0),
+                    "paid": admin_paid,
                     "due": admin_due,
                     "priority": 5,
                     "is_mandatory": admin_due > 0
@@ -13431,7 +13497,7 @@ class WealthbridgeDB:
                     "label": "Share Capital Equity Subscription",
                     "account_code": "3010",
                     "expected": float(b.get("share_capital", {}).get("expected", 0.0) or 0.0),
-                    "paid": float(b.get("share_capital", {}).get("paid", 0.0) or 0.0),
+                    "paid": shares_paid,
                     "due": shares_due,
                     "priority": 6,
                     "is_mandatory": True
@@ -13441,7 +13507,7 @@ class WealthbridgeDB:
                     "label": "Regular Savings (Liquid Cash Collateral)",
                     "account_code": "2010",
                     "expected": float(b.get("regular_savings", {}).get("expected", 0.0) or 0.0),
-                    "paid": float(b.get("regular_savings", {}).get("paid", 0.0) or 0.0),
+                    "paid": savings_paid,
                     "due": savings_due,
                     "priority": 7,
                     "is_mandatory": True
@@ -13451,7 +13517,7 @@ class WealthbridgeDB:
                     "label": "Voluntary Target Savings Vaults",
                     "account_code": "2020",
                     "expected": float(b.get("target_savings", {}).get("expected", 0.0) or 0.0),
-                    "paid": float(b.get("target_savings", {}).get("paid", 0.0) or 0.0),
+                    "paid": target_paid,
                     "due": target_due,
                     "priority": 8,
                     "is_mandatory": False
@@ -13492,6 +13558,7 @@ class WealthbridgeDB:
         allocations: Dict[str, float],
         linked_payment_id: Optional[int] = None,
         officer_id: Optional[int] = 1,
+        allow_registration_override: bool = False,
         _external_cursor=None
     ) -> Dict[str, Any]:
         """
@@ -13537,7 +13604,7 @@ class WealthbridgeDB:
             if not clean_narration:
                 clean_narration = f"{ttype.title()} remittance via {clean_source} for {member['member_code']}"
 
-            officer_id_clean = int(officer_id) if str(officer_id).isdigit() else 1
+            officer_id_clean = self._clean_officer_id(officer_id)
 
             if ttype == "CREDIT":
                 alloc_cleaned = {k: max(0.0, float(v or 0.0)) for k, v in (allocations or {}).items()}
@@ -13578,10 +13645,10 @@ class WealthbridgeDB:
                     """, (clean_date, member_id))
 
                 if alloc_reg > 0:
-                    # Only post a registration fee transaction if the member hasn't already had it confirmed.
-                    # This prevents duplicate GL entries when processing a queued receipt for an already-approved member.
+                    # Only post a registration fee transaction if the member hasn't already had it confirmed,
+                    # unless allow_registration_override is True (reprocessing / modifying an existing remittance).
                     already_paid = bool(member.get("registration_fee_paid"))
-                    if already_paid:
+                    if already_paid and not allow_registration_override:
                         # Registration already confirmed — silently redirect this allocation to Regular Savings
                         # so the total still balances and no duplicate fee is recorded.
                         alloc_savings += alloc_reg
