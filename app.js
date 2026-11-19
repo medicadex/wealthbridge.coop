@@ -8917,11 +8917,66 @@ async function populateRemittanceMembersDropdown(selectedMemberId) {
   }
 }
 
+// Toggles the Simplified Remittance modal between normal "Record" mode and the
+// Chairman "Modify (Reverse & Repost)" mode. Pass a non-empty ref to enable modify mode.
+function setRemittanceModalMode(modifyRef) {
+  const isModify = !!modifyRef;
+  const refEl = document.getElementById("remit-modify-ref");
+  if (refEl) refEl.value = isModify ? modifyRef : "";
+
+  const banner = document.getElementById("remit-modify-banner");
+  const bannerText = document.getElementById("remit-modify-banner-text");
+  const eyebrow = document.getElementById("remit-modal-eyebrow");
+  const title = document.getElementById("remit-modal-title");
+  const subtitle = document.getElementById("remit-modal-subtitle");
+  const submitLabel = document.getElementById("remit-submit-label");
+  const footerLabel = document.getElementById("remit-footer-submit-label");
+
+  if (isModify) {
+    if (banner) { banner.classList.remove("hidden"); banner.classList.add("flex"); }
+    if (bannerText) bannerText.textContent = `Correcting remittance ${modifyRef}. The original ledger lines & GL journal will be reversed, and a corrected balanced remittance posted under the same reference.`;
+    if (eyebrow) eyebrow.textContent = "Chairman Authority Desk";
+    if (title) title.textContent = "Modify Remittance (Reverse & Repost)";
+    if (subtitle) subtitle.textContent = "Correct the date, amount, type or allocation. Reversal & repost preserve the audit trail and GL balance.";
+    if (submitLabel) submitLabel.textContent = "💾 Save Modification";
+    if (footerLabel) footerLabel.textContent = "💾 Save Modification";
+  } else {
+    if (banner) { banner.classList.add("hidden"); banner.classList.remove("flex"); }
+    if (eyebrow) eyebrow.textContent = "Treasury Remittance Desk";
+    if (title) title.textContent = "Record / Process Remittance";
+    if (subtitle) subtitle.textContent = "Credit or Debit cooperator accounts with real-time advice allocation and balance check.";
+    if (submitLabel) submitLabel.textContent = "💾 Submit Remittance";
+    if (footerLabel) footerLabel.textContent = "💾 Submit Remittance";
+  }
+
+  const memberSel = document.getElementById("remit-member");
+  if (memberSel) memberSel.disabled = isModify;
+}
+window.setRemittanceModalMode = setRemittanceModalMode;
+
+// Applies pre-existing bucket allocations into the advice table inputs (used in modify mode).
+function applyPrefilledRemittanceAllocations(allocMap) {
+  const inputs = Array.from(document.querySelectorAll(".remit-alloc-input"));
+  inputs.forEach(inp => {
+    const key = inp.dataset.key;
+    if (allocMap && Object.prototype.hasOwnProperty.call(allocMap, key)) {
+      inp.value = Number(allocMap[key] || 0).toFixed(2);
+    } else {
+      inp.value = "0.00";
+    }
+  });
+  recalculateRemittanceBalance();
+}
+window.applyPrefilledRemittanceAllocations = applyPrefilledRemittanceAllocations;
+
 async function openSimplifiedRemittanceModal(prefillData = null) {
   const modal = document.getElementById("modal-simplified-remittance");
   if (!modal) return;
   modal.classList.remove("hidden");
   modal.style.display = "flex";
+
+  const isModify = !!(prefillData && (prefillData.modify_mode || prefillData.group_ref));
+  setRemittanceModalMode(isModify ? (prefillData.group_ref || prefillData.payment_reference || "") : "");
 
   await populateRemittanceBankSources();
   await populateRemittanceMembersDropdown(prefillData ? prefillData.member_id : null);
@@ -8942,7 +8997,20 @@ async function openSimplifiedRemittanceModal(prefillData = null) {
     document.getElementById("remit-total-amount").value = prefillData.amount || "";
     document.getElementById("remit-date").value = (prefillData.payment_date || todayStr).substring(0, 10);
     document.getElementById("remit-reference").value = prefillData.payment_reference || "";
-    document.getElementById("remit-narration").value = prefillData.narration || `Remittance reconciliation for ${prefillData.member_name}`;
+    document.getElementById("remit-narration").value = prefillData.narration || `Remittance reconciliation for ${prefillData.member_name || ''}`;
+
+    if (prefillData.transaction_type) {
+      document.getElementById("remit-type").value = prefillData.transaction_type;
+      handleRemittanceTypeChange();
+    }
+
+    if (prefillData.source) {
+      const srcSel = document.getElementById("remit-source");
+      if (srcSel) {
+        const match = Array.from(srcSel.options).find(o => o.value === prefillData.source || o.value.startsWith(prefillData.source));
+        if (match) srcSel.value = match.value;
+      }
+    }
 
     if (prefillData.receipt_url && previewBox) {
       previewBox.classList.remove("hidden");
@@ -8962,7 +9030,12 @@ async function openSimplifiedRemittanceModal(prefillData = null) {
     if (prefillData.member_id) {
       document.getElementById("remit-member").value = prefillData.member_id;
       await handleRemittanceMemberChange();
-      handleAutoShareRemittance();
+      if (isModify) {
+        // Preserve the existing bucket split instead of re-running the waterfall
+        applyPrefilledRemittanceAllocations(prefillData.allocations || {});
+      } else {
+        handleAutoShareRemittance();
+      }
     }
   } else {
     document.getElementById("remit-allocation-tbody").innerHTML = `
@@ -8990,6 +9063,7 @@ function closeSimplifiedRemittanceModal() {
     modal.classList.add("hidden");
     modal.style.display = "none";
   }
+  setRemittanceModalMode("");
 }
 window.closeSimplifiedRemittanceModal = closeSimplifiedRemittanceModal;
 
@@ -9203,6 +9277,8 @@ window.recalculateRemittanceBalance = recalculateRemittanceBalance;
 async function handleSimplifiedRemittanceSubmit(e) {
   e.preventDefault();
   const submitBtn = document.getElementById("btn-submit-simplified-remittance");
+  const modifyRef = (document.getElementById("remit-modify-ref") ? document.getElementById("remit-modify-ref").value : "").trim();
+  const isModify = !!modifyRef;
   const memberId = parseInt(document.getElementById("remit-member").value);
   const source = document.getElementById("remit-source").value;
   const type = document.getElementById("remit-type").value;
@@ -9235,20 +9311,39 @@ async function handleSimplifiedRemittanceSubmit(e) {
   }
 
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/treasury/process-remittance`, {
+    const endpoint = isModify
+      ? `${API_BASE_URL}/treasury/modify-remittance`
+      : `${API_BASE_URL}/treasury/process-remittance`;
+
+    const bodyObj = isModify
+      ? {
+          member_id: memberId,
+          group_reference: modifyRef,
+          source: source,
+          transaction_type: type,
+          payment_date: date,
+          total_amount: totalAmount,
+          payment_reference: reference,
+          narration: narration,
+          allocations: allocations,
+          reason: "Chairman modification (reverse & repost)"
+        }
+      : {
+          member_id: memberId,
+          source: source,
+          transaction_type: type,
+          payment_date: date,
+          total_amount: totalAmount,
+          payment_reference: reference,
+          narration: narration,
+          allocations: allocations,
+          linked_payment_id: linkedPaymentId
+        };
+
+    const res = await authenticatedFetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        member_id: memberId,
-        source: source,
-        transaction_type: type,
-        payment_date: date,
-        total_amount: totalAmount,
-        payment_reference: reference,
-        narration: narration,
-        allocations: allocations,
-        linked_payment_id: linkedPaymentId
-      })
+      body: JSON.stringify(bodyObj)
     });
 
     const data = await res.json();
@@ -9256,7 +9351,7 @@ async function handleSimplifiedRemittanceSubmit(e) {
       throw new Error(data.detail || data.message || "Failed to process remittance");
     }
 
-    alert(`✅ Remittance Processed Successfully!\n\n${data.message || 'Ledgers updated and balanced GL journal posted.'}`);
+    alert(`✅ ${isModify ? "Remittance Modified Successfully!" : "Remittance Processed Successfully!"}\n\n${data.message || 'Ledgers updated and balanced GL journal posted.'}`);
     closeSimplifiedRemittanceModal();
     loadInwardUploadsQueue();
     if (typeof loadFinancialDeskAdvices === "function") loadFinancialDeskAdvices();
@@ -9269,7 +9364,7 @@ async function handleSimplifiedRemittanceSubmit(e) {
   } finally {
     if (submitBtn) {
       submitBtn.disabled = false;
-      submitBtn.innerHTML = "<span>💾 Submit Remittance</span>";
+      submitBtn.innerHTML = `<span id="remit-submit-label">${isModify ? "💾 Save Modification" : "💾 Submit Remittance"}</span>`;
     }
   }
 }
@@ -14913,8 +15008,8 @@ async function loadVerifiedRemittancesTable() {
 
       if (isChairman && !isReversed) {
         actions += `
-          <button type="button" onclick="openEditGroupedTxnModal(${idx})" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold transition flex items-center gap-1 active:scale-95" title="Chairman: Modify Transaction Amount or Narration">
-            <span>✏️</span><span>Edit</span>
+          <button type="button" onclick="openEditGroupedTxnModal(${idx})" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold transition flex items-center gap-1 active:scale-95" title="Chairman: Modify Remittance (date, amount, type & allocation) via reverse &amp; repost">
+            <span>✏️</span><span>Modify</span>
           </button>
           <button type="button" onclick="promptReverseGroupedTxn(${idx})" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition flex items-center gap-1 active:scale-95" title="Chairman: Reverse/Delete Transaction">
             <span>🗑️</span><span>Reverse</span>
@@ -15027,19 +15122,57 @@ function openEditSubTxnModal(id, ref, amount, narration, category, memberName) {
 }
 window.openEditSubTxnModal = openEditSubTxnModal;
 
+// Chairman Full Modification: reopens the complete Simplified Remittance modal (reverse & repost),
+// pre-filled with this remittance's source, type, date, member, amount and existing bucket allocations.
 function openEditGroupedTxnModal(idx) {
   const t = cachedGroupedTransactions[idx];
   if (!t) return;
-  // If multiple distributions, open the drill-down so Chairman can choose which sub-ledger row to edit
-  if (t.distributions && t.distributions.length > 1) {
-    openTxnDistributionModal(idx);
-    showToast("Click '✏️ Edit Row' beside any bucket you wish to modify.", "info");
-  } else if (t.distributions && t.distributions.length === 1) {
-    const d = t.distributions[0];
-    openEditSubTxnModal(d.id, d.ref, d.amount, d.narration, d.category, t.member_name);
-  } else {
-    openEditSubTxnModal(t.id, t.channel_reference, t.amount, t.narration, "GENERAL", t.member_name);
+
+  if (!isChairmanOrSuperAdmin()) {
+    showToast("Only the Chairman / President has authority to modify remittances.", "error");
+    return;
   }
+  if (t.status === "REVERSED") {
+    showToast("This remittance is already reversed and cannot be modified.", "error");
+    return;
+  }
+
+  const catKeyMap = {
+    DISCIPLINARY_FINE: "fines",
+    REGISTRATION_FEE: "registration_fee",
+    LOAN_REPAYMENT: "loan_repayment",
+    WELFARE_FUND: "welfare",
+    ADMINISTRATIVE_LEVY: "admin_levies",
+    SHARE_CAPITAL: "shares",
+    SAVINGS: "savings",
+    TARGET_SAVINGS: "target_savings"
+  };
+  const allocations = {};
+  (t.distributions || []).forEach(d => {
+    const key = catKeyMap[d.category];
+    if (key) allocations[key] = (allocations[key] || 0) + parseFloat(d.amount || 0);
+  });
+
+  let source = "Polaris Bank Limited - 1140591312";
+  if ((t.payment_method || "").toUpperCase().includes("INTERNAL")) {
+    source = "INTERNAL_TRANSFER";
+  }
+
+  const groupRef = t.channel_reference || t.group_key || `TXN-${t.id}`;
+
+  openSimplifiedRemittanceModal({
+    modify_mode: true,
+    group_ref: groupRef,
+    member_id: t.member_id,
+    member_name: t.member_name,
+    amount: t.amount,
+    payment_date: t.transaction_date,
+    payment_reference: groupRef,
+    narration: t.narration,
+    transaction_type: t.transaction_type || "CREDIT",
+    source: source,
+    allocations: allocations
+  });
 }
 window.openEditGroupedTxnModal = openEditGroupedTxnModal;
 

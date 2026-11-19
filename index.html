@@ -9051,9 +9051,9 @@
             💳
           </div>
           <div>
-            <span class="text-[10px] font-black uppercase tracking-wider text-amber-600 block">Treasury Remittance Desk</span>
-            <h3 class="text-xl font-bold font-serif-title text-wmcNavy-950">Record / Process Remittance</h3>
-            <p class="text-xs text-slate-500">Credit or Debit cooperator accounts with real-time advice allocation and balance check.</p>
+            <span id="remit-modal-eyebrow" class="text-[10px] font-black uppercase tracking-wider text-amber-600 block">Treasury Remittance Desk</span>
+            <h3 id="remit-modal-title" class="text-xl font-bold font-serif-title text-wmcNavy-950">Record / Process Remittance</h3>
+            <p id="remit-modal-subtitle" class="text-xs text-slate-500">Credit or Debit cooperator accounts with real-time advice allocation and balance check.</p>
           </div>
         </div>
         <button type="button" onclick="closeSimplifiedRemittanceModal()" class="text-slate-400 hover:text-slate-700 text-2xl font-bold leading-none shrink-0 ml-3">&times;</button>
@@ -9063,6 +9063,16 @@
       <div class="overflow-y-auto overflow-x-hidden flex-1 px-6 sm:px-8 py-5">
       <form id="form-simplified-remittance" onsubmit="handleSimplifiedRemittanceSubmit(event)" class="space-y-4 text-xs">
         <input type="hidden" id="remit-linked-payment-id" value="">
+        <input type="hidden" id="remit-modify-ref" value="">
+
+        <!-- Chairman Modify Mode Banner (hidden unless modifying an existing remittance) -->
+        <div id="remit-modify-banner" class="hidden p-3 rounded-2xl bg-amber-50 border border-amber-300 items-start gap-2">
+          <span class="text-lg">✏️</span>
+          <div>
+            <span class="font-bold text-amber-900 block text-xs">Chairman Modification — Reverse &amp; Repost</span>
+            <span id="remit-modify-banner-text" class="text-[11px] text-amber-800">Correct the date, amount or allocation. The original ledger lines &amp; GL journal will be reversed, and a corrected balanced remittance posted under the same reference.</span>
+          </div>
+        </div>
 
         <!-- Top Row: Source, Type, Date -->
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -9197,7 +9207,7 @@
         <!-- Submit Button Footer (hidden — triggered by sticky footer below) -->
         <div class="hidden">
           <button type="submit" id="btn-submit-simplified-remittance" class="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition shadow-md flex items-center gap-1.5 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed">
-            <span>💾 Submit Remittance</span>
+            <span id="remit-submit-label">💾 Submit Remittance</span>
           </button>
         </div>
 
@@ -9210,7 +9220,7 @@
           Cancel
         </button>
         <button type="button" onclick="document.getElementById('form-simplified-remittance').requestSubmit()" id="btn-submit-simplified-remittance-footer" class="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition shadow-md flex items-center gap-1.5 active:scale-95">
-          <span>💾 Submit Remittance</span>
+          <span id="remit-footer-submit-label">💾 Submit Remittance</span>
         </button>
       </div>
     </div>
@@ -9346,7 +9356,7 @@
 
 
 
-  <script src="app.js?v=20261119-txns-consolidated-01"></script>
+  <script src="app.js?v=20261119-chairman-remit-mod-01"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER
