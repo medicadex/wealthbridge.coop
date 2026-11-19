@@ -715,6 +715,18 @@ class ProcessSimplifiedRemittanceRequest(BaseModel):
     allocations: Optional[Dict[str, float]] = Field(default=None, description="Granular row allocation amounts")
     linked_payment_id: Optional[int] = Field(default=None, description="Optional manual_bank_payments row ID to reconcile")
 
+class ModifyRemittanceRequest(BaseModel):
+    member_id: int = Field(..., description="Cooperator member ID")
+    group_reference: str = Field(..., min_length=1, description="Original remittance reference to reverse and repost")
+    source: str = Field(default="Polaris Bank Limited - 1140591312", description="Source bank or Internal Transfer")
+    transaction_type: str = Field(default="CREDIT", description="CREDIT or DEBIT")
+    payment_date: Optional[str] = Field(default=None, description="Corrected transaction date (YYYY-MM-DD)")
+    total_amount: float = Field(..., description="Corrected total remittance amount")
+    payment_reference: Optional[str] = Field(default=None, description="Corrected teller / transaction reference")
+    narration: Optional[str] = Field(default=None, description="Corrected audit narration")
+    allocations: Optional[Dict[str, float]] = Field(default=None, description="Corrected granular bucket allocations")
+    reason: Optional[str] = Field(default=None, description="Mandatory Chairman audit reason for the modification")
+
 class CooperativeBankAccountRequest(BaseModel):
     bank_name: str = Field(..., min_length=2, description="Bank Name")
     account_name: str = Field(..., min_length=2, description="Account Name")
@@ -3017,6 +3029,47 @@ def process_simplified_remittance_endpoint(payload: ProcessSimplifiedRemittanceR
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"[SIMPLIFIED REMITTANCE] error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/treasury/modify-remittance")
+def modify_simplified_remittance_endpoint(payload: ModifyRemittanceRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """
+    STRICTLY RESTRICTED TO CHAIRMAN (PRESIDENT) & SUPER ADMIN ONLY.
+    Full remittance modification via reverse & repost: reverses the original ledger lines and
+    re-posts the corrected remittance (date, amount, allocations) under the same reference.
+    """
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+
+    is_chairman = "PRESIDENT" in user_roles or "SUPER_ADMIN" in user_roles or user.get("is_super_admin")
+    if not is_chairman:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Only the Chairman / President has authority to modify remittances."
+        )
+
+    try:
+        officer_name = user.get("full_name") or user.get("first_name", "Chairman")
+        res = db.modify_grouped_remittance(
+            group_reference=payload.group_reference,
+            member_id=payload.member_id,
+            source=payload.source,
+            transaction_type=payload.transaction_type,
+            payment_date=payload.payment_date,
+            total_amount=payload.total_amount,
+            payment_ref=payload.payment_reference,
+            narration=payload.narration,
+            allocations=payload.allocations or {},
+            officer_id=user["id"],
+            officer_name=officer_name,
+            reason=(payload.reason or "Chairman modification (reverse & repost)")
+        )
+        return res
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[MODIFY REMITTANCE] error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/admin/manual-payments/{payment_id}/verify")
