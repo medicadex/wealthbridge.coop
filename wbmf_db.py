@@ -2761,7 +2761,7 @@ class WealthbridgeDB:
                         MAX(t.narration) AS narration,
                         MAX(t.status) AS status,
                         MAX(t.transaction_date) AS transaction_date,
-                        SUM(t.amount) AS total_amount,
+                        COALESCE(SUM(CASE WHEN t.status <> 'REVERSED' THEN t.amount ELSE 0 END), 0) AS total_amount,
                         COUNT(t.id) AS item_count,
                         JSON_AGG(JSON_BUILD_OBJECT(
                             'id', t.id,
@@ -2770,7 +2770,7 @@ class WealthbridgeDB:
                             'amount', t.amount,
                             'narration', t.narration,
                             'status', t.status
-                        ) ORDER BY t.id ASC) AS distributions
+                        ) ORDER BY t.id ASC) FILTER (WHERE t.status <> 'REVERSED') AS distributions
                     FROM transactions t
                     JOIN members m ON t.member_id = m.id
                 """
@@ -2810,6 +2810,54 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+    def _reverse_transaction_balance_with_cursor(self, cursor, txn: Dict[str, Any]) -> None:
+        """
+        Reverses the member sub-ledger balance impact of a single posted transaction row.
+        Expects txn to contain: member_id, amount, ledger_category, transaction_type.
+        Used by both single-line reversal and full remittance modify (reverse & repost).
+        """
+        member_id = txn["member_id"]
+        amt = Decimal(str(txn["amount"]))
+        cat = txn["ledger_category"]
+        ttype = txn["transaction_type"]
+
+        if ttype == "CREDIT":
+            # Money was added; reversal subtracts it
+            if cat == "SAVINGS":
+                cursor.execute("UPDATE savings_accounts SET total_balance = GREATEST(0.00, total_balance - %s) WHERE member_id = %s;", (amt, member_id))
+            elif cat == "SHARE_CAPITAL":
+                units = int(amt // 1000)
+                cursor.execute("""
+                    UPDATE share_accounts 
+                    SET paid_up_amount = GREATEST(0.00, paid_up_amount - %s),
+                        units_held = GREATEST(0, units_held - %s)
+                    WHERE member_id = %s;
+                """, (amt, units, member_id))
+            elif cat == "WELFARE_FUND":
+                cursor.execute("UPDATE welfare_accounts SET cumulative_contributions = GREATEST(0.00, cumulative_contributions - %s) WHERE member_id = %s;", (amt, member_id))
+            elif cat == "REGISTRATION_FEE":
+                cursor.execute("UPDATE members SET registration_fee_paid = FALSE, registration_verification_status = 'RECEIPT_UPLOADED' WHERE id = %s;", (member_id,))
+            elif cat == "LOAN_REPAYMENT":
+                cursor.execute("UPDATE loans SET outstanding_balance = outstanding_balance + %s, total_paid = GREATEST(0.00, total_paid - %s), status = 'ACTIVE' WHERE member_id = %s AND status IN ('ACTIVE', 'COMPLETED') ORDER BY id DESC LIMIT 1;", (amt, amt, member_id))
+            elif cat == "TARGET_SAVINGS":
+                # Reverse proportionally across the member's active target vaults.
+                cursor.execute("""
+                    SELECT id, current_balance FROM target_savings_accounts
+                    WHERE member_id = %s AND status = 'ACTIVE'
+                    ORDER BY id ASC;
+                """, (member_id,))
+                vaults = cursor.fetchall() or []
+                tot_bal = sum(Decimal(str(v["current_balance"] or 0)) for v in vaults)
+                if tot_bal > 0:
+                    for v in vaults:
+                        share = (Decimal(str(v["current_balance"] or 0)) / tot_bal) * amt
+                        new_bal = max(Decimal("0.00"), Decimal(str(v["current_balance"] or 0)) - share)
+                        cursor.execute("UPDATE target_savings_accounts SET current_balance = %s WHERE id = %s;", (new_bal, v["id"]))
+        elif ttype == "DEBIT":
+            # Money was deducted; reversal adds it back
+            if cat == "SAVINGS":
+                cursor.execute("UPDATE savings_accounts SET total_balance = total_balance + %s WHERE member_id = %s;", (amt, member_id))
+
     def reverse_or_delete_transaction(
         self,
         transaction_id: int,
@@ -2840,28 +2888,7 @@ class WealthbridgeDB:
             ttype = txn["transaction_type"]
 
             # Reverse the account balance impact
-            if ttype == "CREDIT":
-                # Money was added; reversal subtracts it
-                if cat == "SAVINGS":
-                    cursor.execute("UPDATE savings_accounts SET total_balance = total_balance - %s WHERE member_id = %s;", (amt, member_id))
-                elif cat == "SHARE_CAPITAL":
-                    units = int(amt // 1000)
-                    cursor.execute("""
-                        UPDATE share_accounts 
-                        SET paid_up_amount = GREATEST(0.00, paid_up_amount - %s),
-                            units_held = GREATEST(0, units_held - %s)
-                        WHERE member_id = %s;
-                    """, (amt, units, member_id))
-                elif cat == "WELFARE_FUND":
-                    cursor.execute("UPDATE welfare_accounts SET cumulative_contributions = GREATEST(0.00, cumulative_contributions - %s) WHERE member_id = %s;", (amt, member_id))
-                elif cat == "REGISTRATION_FEE":
-                    cursor.execute("UPDATE members SET registration_fee_paid = FALSE, registration_verification_status = 'RECEIPT_UPLOADED' WHERE id = %s;", (member_id,))
-                elif cat == "LOAN_REPAYMENT":
-                    cursor.execute("UPDATE loans SET outstanding_balance = outstanding_balance + %s, total_paid = GREATEST(0.00, total_paid - %s), status = 'ACTIVE' WHERE member_id = %s AND status IN ('ACTIVE', 'COMPLETED') ORDER BY id DESC LIMIT 1;", (amt, amt, member_id))
-            elif ttype == "DEBIT":
-                # Money was deducted; reversal adds it back
-                if cat == "SAVINGS":
-                    cursor.execute("UPDATE savings_accounts SET total_balance = total_balance + %s WHERE member_id = %s;", (amt, member_id))
+            self._reverse_transaction_balance_with_cursor(cursor, txn)
 
             # Update transaction status to REVERSED
             cursor.execute("""
@@ -2981,6 +3008,175 @@ class WealthbridgeDB:
                 "status": "SUCCESS",
                 "message": f"Transaction #{transaction_id} updated successfully.",
                 "transaction_id": transaction_id
+            }
+        except Exception:
+            if conn: conn.rollback()
+            raise
+        finally:
+            cursor.close()
+            conn.close()
+
+    # Category → payment_advice / allocation bucket key
+    _REMITTANCE_CATEGORY_KEYS = {
+        "DISCIPLINARY_FINE": "fines",
+        "REGISTRATION_FEE": "registration_fee",
+        "LOAN_REPAYMENT": "loan_repayment",
+        "WELFARE_FUND": "welfare",
+        "ADMINISTRATIVE_LEVY": "admin_levies",
+        "SHARE_CAPITAL": "shares",
+        "SAVINGS": "savings",
+        "TARGET_SAVINGS": "target_savings",
+    }
+
+    def modify_grouped_remittance(
+        self,
+        group_reference: str,
+        member_id: int,
+        source: str,
+        transaction_type: str,
+        payment_date: str,
+        total_amount: float,
+        payment_ref: Optional[str],
+        narration: Optional[str],
+        allocations: Dict[str, float],
+        officer_id: int,
+        officer_name: str,
+        reason: str = "Chairman modification (reverse & repost)"
+    ) -> Dict[str, Any]:
+        """
+        Full Chairman modification of an existing remittance (reverse & repost).
+        RESTRICTED STRICTLY TO CHAIRMAN / PRESIDENT / SUPER_ADMIN.
+
+        Atomically:
+          1. Reverses every live sub-ledger line belonging to the remittance group.
+          2. Rolls back the payment advice paid amounts and removes stale distribution rows.
+          3. Posts a balanced reversing General Ledger entry.
+          4. Reposts the corrected remittance (new date / amount / allocations) under the same reference.
+        The GL therefore nets to the corrected value while the full audit trail is preserved.
+        """
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("""
+                SELECT * FROM transactions
+                WHERE member_id = %s
+                  AND COALESCE(NULLIF(channel_reference, ''), transaction_ref) = %s
+                  AND status <> 'REVERSED'
+                ORDER BY id ASC
+                FOR UPDATE;
+            """, (member_id, group_reference))
+            lines = cursor.fetchall() or []
+            if not lines:
+                raise ValueError(
+                    f"No live remittance ledger lines found for reference '{group_reference}' "
+                    f"(member #{member_id}). The remittance may already be reversed."
+                )
+
+            old_ttype = str(lines[0].get("transaction_type") or "CREDIT").upper()
+            old_alloc = {k: 0.0 for k in set(self._REMITTANCE_CATEGORY_KEYS.values())}
+            old_total = 0.0
+            for ln in lines:
+                amt = float(ln["amount"] or 0.0)
+                old_total += amt
+                key = self._REMITTANCE_CATEGORY_KEYS.get(ln["ledger_category"])
+                if key:
+                    old_alloc[key] += amt
+
+            # 1) Reverse member sub-ledger balances
+            for ln in lines:
+                self._reverse_transaction_balance_with_cursor(cursor, ln)
+
+            # 2) Roll back payment advice paid amounts (only credit remittances touch advice)
+            if old_ttype == "CREDIT":
+                cursor.execute("SELECT * FROM payment_advices WHERE member_id = %s ORDER BY id DESC LIMIT 1 FOR UPDATE;", (member_id,))
+                adv = cursor.fetchone()
+                if adv:
+                    col_map = {
+                        "fines": "paid_fines",
+                        "registration_fee": "paid_registration",
+                        "loan_repayment": "paid_loan",
+                        "welfare": "paid_welfare",
+                        "admin_levies": "paid_admin_levy",
+                        "shares": "paid_shares",
+                        "savings": "paid_savings",
+                        "target_savings": "paid_targets",
+                    }
+                    new_paid = {}
+                    for key, col in col_map.items():
+                        new_paid[col] = max(Decimal("0.00"), Decimal(str(adv.get(col, 0) or 0)) - Decimal(str(old_alloc.get(key, 0.0))))
+                    new_tot_paid = max(Decimal("0.00"), Decimal(str(adv.get("total_amount_paid", 0) or 0)) - Decimal(str(old_total)))
+                    tot_exp = Decimal(str(adv.get("total_expected_amount", 0) or 0))
+                    new_out = max(Decimal("0.00"), tot_exp - new_tot_paid)
+                    new_st = "FULLY_SETTLED" if new_out <= Decimal("0.01") else "PARTIALLY_PAID"
+                    cursor.execute("""
+                        UPDATE payment_advices
+                        SET paid_fines = %s, paid_registration = %s, paid_loan = %s, paid_welfare = %s,
+                            paid_admin_levy = %s, paid_shares = %s, paid_savings = %s, paid_targets = %s,
+                            total_amount_paid = %s, outstanding_balance = %s, status = %s, updated_at = NOW()
+                        WHERE id = %s;
+                    """, (
+                        new_paid["paid_fines"], new_paid["paid_registration"], new_paid["paid_loan"], new_paid["paid_welfare"],
+                        new_paid["paid_admin_levy"], new_paid["paid_shares"], new_paid["paid_savings"], new_paid["paid_targets"],
+                        new_tot_paid, new_out, new_st, adv["id"]
+                    ))
+                # Remove stale distribution rows tied to this reference
+                cursor.execute("DELETE FROM payment_advice_distributions WHERE member_id = %s AND payment_reference = %s;", (member_id, group_reference))
+
+            # 3) Post balanced reversing General Ledger entry
+            rev_entry = self._reverse_journal_entry_with_cursor(
+                cursor=cursor,
+                source_reference=group_reference,
+                entry_date=(str(payment_date)[:10] if payment_date else datetime.now().strftime("%Y-%m-%d")),
+                narration=f"Chairman Reversal — modifying remittance {group_reference}. Reason: {reason}",
+                created_by=officer_id
+            )
+
+            # 4) Mark original lines REVERSED
+            for ln in lines:
+                cursor.execute("""
+                    UPDATE transactions
+                    SET status = 'REVERSED',
+                        narration = CONCAT(narration, ' [MODIFIED-REVERSED: ', %s::text, ']')
+                    WHERE id = %s;
+                """, (reason, ln["id"]))
+
+            # 5) Repost the corrected remittance under the same reference (shares this transaction)
+            repost = self.process_simplified_remittance(
+                member_id=member_id,
+                source=source,
+                transaction_type=transaction_type,
+                payment_date=payment_date,
+                total_amount=total_amount,
+                payment_ref=(str(payment_ref).strip() if payment_ref else group_reference),
+                narration=narration,
+                allocations=allocations or {},
+                linked_payment_id=None,
+                officer_id=officer_id,
+                _external_cursor=cursor
+            )
+
+            conn.commit()
+
+            self.log_audit_event(
+                user_id=officer_id,
+                actor_name=officer_name,
+                actor_role="CHAIRMAN_PRESIDENT",
+                action="REMITTANCE_MODIFIED",
+                resource_type="REMITTANCE",
+                resource_id=str(group_reference),
+                details_before={"total": round(old_total, 2), "type": old_ttype, "allocations": {k: round(v, 2) for k, v in old_alloc.items()}},
+                details_after={"total": round(float(total_amount or 0.0), 2), "type": transaction_type, "allocations": allocations, "reason": reason},
+                summary=f"Chairman modified remittance {group_reference} for member #{member_id} via reverse & repost. Reason: {reason}"
+            )
+
+            return {
+                "status": "SUCCESS",
+                "group_reference": group_reference,
+                "member_id": member_id,
+                "reversed_lines": len(lines),
+                "gl_reversal_entry": rev_entry.get("entry_number") if rev_entry else None,
+                "repost": repost,
+                "message": f"Remittance {group_reference} reversed and reposted successfully with the corrected values."
             }
         except Exception:
             if conn: conn.rollback()
@@ -9365,6 +9561,52 @@ class WealthbridgeDB:
             "lines_count": len(resolved_lines)
         }
 
+    def _reverse_journal_entry_with_cursor(
+        self,
+        cursor,
+        source_reference: str,
+        entry_date,
+        narration: str,
+        created_by: Optional[int] = None,
+        source_module: str = "REMITTANCE_WATERFALL"
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Posts a balanced reversing General Ledger journal entry that mirrors (swaps Debit/Credit)
+        every POSTED line of the original entry identified by source_reference.
+        Returns None when no matching posted entry exists.
+        """
+        cursor.execute("""
+            SELECT l.account_id, l.line_type, l.amount, l.memo
+            FROM journal_entries j
+            JOIN journal_entry_lines l ON l.journal_entry_id = j.id
+            WHERE j.source_module = %s AND j.source_reference = %s AND j.status = 'POSTED'
+            ORDER BY j.id ASC, l.id ASC;
+        """, (source_module, source_reference))
+        rows = cursor.fetchall() or []
+        if not rows:
+            return None
+
+        rev_lines = []
+        for r in rows:
+            rev_lines.append({
+                "account_id": r["account_id"],
+                "line_type": "CREDIT" if str(r["line_type"]).upper() == "DEBIT" else "DEBIT",
+                "amount": Decimal(str(r["amount"])),
+                "memo": f"REVERSAL: {r.get('memo') or ''}".strip()
+            })
+
+        return self._post_journal_entry_with_cursor(
+            cursor=cursor,
+            entry_date=entry_date,
+            source_module=source_module,
+            source_reference=source_reference,
+            narration=narration,
+            lines=rev_lines,
+            created_by=created_by,
+            approved_by=created_by,
+            status="POSTED"
+        )
+
     def post_journal_entry(
         self,
         entry_date,
@@ -13249,11 +13491,15 @@ class WealthbridgeDB:
         narration: str,
         allocations: Dict[str, float],
         linked_payment_id: Optional[int] = None,
-        officer_id: Optional[int] = 1
+        officer_id: Optional[int] = 1,
+        _external_cursor=None
     ) -> Dict[str, Any]:
         """
         Executes a simplified remittance (CREDIT or DEBIT, Bank or Internal Transfer)
         with granular bucket allocation, real-time balance validation, and balanced double-entry GL journal posting.
+
+        If _external_cursor is supplied, the caller owns the transaction (used by
+        modify_grouped_remittance to reverse & repost atomically).
         """
         amt = float(total_amount or 0.0)
         ttype = str(transaction_type or "CREDIT").strip().upper()
@@ -13264,8 +13510,8 @@ class WealthbridgeDB:
         if amt <= 0:
             raise ValueError("Transaction amount must be strictly greater than zero.")
 
-        conn = self.get_connection()
-        cursor = conn.cursor(dictionary=True)
+        conn = None if _external_cursor is not None else self.get_connection()
+        cursor = _external_cursor if _external_cursor is not None else conn.cursor(dictionary=True)
         try:
             cursor.execute("SELECT id, member_code, first_name, last_name, status, COALESCE(registration_fee_paid, FALSE) AS registration_fee_paid FROM members WHERE id = %s FOR UPDATE;", (member_id,))
             member = cursor.fetchone()
@@ -13677,7 +13923,8 @@ class WealthbridgeDB:
                         WHERE id = %s;
                     """, (officer_id_clean, linked_payment_id))
 
-            conn.commit()
+            if conn is not None:
+                conn.commit()
 
             self.log_audit_event(
                 user_id=officer_id_clean,
@@ -13701,11 +13948,13 @@ class WealthbridgeDB:
             }
 
         except Exception:
-            conn.rollback()
+            if conn is not None:
+                conn.rollback()
             raise
         finally:
-            cursor.close()
-            conn.close()
+            if conn is not None:
+                cursor.close()
+                conn.close()
 
     # =========================================================================
     # ADMIN USER MANAGEMENT (RBAC)
