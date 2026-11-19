@@ -5284,6 +5284,7 @@ class WealthbridgeDB:
             method_totals: Dict[str, Decimal] = {}
 
             credits_list = []
+            grouped_txns = {}
             for tx in raw_txs:
                 amt = Decimal(str(tx["amount"]))
                 total_remitted += amt
@@ -5298,16 +5299,63 @@ class WealthbridgeDB:
 
                 tx_date_str = tx["transaction_date"].strftime("%Y-%m-%d %H:%M") if isinstance(tx["transaction_date"], (datetime, date)) else str(tx["transaction_date"] or "")
 
-                credits_list.append({
+                # Consolidate split rows sharing the same deposit channel reference / parent remittance
+                g_key = (tx.get("channel_reference") or "").strip() or tx["transaction_ref"]
+                if g_key not in grouped_txns:
+                    grouped_txns[g_key] = {
+                        "id": tx["id"],
+                        "transaction_ref": g_key,
+                        "transaction_date": tx_date_str,
+                        "ledger_category": "CONSOLIDATED_REMITTANCE",
+                        "amount": amt,
+                        "payment_method": pm,
+                        "channel_reference": tx.get("channel_reference") or g_key,
+                        "narration": tx.get("narration") or "Inward Remittance Lodgement",
+                        "status": tx.get("status", "VERIFIED"),
+                        "distribution": {
+                            "savings": Decimal("0.00"),
+                            "shares": Decimal("0.00"),
+                            "welfare": Decimal("0.00"),
+                            "registration": Decimal("0.00"),
+                            "loan": Decimal("0.00"),
+                            "fines": Decimal("0.00"),
+                            "admin_levy": Decimal("0.00")
+                        },
+                        "breakdown_items": []
+                    }
+                else:
+                    grouped_txns[g_key]["amount"] += amt
+
+                # Accumulate distribution bucket
+                d = grouped_txns[g_key]["distribution"]
+                if cat == "SAVINGS": d["savings"] += amt
+                elif cat == "SHARE_CAPITAL": d["shares"] += amt
+                elif cat == "WELFARE_FUND": d["welfare"] += amt
+                elif cat == "REGISTRATION_FEE": d["registration"] += amt
+                elif cat == "LOAN_REPAYMENT": d["loan"] += amt
+                elif cat == "DISCIPLINARY_FINE": d["fines"] += amt
+                elif cat == "ADMINISTRATIVE_LEVY": d["admin_levy"] += amt
+
+                grouped_txns[g_key]["breakdown_items"].append({
                     "id": tx["id"],
-                    "transaction_ref": tx["transaction_ref"],
-                    "transaction_date": tx_date_str,
-                    "ledger_category": cat,
-                    "amount": float(amt),
-                    "payment_method": pm,
-                    "channel_reference": tx["channel_reference"],
-                    "narration": tx["narration"],
-                    "status": tx["status"]
+                    "ref": tx["transaction_ref"],
+                    "category": cat,
+                    "amount": float(amt)
+                })
+
+            for g_key, g_val in grouped_txns.items():
+                credits_list.append({
+                    "id": g_val["id"],
+                    "transaction_ref": g_val["transaction_ref"],
+                    "transaction_date": g_val["transaction_date"],
+                    "ledger_category": g_val["ledger_category"],
+                    "amount": float(g_val["amount"]),
+                    "payment_method": g_val["payment_method"],
+                    "channel_reference": g_val["channel_reference"],
+                    "narration": g_val["narration"],
+                    "status": g_val["status"],
+                    "distribution": {k: float(v) for k, v in g_val["distribution"].items()},
+                    "breakdown_items": g_val["breakdown_items"]
                 })
 
             return {
