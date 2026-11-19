@@ -419,7 +419,7 @@ class ReportPdfService:
         story = []
 
         period_label = ledger_data.get("period_label", "Annual Ledger")
-        story.extend(cls._build_header(styles, f"STATUTORY PASSBOOK LEDGER STATEMENT &bull; {period_label}"))
+        story.extend(cls._build_header(styles, f"STATUTORY PASSBOOK LEDGER STATEMENT • {period_label}"))
         story.append(cls._build_member_meta_box(styles, ledger_data.get("member", {}), period_label))
         story.append(Spacer(1, 6))
 
@@ -554,7 +554,7 @@ class ReportPdfService:
         story = []
 
         period_label = credits_data.get("period_label", "All Credits")
-        story.extend(cls._build_header(styles, f"INWARD REMITTANCES &amp; CREDITS AUDIT &bull; {period_label}"))
+        story.extend(cls._build_header(styles, f"INWARD REMITTANCES & CREDITS AUDIT • {period_label}"))
         story.append(cls._build_member_meta_box(styles, credits_data.get("member", {}), period_label))
         story.append(Spacer(1, 6))
 
@@ -594,9 +594,9 @@ class ReportPdfService:
         tbl_data = [
             [
                 Paragraph("Date / Ref", styles["tbl_hdr"]),
-                Paragraph("Ledger Category", styles["tbl_hdr"]),
-                Paragraph("Payment Channel", styles["tbl_hdr"]),
-                Paragraph("Narration / Session ID", styles["tbl_hdr"]),
+                Paragraph("Remittance &amp; Sub-Ledger Allocation", styles["tbl_hdr"]),
+                Paragraph("Channel", styles["tbl_hdr"]),
+                Paragraph("Audit Narration", styles["tbl_hdr"]),
                 Paragraph("Amount Remitted", styles["tbl_hdr_right"]),
                 Paragraph("Status", styles["tbl_hdr_right"]),
             ]
@@ -618,12 +618,39 @@ class ReportPdfService:
                 cat_str = (e.get("ledger_category", "") or "").replace("_", " ").title()
                 meth_str = (e.get("payment_method", "") or "").replace("_", " ").title()
                 narr_str = e.get("narration") or e.get("channel_reference") or ""
-                if len(narr_str) > 40:
-                    narr_str = narr_str[:38] + "..."
+                if len(narr_str) > 42:
+                    narr_str = narr_str[:40] + "..."
+
+                # Build consolidated distribution sub-breakdown pill line if available
+                dist = e.get("distribution") or {}
+                dist_parts = []
+                if dist.get("savings", 0) > 0:
+                    dist_parts.append(f"<font color='#047857'>Savings: ₦{dist['savings']:,.2f}</font>")
+                if dist.get("shares", 0) > 0:
+                    dist_parts.append(f"<font color='#1E40AF'>Shares: ₦{dist['shares']:,.2f}</font>")
+                if dist.get("welfare", 0) > 0:
+                    dist_parts.append(f"<font color='#B45309'>Welfare: ₦{dist['welfare']:,.2f}</font>")
+                if dist.get("registration", 0) > 0:
+                    dist_parts.append(f"<font color='#6B21A8'>Reg: ₦{dist['registration']:,.2f}</font>")
+                if dist.get("loan", 0) > 0:
+                    dist_parts.append(f"<font color='#DC2626'>Loan: ₦{dist['loan']:,.2f}</font>")
+                if dist.get("admin_levy", 0) > 0:
+                    dist_parts.append(f"<font color='#475569'>Admin: ₦{dist['admin_levy']:,.2f}</font>")
+                if dist.get("fines", 0) > 0:
+                    dist_parts.append(f"<font color='#991B1B'>Fines: ₦{dist['fines']:,.2f}</font>")
+
+                if dist_parts:
+                    dist_html = " • ".join(dist_parts)
+                    alloc_cell = Paragraph(
+                        f"<b>Unified Remittance</b><br/><font size='6' color='#334155'>{dist_html}</font>",
+                        styles["tbl_cell"]
+                    )
+                else:
+                    alloc_cell = Paragraph(f"<b>{cat_str}</b>", styles["tbl_cell"])
 
                 tbl_data.append([
                     Paragraph(f"<b>{dt_str}</b><br/>{ref_str[:16]}", styles["tbl_cell"]),
-                    Paragraph(f"<b>{cat_str}</b>", styles["tbl_cell"]),
+                    alloc_cell,
                     Paragraph(meth_str, styles["tbl_cell"]),
                     Paragraph(narr_str, styles["tbl_cell"]),
                     Paragraph(f"<b>{cls.format_currency(e.get('amount', 0))}</b>", styles["tbl_cell_green"]),
@@ -632,14 +659,14 @@ class ReportPdfService:
 
         tbl_data.append([
             Paragraph("TOTAL REMITTANCES", styles["tbl_foot"]),
-            Paragraph(f"{len(entries)} Inward Entries", styles["tbl_foot"]),
+            Paragraph(f"{len(entries)} Inward Remittances", styles["tbl_foot"]),
             Paragraph("", styles["tbl_foot"]),
             Paragraph("", styles["tbl_foot"]),
             Paragraph(cls.format_currency(summ.get("total_remitted", 0)), styles["tbl_foot_right"]),
             Paragraph("100% RECONCILED", styles["tbl_foot_right"]),
         ])
 
-        tx_tbl = Table(tbl_data, colWidths=[90, 85, 95, 140, 75, 55], repeatRows=1)
+        tx_tbl = Table(tbl_data, colWidths=[80, 155, 90, 110, 60, 45], repeatRows=1)
         tx_tbl.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), styles["c_navy"]),
             ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
@@ -676,7 +703,7 @@ class ReportPdfService:
         story = []
 
         period_label = debits_data.get("period_label", "All Debits")
-        story.extend(cls._build_header(styles, f"DISBURSEMENTS, WITHDRAWALS &amp; CLAIMS AUDIT &bull; {period_label}"))
+        story.extend(cls._build_header(styles, f"DISBURSEMENTS, WITHDRAWALS & CLAIMS AUDIT • {period_label}"))
         story.append(cls._build_member_meta_box(styles, debits_data.get("member", {}), period_label))
         story.append(Spacer(1, 6))
 
@@ -797,7 +824,7 @@ class ReportPdfService:
         styles = cls._create_common_styles()
         story = []
 
-        story.extend(cls._build_header(styles, "LOAN FACILITIES &amp; AMORTIZATION STATEMENT &bull; 0% INTEREST"))
+        story.extend(cls._build_header(styles, "LOAN FACILITIES & AMORTIZATION STATEMENT • 0% INTEREST"))
         story.append(cls._build_member_meta_box(styles, loans_data.get("member", {}), "Active &amp; Historical Facilities"))
         story.append(Spacer(1, 6))
 
@@ -908,7 +935,7 @@ class ReportPdfService:
         story = []
 
         period_label = targets_data.get("period_label", "Active Target Savings")
-        story.extend(cls._build_header(styles, f"TARGET SAVINGS VAULTS &amp; LOGS AUDIT &bull; {period_label}"))
+        story.extend(cls._build_header(styles, f"TARGET SAVINGS VAULTS & LOGS AUDIT • {period_label}"))
         story.append(cls._build_member_meta_box(styles, targets_data.get("member", {}), period_label))
         story.append(Spacer(1, 6))
 
