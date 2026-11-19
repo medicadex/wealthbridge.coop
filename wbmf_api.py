@@ -2993,12 +2993,16 @@ def get_treasury_inward_uploads_queue(user: Dict[str, Any] = Depends(get_current
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/members/{member_id}/remittance-advice")
-def get_member_remittance_advice_endpoint(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+def get_member_remittance_advice_endpoint(
+    member_id: int,
+    exclude_reference: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(get_current_user)
+):
     """Fetches real-time remittance advice line items for dynamic allocation."""
     if member_id != user["id"] and not ({"verify_contributions", "manage_inward_remittances", "manage_finances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
-        data = db.get_member_remittance_advice(member_id)
+        data = db.get_member_remittance_advice(member_id, exclude_reference=exclude_reference)
         return {"status": "success", "data": data}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -3012,6 +3016,7 @@ def process_simplified_remittance_endpoint(payload: ProcessSimplifiedRemittanceR
     if not ({"verify_contributions", "manage_inward_remittances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Treasury executive privileges required.")
     try:
+        officer_id_clean = db._clean_officer_id(user.get("id"))
         res = db.process_simplified_remittance(
             member_id=payload.member_id,
             source=payload.source,
@@ -3022,7 +3027,7 @@ def process_simplified_remittance_endpoint(payload: ProcessSimplifiedRemittanceR
             narration=payload.narration,
             allocations=payload.allocations or {},
             linked_payment_id=payload.linked_payment_id,
-            officer_id=user["id"]
+            officer_id=officer_id_clean
         )
         return res
     except ValueError as ve:
@@ -3051,6 +3056,7 @@ def modify_simplified_remittance_endpoint(payload: ModifyRemittanceRequest, user
 
     try:
         officer_name = user.get("full_name") or user.get("first_name", "Chairman")
+        officer_id_clean = db._clean_officer_id(user.get("id"))
         res = db.modify_grouped_remittance(
             group_reference=payload.group_reference,
             member_id=payload.member_id,
@@ -3061,7 +3067,7 @@ def modify_simplified_remittance_endpoint(payload: ModifyRemittanceRequest, user
             payment_ref=payload.payment_reference,
             narration=payload.narration,
             allocations=payload.allocations or {},
-            officer_id=user["id"],
+            officer_id=officer_id_clean,
             officer_name=officer_name,
             reason=(payload.reason or "Chairman modification (reverse & repost)")
         )
