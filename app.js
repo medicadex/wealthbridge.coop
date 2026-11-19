@@ -8823,9 +8823,9 @@ async function loadInwardUploadsQueue() {
     tbody.innerHTML = payments.map(p => {
       const amount = parseFloat(p.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 });
       const receiptLink = p.receipt_url ? `
-        <a href="${p.receipt_url}" target="_blank" class="px-2.5 py-1 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 hover:underline text-[10px] font-bold inline-flex items-center gap-1">
+        <button type="button" onclick="openViewReceiptModal('${p.receipt_url}', '${(p.payment_reference || 'Receipt').replace(/'/g, '')}', '${(p.payment_reference || '').replace(/'/g, '')}')" class="px-2.5 py-1 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold inline-flex items-center gap-1">
           <span>🧾</span><span>View Proof</span>
-        </a>
+        </button>
       ` : '<span class="text-slate-400 text-[10px]">No file</span>';
 
       return `
@@ -8949,7 +8949,14 @@ async function openSimplifiedRemittanceModal(prefillData = null) {
       const fn = document.getElementById("remit-receipt-filename");
       const lk = document.getElementById("remit-receipt-link");
       if (fn) fn.textContent = prefillData.receipt_url.split("/").pop();
-      if (lk) lk.href = prefillData.receipt_url;
+      if (lk) {
+        // Open inline modal viewer instead of navigating to new tab
+        lk.href = "#";
+        lk.onclick = (e) => {
+          e.preventDefault();
+          openViewReceiptModal(prefillData.receipt_url, prefillData.payment_reference || "Receipt", prefillData.payment_reference || "");
+        };
+      }
     }
 
     if (prefillData.member_id) {
@@ -9138,6 +9145,7 @@ function recalculateRemittanceBalance() {
   const type = document.getElementById("remit-type") ? document.getElementById("remit-type").value : "CREDIT";
   const totalInputted = parseFloat(document.getElementById("remit-total-amount") ? document.getElementById("remit-total-amount").value : 0) || 0;
   const submitBtn = document.getElementById("btn-submit-simplified-remittance");
+  const footerBtn = document.getElementById("btn-submit-simplified-remittance-footer");
   const inputtedEl = document.getElementById("remit-summary-inputted");
   const allocatedEl = document.getElementById("remit-summary-allocated");
   const varianceEl = document.getElementById("remit-summary-variance");
@@ -9153,7 +9161,9 @@ function recalculateRemittanceBalance() {
     if (barEl) {
       barEl.className = "p-3.5 rounded-2xl border transition-all text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-amber-50/70 border-amber-200";
     }
-    if (submitBtn) submitBtn.disabled = (totalInputted <= 0);
+    const disabled = totalInputted <= 0;
+    if (submitBtn) submitBtn.disabled = disabled;
+    if (footerBtn) footerBtn.disabled = disabled;
     return;
   }
 
@@ -9177,6 +9187,7 @@ function recalculateRemittanceBalance() {
       barEl.className = "p-3.5 rounded-2xl border transition-all text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-emerald-50 border-emerald-300";
     }
     if (submitBtn) submitBtn.disabled = false;
+    if (footerBtn) { footerBtn.disabled = false; footerBtn.classList.remove("opacity-50","cursor-not-allowed"); }
   } else {
     const diffLabel = variance > 0 ? `Unallocated Surplus: ₦${variance.toFixed(2)}` : `Over-allocated by: ₦${Math.abs(variance).toFixed(2)}`;
     if (statusEl) statusEl.innerHTML = `<span class="text-rose-700 font-bold flex items-center gap-1"><span>⚠️</span><span>Unbalanced (${diffLabel})</span></span>`;
@@ -9184,6 +9195,7 @@ function recalculateRemittanceBalance() {
       barEl.className = "p-3.5 rounded-2xl border transition-all text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-rose-50 border-rose-300";
     }
     if (submitBtn) submitBtn.disabled = true;
+    if (footerBtn) { footerBtn.disabled = true; footerBtn.classList.add("opacity-50","cursor-not-allowed"); }
   }
 }
 window.recalculateRemittanceBalance = recalculateRemittanceBalance;
@@ -14825,31 +14837,99 @@ window.toggleCompulsoryDueStatus = toggleCompulsoryDueStatus;
 // =============================================================================
 let cachedRedistributionData = null;
 
+let cachedGroupedTransactions = [];
+let execTxnsSearchTimer = null;
+
+function debounceExecTxnsSearch() {
+  clearTimeout(execTxnsSearchTimer);
+  execTxnsSearchTimer = setTimeout(() => {
+    loadVerifiedRemittancesTable();
+  }, 350);
+}
+window.debounceExecTxnsSearch = debounceExecTxnsSearch;
+
+function isChairmanOrSuperAdmin() {
+  if (!currentUser) return false;
+  if (currentUser.is_super_admin) return true;
+  const roles = new Set(currentUser.roles || []);
+  if (currentUser.primary_role) roles.add(currentUser.primary_role);
+  return roles.has("PRESIDENT") || roles.has("SUPER_ADMIN");
+}
+window.isChairmanOrSuperAdmin = isChairmanOrSuperAdmin;
+
 async function loadVerifiedRemittancesTable() {
   const tbody = document.getElementById("exec-verified-remittances-tbody");
   if (!tbody) return;
-  tbody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-slate-400">Loading verified remittances...</td></tr>`;
+  tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-slate-400">Loading consolidated transactions...</td></tr>`;
 
   try {
-    // Fetch latest verified transactions with distributions
-    const res = await authenticatedFetch(`${API_BASE_URL}/transactions?limit=50`);
+    const searchVal = document.getElementById("exec-txns-search-input") ? document.getElementById("exec-txns-search-input").value.trim() : "";
+    const searchParam = searchVal ? `&search=${encodeURIComponent(searchVal)}` : "";
+    
+    // Request grouped/consolidated transactions (single parent transaction per deposit)
+    const res = await authenticatedFetch(`${API_BASE_URL}/transactions?limit=100&consolidated=true${searchParam}`);
     const data = await res.json();
     const txs = Array.isArray(data) ? data : (data.data || []);
+    cachedGroupedTransactions = txs;
 
     if (txs.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-slate-400">No verified transactions found.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-slate-400">No transactions recorded matching query.</td></tr>`;
       return;
     }
 
+    const isChairman = isChairmanOrSuperAdmin();
+
     let html = "";
-    txs.filter(t => t.transaction_type === 'CREDIT').forEach(t => {
+    txs.forEach((t, idx) => {
       const amt = parseFloat(t.amount || 0);
-      const ref = t.channel_reference || t.transaction_ref;
+      const ref = t.channel_reference || t.group_key || `TXN-${t.id}`;
       const memCode = t.member_code || `ID-${t.member_id}`;
       const memName = t.member_name || "Cooperator";
+      const isInflow = t.transaction_type === "CREDIT";
+
+      // Render distribution pill badges
+      let distBadges = "";
+      if (t.distributions && Array.isArray(t.distributions)) {
+        const pills = t.distributions.map(d => {
+          const catShort = d.category.replace('_FUND', '').replace('_CAPITAL', '').replace('_FEE', '').replace('_REPAYMENT', '');
+          return `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-mono">${catShort}: ${formatNaira(d.amount)}</span>`;
+        });
+        distBadges = `<div class="flex flex-wrap gap-1 mt-1 max-w-xs">${pills.join('')}</div>`;
+      }
+
+      // Status badge
+      const isReversed = t.status === "REVERSED";
+      const statusBadge = isReversed
+        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-300">REVERSED</span>`
+        : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">VERIFIED</span>`;
+
+      // Actions: All executives can inspect breakdown; ONLY Chairman can edit/reverse
+      let actions = `
+        <div class="flex items-center justify-end gap-1.5">
+          <button type="button" onclick="openTxnDistributionModal(${idx})" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold transition flex items-center gap-1 active:scale-95" title="Inspect Itemized Ledger Distribution">
+            <span>📊</span><span>Breakdown</span>
+          </button>
+      `;
+
+      if (isChairman && !isReversed) {
+        actions += `
+          <button type="button" onclick="openEditGroupedTxnModal(${idx})" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold transition flex items-center gap-1 active:scale-95" title="Chairman: Modify Transaction Amount or Narration">
+            <span>✏️</span><span>Edit</span>
+          </button>
+          <button type="button" onclick="promptReverseGroupedTxn(${idx})" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition flex items-center gap-1 active:scale-95" title="Chairman: Reverse/Delete Transaction">
+            <span>🗑️</span><span>Reverse</span>
+          </button>
+        `;
+      } else if (!isChairman) {
+        actions += `
+          <span class="text-[10px] text-slate-400 font-semibold italic ml-1">Read-Only</span>
+        `;
+      }
+
+      actions += `</div>`;
 
       html += `
-        <tr class="hover:bg-slate-50 transition border-b border-slate-100">
+        <tr class="hover:bg-slate-50 transition border-b border-slate-100 ${isReversed ? 'opacity-60 bg-slate-50/50' : ''}">
           <td class="p-3">
             <span class="font-mono font-bold text-slate-900 block text-xs">${ref}</span>
             <span class="text-[10px] text-slate-400">${t.transaction_date ? String(t.transaction_date).substring(0, 16) : ''}</span>
@@ -14858,29 +14938,196 @@ async function loadVerifiedRemittancesTable() {
             <span class="font-bold text-slate-800 block">${memName}</span>
             <span class="font-mono text-[10px] text-slate-500">${memCode}</span>
           </td>
-          <td class="p-3 text-right font-mono font-black text-emerald-700 text-sm">
+          <td class="p-3 text-slate-700 text-xs">
+            <span class="font-semibold block">${t.payment_method || 'BANK_TRANSFER'}</span>
+            <span class="text-[10px] font-bold uppercase tracking-wider ${isInflow ? 'text-emerald-700' : 'text-rose-700'}">${t.transaction_type}</span>
+          </td>
+          <td class="p-3 text-right font-mono font-black ${isInflow ? 'text-emerald-700' : 'text-rose-700'} text-sm">
             ${formatNaira(amt)}
           </td>
           <td class="p-3">
-            <div class="flex flex-wrap gap-1 text-[10px]">
-              <span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200">${t.ledger_category}</span>
-              <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">${t.payment_method}</span>
-            </div>
+            ${distBadges}
+          </td>
+          <td class="p-3 text-center">
+            ${statusBadge}
           </td>
           <td class="p-3 text-right">
-            <button type="button" onclick="prepareAndOpenRedistribution('${ref}', '${memCode}', '${memName}', ${amt}, ${t.member_id})" class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs transition shadow-sm active:scale-95">
-              Redistribute
-            </button>
+            ${actions}
           </td>
         </tr>
       `;
     });
-    tbody.innerHTML = html || `<tr><td colspan="5" class="p-4 text-center text-slate-400">No inward remittance credits found.</td></tr>`;
+
+    tbody.innerHTML = html;
   } catch (err) {
-    console.error("Failed to load verified remittances:", err);
-    tbody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-rose-500">Error loading remittances.</td></tr>`;
+    console.error("Failed to load verified transactions:", err);
+    tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-rose-500">Error loading verified transactions.</td></tr>`;
   }
 }
+window.loadVerifiedRemittancesTable = loadVerifiedRemittancesTable;
+
+// Drill-down Modal: Itemized Distribution Inspector
+function openTxnDistributionModal(idx) {
+  const t = cachedGroupedTransactions[idx];
+  if (!t) return;
+
+  const modal = document.getElementById("modal-view-txn-distribution");
+  if (!modal) return;
+
+  document.getElementById("modal-dist-ref").textContent = t.channel_reference || t.group_key;
+  document.getElementById("modal-dist-member").textContent = `${t.member_name} (${t.member_code})`;
+  document.getElementById("modal-dist-channel").textContent = `${t.payment_method} (${t.transaction_type})`;
+  document.getElementById("modal-dist-amount").textContent = formatNaira(t.amount);
+
+  const tbody = document.getElementById("modal-dist-tbody");
+  const isChairman = isChairmanOrSuperAdmin();
+
+  if (t.distributions && t.distributions.length > 0) {
+    tbody.innerHTML = t.distributions.map(d => {
+      const editBtn = isChairman && d.status !== 'REVERSED'
+        ? `<button type="button" onclick="closeTxnDistributionModal(); openEditSubTxnModal(${d.id}, '${d.ref}', ${d.amount}, '${(d.narration || '').replace(/'/g, '')}', '${d.category}', '${t.member_name.replace(/'/g, '')}')" class="px-2 py-0.5 text-[10px] rounded bg-amber-50 border border-amber-200 text-amber-800 font-bold hover:bg-amber-100">✏️ Edit Row</button>`
+        : `<span class="text-[10px] text-slate-400 font-mono">${d.status}</span>`;
+
+      return `
+        <tr class="hover:bg-slate-50 border-b border-slate-100">
+          <td class="p-2.5 font-bold text-slate-800">${d.category}</td>
+          <td class="p-2.5 font-mono text-[11px] text-slate-500">${d.ref}</td>
+          <td class="p-2.5 text-right font-mono font-bold text-emerald-700">${formatNaira(d.amount)}</td>
+          <td class="p-2.5 text-center">${editBtn}</td>
+        </tr>
+      `;
+    }).join("");
+  } else {
+    tbody.innerHTML = `<tr><td colspan="4" class="p-3 text-center text-slate-400">Single ledger transaction (no sub-split).</td></tr>`;
+  }
+
+  modal.classList.remove("hidden");
+}
+window.openTxnDistributionModal = openTxnDistributionModal;
+
+function closeTxnDistributionModal() {
+  const modal = document.getElementById("modal-view-txn-distribution");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeTxnDistributionModal = closeTxnDistributionModal;
+
+// Chairman Single Row Edit Modal
+function openEditSubTxnModal(id, ref, amount, narration, category, memberName) {
+  const modal = document.getElementById("modal-edit-transaction");
+  if (!modal) return;
+
+  document.getElementById("edit-txn-id").value = id;
+  document.getElementById("edit-txn-ref").textContent = ref;
+  document.getElementById("edit-txn-member").textContent = memberName;
+  document.getElementById("edit-txn-category").textContent = category;
+  document.getElementById("edit-txn-amount").value = amount;
+  document.getElementById("edit-txn-narration").value = narration || `Corrected by Chairman`;
+
+  modal.classList.remove("hidden");
+}
+window.openEditSubTxnModal = openEditSubTxnModal;
+
+function openEditGroupedTxnModal(idx) {
+  const t = cachedGroupedTransactions[idx];
+  if (!t) return;
+  // If multiple distributions, open the drill-down so Chairman can choose which sub-ledger row to edit
+  if (t.distributions && t.distributions.length > 1) {
+    openTxnDistributionModal(idx);
+    showToast("Click '✏️ Edit Row' beside any bucket you wish to modify.", "info");
+  } else if (t.distributions && t.distributions.length === 1) {
+    const d = t.distributions[0];
+    openEditSubTxnModal(d.id, d.ref, d.amount, d.narration, d.category, t.member_name);
+  } else {
+    openEditSubTxnModal(t.id, t.channel_reference, t.amount, t.narration, "GENERAL", t.member_name);
+  }
+}
+window.openEditGroupedTxnModal = openEditGroupedTxnModal;
+
+function closeEditTransactionModal() {
+  const modal = document.getElementById("modal-edit-transaction");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeEditTransactionModal = closeEditTransactionModal;
+
+async function handleEditTransactionSubmit(e) {
+  e.preventDefault();
+  const id = document.getElementById("edit-txn-id").value;
+  const amount = parseFloat(document.getElementById("edit-txn-amount").value);
+  const narration = document.getElementById("edit-txn-narration").value.trim();
+  const saveBtn = document.getElementById("btn-save-edit-txn");
+
+  if (!id || isNaN(amount) || amount < 0) {
+    alert("Please provide a valid transaction amount.");
+    return;
+  }
+
+  try {
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Saving...";
+
+    const res = await authenticatedFetch(`${API_BASE_URL}/transactions/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amount: amount, narration: narration })
+    });
+    const d = await res.json();
+
+    if (res.ok) {
+      showToast("Transaction updated successfully by Chairman!", "success");
+      closeEditTransactionModal();
+      loadVerifiedRemittancesTable();
+    } else {
+      showToast(d.detail || "Failed to update transaction", "error");
+    }
+  } catch (err) {
+    showToast("Network error modifying transaction.", "error");
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.textContent = "Save Modifications";
+  }
+}
+window.handleEditTransactionSubmit = handleEditTransactionSubmit;
+
+// Chairman Reversal Handler
+async function promptReverseGroupedTxn(idx) {
+  const t = cachedGroupedTransactions[idx];
+  if (!t) return;
+
+  const reason = prompt(`[CHAIRMAN STATUTORY OVERRIDE]\n\nAre you sure you want to REVERSE transaction '${t.channel_reference || t.group_key}' for ${t.member_name} (Total: ${formatNaira(t.amount)})?\n\nThis will safely subtract the funds from the member's live sub-ledger balances and log to the forensic audit trail.\n\nPlease type the audit reason:`);
+  
+  if (!reason || reason.trim().length < 3) {
+    if (reason !== null) alert("Reversal cancelled: A valid audit reason is required.");
+    return;
+  }
+
+  try {
+    // Reverse all child distributions belonging to this group
+    const items = (t.distributions && t.distributions.length > 0) ? t.distributions : [{ id: t.id }];
+    
+    let successCount = 0;
+    for (const it of items) {
+      const res = await authenticatedFetch(`${API_BASE_URL}/transactions/${it.id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: reason.trim() })
+      });
+      if (res.ok) successCount++;
+    }
+
+    if (successCount > 0) {
+      showToast(`Successfully reversed ${successCount} transaction ledger line(s)!`, "success");
+      loadVerifiedRemittancesTable();
+      if (currentUser) {
+        loadMemberUnifiedLedger(currentUser.id);
+      }
+    } else {
+      showToast("Could not complete reversal. Check permissions.", "error");
+    }
+  } catch (err) {
+    showToast("Network error executing reversal.", "error");
+  }
+}
+window.promptReverseGroupedTxn = promptReverseGroupedTxn;
 window.loadVerifiedRemittancesTable = loadVerifiedRemittancesTable;
 
 async function prepareAndOpenRedistribution(ref, memberCode, memberName, totalPaid, memberId) {
@@ -15060,12 +15307,14 @@ async function loadMemberUnifiedLedger(memberId) {
         if (it.distribution) {
           const d = it.distribution;
           const pills = [];
-          if (d.savings > 0) pills.push(`Savings: ${formatNaira(d.savings)}`);
-          if (d.shares > 0) pills.push(`Shares: ${formatNaira(d.shares)}`);
+          if (d.registration > 0) pills.push(`Registration: ${formatNaira(d.registration)}`);
           if (d.welfare > 0) pills.push(`Welfare: ${formatNaira(d.welfare)}`);
+          if (d.shares > 0) pills.push(`Shares: ${formatNaira(d.shares)}`);
+          if (d.savings > 0) pills.push(`Savings: ${formatNaira(d.savings)}`);
           if (d.admin_levy > 0) pills.push(`Dev Due: ${formatNaira(d.admin_levy)}`);
           if (d.loan > 0) pills.push(`Loan: ${formatNaira(d.loan)}`);
           if (d.fines > 0) pills.push(`Fines: ${formatNaira(d.fines)}`);
+          if (d.targets > 0) pills.push(`Target: ${formatNaira(d.targets)}`);
           splitBadges = `<div class="flex flex-wrap gap-1 mt-1 text-[10px] text-slate-600">${pills.map(p => `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-100">${p}</span>`).join('')}</div>`;
         }
 

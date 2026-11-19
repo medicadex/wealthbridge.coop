@@ -2709,32 +2709,282 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
-    def get_recent_transactions(self, limit: int = 15) -> List[Dict[str, Any]]:
-        """Retrieves recent ledger transactions audit trail."""
+    def get_recent_transactions(self, limit: int = 15, consolidated: bool = False, search: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Retrieves ledger transactions audit trail.
+        If consolidated=True: groups individual bucket entries sharing the same batch/channel reference
+        into a single parent transaction row with itemized bucket distributions.
+        """
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
-        query = """
-            SELECT 
-                t.id,
-                t.transaction_ref,
-                m.member_code,
-                CONCAT(m.first_name, ' ', m.last_name) AS member_name,
-                t.transaction_type,
-                t.ledger_category,
-                t.amount,
-                t.payment_method,
-                t.channel_reference,
-                t.narration,
-                t.status,
-                t.transaction_date
-            FROM transactions t
-            JOIN members m ON t.member_id = m.id
-            ORDER BY t.id DESC
-            LIMIT %s;
-        """
         try:
-            cursor.execute(query, (limit,))
-            return cursor.fetchall()
+            if not consolidated:
+                query = """
+                    SELECT 
+                        t.id,
+                        t.transaction_ref,
+                        t.member_id,
+                        m.member_code,
+                        CONCAT(m.first_name, ' ', m.last_name) AS member_name,
+                        t.transaction_type,
+                        t.ledger_category,
+                        t.amount,
+                        t.payment_method,
+                        t.channel_reference,
+                        t.narration,
+                        t.status,
+                        t.transaction_date
+                    FROM transactions t
+                    JOIN members m ON t.member_id = m.id
+                """
+                params = []
+                if search and search.strip():
+                    query += " WHERE (m.member_code ILIKE %s OR m.first_name ILIKE %s OR m.last_name ILIKE %s OR t.transaction_ref ILIKE %s OR t.channel_reference ILIKE %s)"
+                    term = f"%{search.strip()}%"
+                    params.extend([term, term, term, term, term])
+                query += " ORDER BY t.id DESC LIMIT %s;"
+                params.append(limit)
+                cursor.execute(query, tuple(params))
+                return cursor.fetchall()
+            else:
+                # Grouped Consolidated Transactions
+                query = """
+                    SELECT 
+                        COALESCE(NULLIF(t.channel_reference, ''), t.transaction_ref) AS group_key,
+                        MAX(t.id) AS latest_id,
+                        t.member_id,
+                        m.member_code,
+                        CONCAT(m.first_name, ' ', m.last_name) AS member_name,
+                        t.transaction_type,
+                        MAX(t.payment_method) AS payment_method,
+                        MAX(t.channel_reference) AS channel_reference,
+                        MAX(t.narration) AS narration,
+                        MAX(t.status) AS status,
+                        MAX(t.transaction_date) AS transaction_date,
+                        SUM(t.amount) AS total_amount,
+                        COUNT(t.id) AS item_count,
+                        JSON_AGG(JSON_BUILD_OBJECT(
+                            'id', t.id,
+                            'ref', t.transaction_ref,
+                            'category', t.ledger_category,
+                            'amount', t.amount,
+                            'narration', t.narration,
+                            'status', t.status
+                        ) ORDER BY t.id ASC) AS distributions
+                    FROM transactions t
+                    JOIN members m ON t.member_id = m.id
+                """
+                params = []
+                if search and search.strip():
+                    query += " WHERE (m.member_code ILIKE %s OR m.first_name ILIKE %s OR m.last_name ILIKE %s OR t.transaction_ref ILIKE %s OR t.channel_reference ILIKE %s)"
+                    term = f"%{search.strip()}%"
+                    params.extend([term, term, term, term, term])
+                query += """
+                    GROUP BY group_key, t.member_id, m.member_code, m.first_name, m.last_name, t.transaction_type
+                    ORDER BY MAX(t.id) DESC
+                    LIMIT %s;
+                """
+                params.append(limit)
+                cursor.execute(query, tuple(params))
+                rows = cursor.fetchall() or []
+                res = []
+                for r in rows:
+                    res.append({
+                        "id": r["latest_id"],
+                        "group_key": r["group_key"],
+                        "member_id": r["member_id"],
+                        "member_code": r["member_code"],
+                        "member_name": r["member_name"],
+                        "transaction_type": r["transaction_type"],
+                        "payment_method": r["payment_method"],
+                        "channel_reference": r["channel_reference"],
+                        "narration": r["narration"],
+                        "status": r["status"],
+                        "transaction_date": r["transaction_date"],
+                        "amount": float(r["total_amount"]),
+                        "item_count": r["item_count"],
+                        "distributions": r["distributions"]
+                    })
+                return res
+        finally:
+            cursor.close()
+            conn.close()
+
+    def reverse_or_delete_transaction(
+        self,
+        transaction_id: int,
+        officer_id: int,
+        officer_name: str,
+        reason: str = "Reversed by Chairman / President"
+    ) -> Dict[str, Any]:
+        """
+        Statutory Reversal & Deletion of a Transaction.
+        RESTRICTED STRICTLY TO CHAIRMAN / PRESIDENT / SUPER_ADMIN.
+        Adjusts cooperator balances back, marks transaction as REVERSED,
+        and logs to the immutable forensic audit trail.
+        """
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT * FROM transactions WHERE id = %s FOR UPDATE;", (transaction_id,))
+            txn = cursor.fetchone()
+            if not txn:
+                raise ValueError(f"Transaction #{transaction_id} not found.")
+
+            if txn["status"] == "REVERSED":
+                raise ValueError(f"Transaction #{transaction_id} is already reversed.")
+
+            member_id = txn["member_id"]
+            amt = Decimal(str(txn["amount"]))
+            cat = txn["ledger_category"]
+            ttype = txn["transaction_type"]
+
+            # Reverse the account balance impact
+            if ttype == "CREDIT":
+                # Money was added; reversal subtracts it
+                if cat == "SAVINGS":
+                    cursor.execute("UPDATE savings_accounts SET total_balance = total_balance - %s WHERE member_id = %s;", (amt, member_id))
+                elif cat == "SHARE_CAPITAL":
+                    units = int(amt // 1000)
+                    cursor.execute("""
+                        UPDATE share_accounts 
+                        SET paid_up_amount = GREATEST(0.00, paid_up_amount - %s),
+                            units_held = GREATEST(0, units_held - %s)
+                        WHERE member_id = %s;
+                    """, (amt, units, member_id))
+                elif cat == "WELFARE_FUND":
+                    cursor.execute("UPDATE welfare_accounts SET cumulative_contributions = GREATEST(0.00, cumulative_contributions - %s) WHERE member_id = %s;", (amt, member_id))
+                elif cat == "REGISTRATION_FEE":
+                    cursor.execute("UPDATE members SET registration_fee_paid = FALSE, registration_verification_status = 'RECEIPT_UPLOADED' WHERE id = %s;", (member_id,))
+                elif cat == "LOAN_REPAYMENT":
+                    cursor.execute("UPDATE loans SET outstanding_balance = outstanding_balance + %s, total_paid = GREATEST(0.00, total_paid - %s), status = 'ACTIVE' WHERE member_id = %s AND status IN ('ACTIVE', 'COMPLETED') ORDER BY id DESC LIMIT 1;", (amt, amt, member_id))
+            elif ttype == "DEBIT":
+                # Money was deducted; reversal adds it back
+                if cat == "SAVINGS":
+                    cursor.execute("UPDATE savings_accounts SET total_balance = total_balance + %s WHERE member_id = %s;", (amt, member_id))
+
+            # Update transaction status to REVERSED
+            cursor.execute("""
+                UPDATE transactions 
+                SET status = 'REVERSED', 
+                    narration = CONCAT(narration, ' [REVERSED: ', %s::text, ']')
+                WHERE id = %s;
+            """, (reason, transaction_id))
+
+            conn.commit()
+
+            # Append forensic audit log
+            self.log_audit_event(
+                user_id=officer_id,
+                actor_name=officer_name,
+                actor_role="CHAIRMAN_PRESIDENT",
+                action="TRANSACTION_REVERSED",
+                resource_type="TRANSACTION",
+                resource_id=str(transaction_id),
+                details_before={"amount": float(amt), "category": cat, "type": ttype, "status": txn["status"]},
+                details_after={"status": "REVERSED", "reason": reason},
+                summary=f"Reversed Transaction #{transaction_id} ({txn['transaction_ref']}) of NGN {float(amt):,.2f} ({cat}). Reason: {reason}"
+            )
+
+            return {
+                "status": "SUCCESS",
+                "message": f"Transaction #{transaction_id} ({txn['transaction_ref']}) reversed successfully.",
+                "transaction_id": transaction_id
+            }
+        except Exception:
+            if conn: conn.rollback()
+            raise
+        finally:
+            cursor.close()
+            conn.close()
+
+    def update_transaction_details(
+        self,
+        transaction_id: int,
+        officer_id: int,
+        officer_name: str,
+        new_amount: Optional[float] = None,
+        new_narration: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Modifies a Transaction.
+        RESTRICTED STRICTLY TO CHAIRMAN / PRESIDENT / SUPER_ADMIN.
+        Adjusts cooperator balances by variance if amount is modified.
+        """
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT * FROM transactions WHERE id = %s FOR UPDATE;", (transaction_id,))
+            txn = cursor.fetchone()
+            if not txn:
+                raise ValueError(f"Transaction #{transaction_id} not found.")
+
+            if txn["status"] == "REVERSED":
+                raise ValueError(f"Cannot modify already REVERSED transaction #{transaction_id}.")
+
+            member_id = txn["member_id"]
+            old_amt = Decimal(str(txn["amount"]))
+            cat = txn["ledger_category"]
+            ttype = txn["transaction_type"]
+
+            updates = []
+            params = []
+
+            if new_narration is not None:
+                updates.append("narration = %s")
+                params.append(new_narration.strip())
+
+            if new_amount is not None:
+                n_amt = Decimal(str(new_amount))
+                diff = n_amt - old_amt
+                if abs(diff) > Decimal("0.001"):
+                    if ttype == "CREDIT":
+                        if cat == "SAVINGS":
+                            cursor.execute("UPDATE savings_accounts SET total_balance = total_balance + %s WHERE member_id = %s;", (diff, member_id))
+                        elif cat == "SHARE_CAPITAL":
+                            unit_diff = int(diff // 1000)
+                            cursor.execute("""
+                                UPDATE share_accounts 
+                                SET paid_up_amount = paid_up_amount + %s,
+                                    units_held = units_held + %s
+                                WHERE member_id = %s;
+                            """, (diff, unit_diff, member_id))
+                        elif cat == "WELFARE_FUND":
+                            cursor.execute("UPDATE welfare_accounts SET cumulative_contributions = cumulative_contributions + %s WHERE member_id = %s;", (diff, member_id))
+                    elif ttype == "DEBIT":
+                        if cat == "SAVINGS":
+                            cursor.execute("UPDATE savings_accounts SET total_balance = total_balance - %s WHERE member_id = %s;", (diff, member_id))
+
+                    updates.append("amount = %s")
+                    params.append(n_amt)
+
+            if updates:
+                updates.append("status = 'MODIFIED'")
+                sql = f"UPDATE transactions SET {', '.join(updates)} WHERE id = %s;"
+                params.append(transaction_id)
+                cursor.execute(sql, tuple(params))
+                conn.commit()
+
+                self.log_audit_event(
+                    user_id=officer_id,
+                    actor_name=officer_name,
+                    actor_role="CHAIRMAN_PRESIDENT",
+                    action="TRANSACTION_MODIFIED",
+                    resource_type="TRANSACTION",
+                    resource_id=str(transaction_id),
+                    details_before={"amount": float(old_amt), "narration": txn["narration"]},
+                    details_after={"amount": float(new_amount or old_amt), "narration": new_narration or txn["narration"]},
+                    summary=f"Modified Transaction #{transaction_id} ({txn['transaction_ref']}). New amount: NGN {float(new_amount or old_amt):,.2f}"
+                )
+
+            return {
+                "status": "SUCCESS",
+                "message": f"Transaction #{transaction_id} updated successfully.",
+                "transaction_id": transaction_id
+            }
+        except Exception:
+            if conn: conn.rollback()
+            raise
         finally:
             cursor.close()
             conn.close()
@@ -9955,36 +10205,61 @@ class WealthbridgeDB:
                     "distribution": None
                 })
 
+            # Group raw transaction rows by channel_reference or transaction_ref so one deposit = one ledger row
+            grouped_txns = {}
             for r in rows:
-                dist = None
-                if r.get("distribution_id"):
-                    dist = {
-                        "distribution_id": r["distribution_id"],
-                        "fines": float(r.get("allocated_fines", 0.0) or 0.0),
-                        "loan": float(r.get("allocated_loan", 0.0) or 0.0),
-                        "welfare": float(r.get("allocated_welfare", 0.0) or 0.0),
-                        "admin_levy": float(r.get("allocated_admin_levy", 0.0) or 0.0),
-                        "shares": float(r.get("allocated_shares", 0.0) or 0.0),
-                        "savings": float(r.get("allocated_savings", 0.0) or 0.0) + float(r.get("allocated_surplus_savings", 0.0) or 0.0),
-                        "targets": float(r.get("allocated_targets", 0.0) or 0.0)
-                    }
-
+                g_key = (r.get("channel_reference") or "").strip() or r["transaction_ref"]
                 t_date_str = r["transaction_date"].strftime("%Y-%m-%d %H:%M") if isinstance(r["transaction_date"], (datetime, date)) else str(r["transaction_date"] or "")
+                
+                cat = r["ledger_category"]
+                amt = float(r["amount"] or 0.0)
 
-                items.append({
+                if g_key not in grouped_txns:
+                    grouped_txns[g_key] = {
+                        "id": r["id"],
+                        "transaction_ref": g_key,
+                        "channel_reference": r.get("channel_reference") or g_key,
+                        "date": t_date_str,
+                        "type": r["transaction_type"],
+                        "direction": "INFLOW" if r["transaction_type"] == "CREDIT" else "OUTFLOW",
+                        "channel": r["payment_method"],
+                        "category": "CONSOLIDATED_REMITTANCE",
+                        "amount": amt,
+                        "narration": r["narration"],
+                        "status": r["status"],
+                        "distribution": {
+                            "savings": 0.0,
+                            "shares": 0.0,
+                            "welfare": 0.0,
+                            "admin_levy": 0.0,
+                            "loan": 0.0,
+                            "fines": 0.0,
+                            "registration": 0.0
+                        },
+                        "breakdown_items": []
+                    }
+                else:
+                    grouped_txns[g_key]["amount"] += amt
+
+                # Accumulate specific bucket
+                d = grouped_txns[g_key]["distribution"]
+                if cat == "SAVINGS": d["savings"] += amt
+                elif cat == "SHARE_CAPITAL": d["shares"] += amt
+                elif cat == "WELFARE_FUND": d["welfare"] += amt
+                elif cat == "REGISTRATION_FEE": d["registration"] += amt
+                elif cat == "LOAN_REPAYMENT": d["loan"] += amt
+                elif cat == "DISCIPLINARY_FINE": d["fines"] += amt
+                elif cat == "ADMINISTRATIVE_LEVY": d["admin_levy"] += amt
+
+                grouped_txns[g_key]["breakdown_items"].append({
                     "id": r["id"],
-                    "transaction_ref": r["transaction_ref"],
-                    "channel_reference": r["channel_reference"],
-                    "date": t_date_str,
-                    "type": r["transaction_type"],
-                    "direction": "INFLOW" if r["transaction_type"] == "CREDIT" else "OUTFLOW",
-                    "channel": r["payment_method"],
-                    "category": r["ledger_category"],
-                    "amount": float(r["amount"]),
-                    "narration": r["narration"],
-                    "status": r["status"],
-                    "distribution": dist
+                    "ref": r["transaction_ref"],
+                    "category": cat,
+                    "amount": amt
                 })
+
+            for g_key, g_val in grouped_txns.items():
+                items.append(g_val)
 
             return {
                 "member": {
@@ -12750,7 +13025,17 @@ class WealthbridgeDB:
             result = []
             for r in rows:
                 amt = float(r["amount"] or 0.0)
-                rec_url = r.get("receipt_file_path") or r.get("registration_receipt_url") or ""
+                # Prefer the properly-uploaded URL from members table (e.g. /uploads/wmc_1_xxx.jpg).
+                # receipt_file_path in manual_bank_payments may be just a bare filename — unusable as a URL.
+                # Only fall back to it if it starts with "/" or "http" (i.e. is a real URL/path).
+                raw_path = r.get("receipt_file_path") or ""
+                reg_url = r.get("registration_receipt_url") or ""
+                if reg_url and reg_url.startswith("/"):
+                    rec_url = reg_url
+                elif raw_path.startswith("/") or raw_path.startswith("http"):
+                    rec_url = raw_path
+                else:
+                    rec_url = reg_url  # may be empty string — that's fine
                 result.append({
                     "id": r["id"],
                     "member_id": r["member_id"],
@@ -12999,28 +13284,41 @@ class WealthbridgeDB:
                     """, (clean_date, member_id))
 
                 if alloc_reg > 0:
-                    cursor.execute("""
-                        INSERT INTO transactions (
-                            transaction_ref, member_id, transaction_type, ledger_category,
-                            amount, payment_method, channel_reference, narration, status, transaction_date
-                        ) VALUES (
-                            %s, %s, 'CREDIT', 'REGISTRATION_FEE', %s, %s, %s, %s, 'VERIFIED', %s
-                        );
-                    """, (
-                        f"TXN-REG-{member_id}-{ts_batch}", member_id, Decimal(str(alloc_reg)),
-                        payment_method, clean_ref, f"Registration & Passbook Onboarding Fee ({clean_narration})", clean_date
-                    ))
-                    cfg = self.get_system_config()
-                    min_statutory = float(cfg.get("REGISTRATION_FEE", 2000.00)) + float(cfg.get("PASSBOOK_FEE", 1000.00))
-                    if alloc_reg >= min_statutory or not bool(member["registration_fee_paid"]):
+                    # Only post a registration fee transaction if the member hasn't already had it confirmed.
+                    # This prevents duplicate GL entries when processing a queued receipt for an already-approved member.
+                    already_paid = bool(member.get("registration_fee_paid"))
+                    if already_paid:
+                        # Registration already confirmed — silently redirect this allocation to Regular Savings
+                        # so the total still balances and no duplicate fee is recorded.
+                        alloc_savings += alloc_reg
+                        alloc_reg = 0.0
+                        logger.info(
+                            f"[REMITTANCE] Member {member_id} reg fee already CONFIRMED — "
+                            f"redirecting ₦{alloc_reg:.2f} to Regular Savings to avoid duplicate."
+                        )
+                    else:
                         cursor.execute("""
-                            UPDATE members
-                            SET registration_fee_paid = TRUE,
-                                registration_verification_status = 'CONFIRMED',
-                                registration_verified_by = %s,
-                                status = 'ACTIVE'
-                            WHERE id = %s;
-                        """, (officer_id_clean, member_id))
+                            INSERT INTO transactions (
+                                transaction_ref, member_id, transaction_type, ledger_category,
+                                amount, payment_method, channel_reference, narration, status, transaction_date
+                            ) VALUES (
+                                %s, %s, 'CREDIT', 'REGISTRATION_FEE', %s, %s, %s, %s, 'VERIFIED', %s
+                            );
+                        """, (
+                            f"TXN-REG-{member_id}-{ts_batch}", member_id, Decimal(str(alloc_reg)),
+                            payment_method, clean_ref, f"Registration & Passbook Onboarding Fee ({clean_narration})", clean_date
+                        ))
+                        cfg = self.get_system_config()
+                        min_statutory = float(cfg.get("REGISTRATION_FEE", 2000.00)) + float(cfg.get("PASSBOOK_FEE", 1000.00))
+                        if alloc_reg >= min_statutory or not already_paid:
+                            cursor.execute("""
+                                UPDATE members
+                                SET registration_fee_paid = TRUE,
+                                    registration_verification_status = 'CONFIRMED',
+                                    registration_verified_by = %s,
+                                    status = 'ACTIVE'
+                                WHERE id = %s;
+                            """, (officer_id_clean, member_id))
 
                 if alloc_loan > 0:
                     cursor.execute("""
