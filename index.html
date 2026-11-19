@@ -4327,14 +4327,24 @@
             <div class="glass-panel p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
                 <div>
-                  <h4 class="text-base font-bold text-wmcNavy-950">Verified Remittances &amp; Allocation Redistribution Desk</h4>
+                  <div class="flex items-center gap-2 mb-1">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-indigo-100 text-indigo-900 border border-indigo-200">
+                      General Ledger Control
+                    </span>
+                    <h4 class="text-base font-bold text-wmcNavy-950">Verified Transactions &amp; Remittance Ledger</h4>
+                  </div>
                   <p class="text-xs text-slate-500">
-                    Inspect verified inward remittances. Authorized executives can redistribute / reshare allocation splits across savings, shares, welfare, loan, and dev dues.
+                    Consolidated parent transactions view. Click any row or "Breakdown" to view itemized sub-ledger splits. 
+                    <span class="font-bold text-slate-700">Read-Only for Executives</span> &bull; 
+                    <span class="font-bold text-amber-700">Modification &amp; Deletion restricted strictly to Chairman</span>.
                   </p>
                 </div>
-                <button type="button" onclick="loadVerifiedRemittancesTable()" class="px-3 py-1.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 transition">
-                  ↻ Refresh Remittances
-                </button>
+                <div class="flex flex-wrap items-center gap-2">
+                  <input type="text" id="exec-txns-search-input" oninput="debounceExecTxnsSearch()" placeholder="🔍 Search ref, member, code..." class="px-3 py-1.5 rounded-xl border border-slate-300 text-xs text-slate-800 focus:ring-2 focus:ring-amber-500 w-52 sm:w-64">
+                  <button type="button" onclick="loadVerifiedRemittancesTable()" class="px-3 py-1.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 transition">
+                    ↻ Refresh
+                  </button>
+                </div>
               </div>
 
               <div class="overflow-x-auto rounded-xl border border-slate-200">
@@ -4343,14 +4353,16 @@
                     <tr class="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[10px]">
                       <th class="p-3">Date / Ref</th>
                       <th class="p-3">Member</th>
-                      <th class="p-3 text-right">Total Remitted</th>
-                      <th class="p-3">Current Ledger Split</th>
-                      <th class="p-3 text-right">Treasury Action</th>
+                      <th class="p-3">Channel / Type</th>
+                      <th class="p-3 text-right">Total Inflow</th>
+                      <th class="p-3">Itemized Distribution</th>
+                      <th class="p-3 text-center">Status</th>
+                      <th class="p-3 text-right">Authority Actions</th>
                     </tr>
                   </thead>
                   <tbody id="exec-verified-remittances-tbody" class="divide-y divide-slate-100">
                     <tr>
-                      <td colspan="5" class="p-4 text-center text-slate-400">Loading verified remittances...</td>
+                      <td colspan="7" class="p-4 text-center text-slate-400">Loading verified transactions...</td>
                     </tr>
                   </tbody>
                 </table>
@@ -9205,8 +9217,136 @@
   </div>
 
 
+  <!-- =========================================================================
+       MODAL: CHAIRMAN TRANSACTION MODIFICATION DESK
+       ========================================================================= -->
+  <div id="modal-edit-transaction" class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md hidden flex items-center justify-center p-4 overflow-y-auto">
+    <div class="glass-panel bg-white w-full max-w-lg rounded-3xl p-6 sm:p-8 shadow-2xl border border-slate-200 space-y-4 my-8 animate-scale-up">
+      <div class="flex justify-between items-start pb-3 border-b border-slate-200">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center text-xl font-black shrink-0">
+            ✏️
+          </div>
+          <div>
+            <span class="text-[10px] font-black uppercase tracking-wider text-amber-700 block">Chairman Authority Desk</span>
+            <h3 class="text-lg font-bold font-serif-title text-wmcNavy-950">Modify Transaction Record</h3>
+          </div>
+        </div>
+        <button type="button" onclick="closeEditTransactionModal()" class="text-slate-400 hover:text-slate-700 text-2xl font-bold leading-none">&times;</button>
+      </div>
 
-  <script src="app.js?v=20261119-modal-scroll-01"></script>
+      <form id="form-edit-transaction" onsubmit="handleEditTransactionSubmit(event)" class="space-y-4 text-xs">
+        <input type="hidden" id="edit-txn-id" value="">
+        
+        <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 space-y-1">
+          <div class="flex justify-between">
+            <span class="text-slate-500 font-semibold">Transaction Ref:</span>
+            <span id="edit-txn-ref" class="font-mono font-bold text-slate-900"></span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-slate-500 font-semibold">Cooperator:</span>
+            <span id="edit-txn-member" class="font-bold text-slate-900"></span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-slate-500 font-semibold">Ledger Category:</span>
+            <span id="edit-txn-category" class="font-bold text-indigo-700"></span>
+          </div>
+        </div>
+
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Transaction Amount (₦) *</label>
+          <input type="number" step="0.01" min="0" id="edit-txn-amount" required class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold text-slate-900 focus:ring-2 focus:ring-amber-500">
+          <span class="text-[10px] text-slate-400 mt-0.5 block">Notice: Changing the amount adjusts the cooperator's live sub-ledger balance automatically.</span>
+        </div>
+
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Audit Narration / Reason *</label>
+          <input type="text" id="edit-txn-narration" required class="w-full px-3 py-2 rounded-xl border border-slate-300 text-slate-800 focus:ring-2 focus:ring-amber-500">
+        </div>
+
+        <div class="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+          <button type="button" onclick="closeEditTransactionModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-100 transition">
+            Cancel
+          </button>
+          <button type="submit" id="btn-save-edit-txn" class="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold transition shadow-md active:scale-95">
+            Save Modifications
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+
+  <!-- =========================================================================
+       MODAL: TRANSACTION DETAIL / ITEM DISTRIBUTION INSPECTOR
+       ========================================================================= -->
+  <div id="modal-view-txn-distribution" class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md hidden flex items-center justify-center p-4 overflow-y-auto">
+    <div class="glass-panel bg-white w-full max-w-xl rounded-3xl p-6 sm:p-8 shadow-2xl border border-slate-200 space-y-4 my-8 animate-scale-up">
+      <div class="flex justify-between items-start pb-3 border-b border-slate-200">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-indigo-500/10 text-indigo-600 flex items-center justify-center text-xl font-black shrink-0">
+            📊
+          </div>
+          <div>
+            <span class="text-[10px] font-black uppercase tracking-wider text-indigo-700 block">Remittance Distribution Breakdown</span>
+            <h3 id="modal-dist-title" class="text-lg font-bold font-serif-title text-wmcNavy-950">Transaction Details</h3>
+          </div>
+        </div>
+        <button type="button" onclick="closeTxnDistributionModal()" class="text-slate-400 hover:text-slate-700 text-2xl font-bold leading-none">&times;</button>
+      </div>
+
+      <div class="space-y-3 text-xs">
+        <div class="grid grid-cols-2 gap-3 p-3 bg-slate-50 border border-slate-200 rounded-2xl">
+          <div>
+            <span class="text-slate-400 text-[10px] uppercase font-bold block">Reference / Teller</span>
+            <span id="modal-dist-ref" class="font-mono font-bold text-slate-900 block text-xs"></span>
+          </div>
+          <div>
+            <span class="text-slate-400 text-[10px] uppercase font-bold block">Cooperator</span>
+            <span id="modal-dist-member" class="font-bold text-slate-900 block text-xs"></span>
+          </div>
+          <div>
+            <span class="text-slate-400 text-[10px] uppercase font-bold block">Payment Channel</span>
+            <span id="modal-dist-channel" class="font-semibold text-slate-800 block text-xs"></span>
+          </div>
+          <div>
+            <span class="text-slate-400 text-[10px] uppercase font-bold block">Total Inflow Amount</span>
+            <span id="modal-dist-amount" class="font-mono font-black text-emerald-700 block text-sm"></span>
+          </div>
+        </div>
+
+        <h5 class="font-bold text-slate-800 pt-2 border-t border-slate-100 flex items-center justify-between">
+          <span>Sub-Ledger Allocation Splits:</span>
+          <span class="text-[10px] text-slate-400 font-normal">Double-Entry Verified</span>
+        </h5>
+
+        <div class="overflow-x-auto rounded-xl border border-slate-200">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-50 text-slate-500 font-bold uppercase text-[10px]">
+              <tr>
+                <th class="p-2.5">Sub-Ledger Bucket</th>
+                <th class="p-2.5 font-mono">Internal Ref</th>
+                <th class="p-2.5 text-right font-mono">Amount (₦)</th>
+                <th class="p-2.5 text-center">Action</th>
+              </tr>
+            </thead>
+            <tbody id="modal-dist-tbody" class="divide-y divide-slate-100">
+            </tbody>
+          </table>
+        </div>
+
+        <div class="flex items-center justify-end pt-3 border-t border-slate-200">
+          <button type="button" onclick="closeTxnDistributionModal()" class="px-5 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold transition">
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+
+  <script src="app.js?v=20261119-txns-consolidated-01"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER

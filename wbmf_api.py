@@ -743,6 +743,13 @@ class RedistributeRemittanceRequest(BaseModel):
     new_allocations: Dict[str, float] = Field(..., description="Map of bucket names to new amounts")
     reason: Optional[str] = Field(default="", description="Audit reason for redistribution")
 
+class ModifyTransactionRequest(BaseModel):
+    amount: Optional[float] = Field(default=None, description="Corrected transaction amount")
+    narration: Optional[str] = Field(default=None, description="Updated narration note")
+
+class ReverseTransactionRequest(BaseModel):
+    reason: str = Field(..., min_length=3, description="Mandatory audit reason for reversal/deletion")
+
 class UploadRegistrationReceiptRequest(BaseModel):
     payment_reference: str = Field(..., min_length=3, description="Transaction reference / teller number")
     receipt_url: str = Field(..., description="Uploaded file URL")
@@ -1345,11 +1352,103 @@ def process_onboarding(payload: OnboardingRequest, user: Dict[str, Any] = Depend
     return res
 
 @app.get("/api/transactions")
-def get_transactions(limit: int = Query(default=15, ge=1, le=100), _: Dict[str, Any] = Depends(require_permission("view_ledger_audit"))):
-    """Retrieves latest double-entry ledger transactions."""
+def get_transactions(
+    limit: int = Query(default=50, ge=1, le=500),
+    consolidated: bool = Query(default=False),
+    search: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Retrieves double-entry ledger transactions.
+    - Read-Only access for: Financial Secretary, Treasurer, General Secretary, Internal Auditor, President, Super Admin.
+    - Consolidated=true: Groups multi-bucket lines from one remittance into a single row with itemized distribution.
+    """
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+    
+    allowed_roles = {"PRESIDENT", "SUPER_ADMIN", "TREASURER", "FINANCIAL_SECRETARY", "GENERAL_SECRETARY", "INTERNAL_AUDITOR"}
+    has_perm = "view_ledger_audit" in user.get("permissions", []) or bool(allowed_roles.intersection(user_roles)) or user.get("is_admin_only")
+    if not has_perm:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Ledger inspection clearance required.")
+
     try:
-        return db.get_recent_transactions(limit=limit)
+        return db.get_recent_transactions(limit=limit, consolidated=consolidated, search=search)
     except Exception as e:
+        logger.error(f"[GET TRANSACTIONS ERROR] {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.put("/api/transactions/{transaction_id}")
+def modify_transaction(
+    transaction_id: int,
+    payload: ModifyTransactionRequest,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    STRICTLY RESTRICTED TO CHAIRMAN (PRESIDENT) & SUPER ADMIN ONLY.
+    Modifies amount or narration, recalculates ledger variance and adjusts cooperator balances.
+    """
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+
+    is_chairman = "PRESIDENT" in user_roles or "SUPER_ADMIN" in user_roles or user.get("is_super_admin")
+    if not is_chairman:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Only the Chairman / President has authority to modify transactions."
+        )
+
+    try:
+        officer_name = user.get("full_name") or user.get("first_name", "Chairman")
+        return db.update_transaction_details(
+            transaction_id=transaction_id,
+            officer_id=user["id"],
+            officer_name=officer_name,
+            new_amount=payload.amount,
+            new_narration=payload.narration
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[MODIFY TRANSACTION ERROR] {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/api/transactions/{transaction_id}")
+def delete_or_reverse_transaction(
+    transaction_id: int,
+    payload: ReverseTransactionRequest,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    STRICTLY RESTRICTED TO CHAIRMAN (PRESIDENT) & SUPER ADMIN ONLY.
+    Reverses cooperator ledger balances, flags transaction as REVERSED, and writes to audit log.
+    """
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+
+    is_chairman = "PRESIDENT" in user_roles or "SUPER_ADMIN" in user_roles or user.get("is_super_admin")
+    if not is_chairman:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Only the Chairman / President has authority to reverse or delete transactions."
+        )
+
+    try:
+        officer_name = user.get("full_name") or user.get("first_name", "Chairman")
+        return db.reverse_or_delete_transaction(
+            transaction_id=transaction_id,
+            officer_id=user["id"],
+            officer_name=officer_name,
+            reason=payload.reason
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[REVERSE TRANSACTION ERROR] {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/members/{member_id}/profile")
