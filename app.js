@@ -8950,17 +8950,35 @@ function setRemittanceModalMode(modifyRef) {
   }
 
   const memberSel = document.getElementById("remit-member");
-  if (memberSel) memberSel.disabled = isModify;
+  if (memberSel) {
+    memberSel.disabled = isModify;
+    if (isModify) {
+      memberSel.classList.add("bg-slate-100", "cursor-not-allowed");
+    } else {
+      memberSel.classList.remove("bg-slate-100", "cursor-not-allowed");
+    }
+  }
 }
 window.setRemittanceModalMode = setRemittanceModalMode;
 
 // Applies pre-existing bucket allocations into the advice table inputs (used in modify mode).
 function applyPrefilledRemittanceAllocations(allocMap) {
+  if (!allocMap) return;
+  const normMap = {};
+  for (const [k, v] of Object.entries(allocMap)) {
+    const lk = String(k || "").toLowerCase().replace(/ /g, "_");
+    normMap[lk] = parseFloat(v || 0);
+    if (lk === "regular_savings") normMap["savings"] = parseFloat(v || 0);
+    if (lk === "share_capital") normMap["shares"] = parseFloat(v || 0);
+    if (lk === "welfare_fund") normMap["welfare"] = parseFloat(v || 0);
+    if (lk === "disciplinary_fine" || lk === "fine") normMap["fines"] = parseFloat(v || 0);
+    if (lk === "admin_levy" || lk === "administrative_levy") normMap["admin_levies"] = parseFloat(v || 0);
+  }
   const inputs = Array.from(document.querySelectorAll(".remit-alloc-input"));
   inputs.forEach(inp => {
-    const key = inp.dataset.key;
-    if (allocMap && Object.prototype.hasOwnProperty.call(allocMap, key)) {
-      inp.value = Number(allocMap[key] || 0).toFixed(2);
+    const key = String(inp.dataset.key || "").toLowerCase();
+    if (normMap[key] !== undefined) {
+      inp.value = Number(normMap[key] || 0).toFixed(2);
     } else {
       inp.value = "0.00";
     }
@@ -8976,72 +8994,79 @@ async function openSimplifiedRemittanceModal(prefillData = null) {
   modal.style.display = "flex";
 
   const isModify = !!(prefillData && (prefillData.modify_mode || prefillData.group_ref));
-  setRemittanceModalMode(isModify ? (prefillData.group_ref || prefillData.payment_reference || "") : "");
+  const modifyRef = isModify ? (prefillData.group_ref || prefillData.payment_reference || "") : "";
+  setRemittanceModalMode(modifyRef);
 
-  await populateRemittanceBankSources();
-  await populateRemittanceMembersDropdown(prefillData ? prefillData.member_id : null);
-
+  // === 1. IMMEDIATE SYNCHRONOUS PREFILL (CRITICAL: ZERO DELAY, NEVER BLANK) ===
   const todayStr = new Date().toISOString().substring(0, 10);
-  document.getElementById("remit-date").value = todayStr;
-  document.getElementById("remit-type").value = "CREDIT";
-  document.getElementById("remit-linked-payment-id").value = "";
-  document.getElementById("remit-total-amount").value = "";
-  document.getElementById("remit-reference").value = "";
-  document.getElementById("remit-narration").value = "";
+  const rawDate = prefillData ? (prefillData.payment_date || prefillData.transaction_date || todayStr) : todayStr;
+  const cleanDate = String(rawDate || todayStr).substring(0, 10);
+
+  document.getElementById("remit-date").value = cleanDate;
+  document.getElementById("remit-type").value = (prefillData && prefillData.transaction_type) ? prefillData.transaction_type : "CREDIT";
+  document.getElementById("remit-linked-payment-id").value = (prefillData && prefillData.id) ? prefillData.id : "";
+  document.getElementById("remit-total-amount").value = (prefillData && prefillData.amount !== undefined && prefillData.amount !== null) ? prefillData.amount : "";
+  document.getElementById("remit-reference").value = (prefillData && (prefillData.payment_reference || prefillData.group_ref)) ? (prefillData.payment_reference || prefillData.group_ref) : "";
+  document.getElementById("remit-narration").value = (prefillData && prefillData.narration) ? prefillData.narration : (prefillData && prefillData.member_name ? `Remittance reconciliation for ${prefillData.member_name}` : "");
+
+  // If member is provided, immediately set the dropdown option synchronously so it NEVER says "Loading members..."
+  const memberSel = document.getElementById("remit-member");
+  if (prefillData && prefillData.member_id && memberSel) {
+    const memLabel = prefillData.member_name 
+      ? `${prefillData.member_code ? prefillData.member_code + ' - ' : ''}${prefillData.member_name}`
+      : `Cooperator #${prefillData.member_id}`;
+    memberSel.innerHTML = `<option value="${prefillData.member_id}" selected>${memLabel}</option>`;
+  }
 
   const previewBox = document.getElementById("remit-receipt-preview-box");
-  if (previewBox) previewBox.classList.add("hidden");
-
-  if (prefillData) {
-    document.getElementById("remit-linked-payment-id").value = prefillData.id || "";
-    document.getElementById("remit-total-amount").value = prefillData.amount || "";
-    document.getElementById("remit-date").value = (prefillData.payment_date || todayStr).substring(0, 10);
-    document.getElementById("remit-reference").value = prefillData.payment_reference || "";
-    document.getElementById("remit-narration").value = prefillData.narration || `Remittance reconciliation for ${prefillData.member_name || ''}`;
-
-    if (prefillData.transaction_type) {
-      document.getElementById("remit-type").value = prefillData.transaction_type;
-      handleRemittanceTypeChange();
+  if (prefillData && prefillData.receipt_url && previewBox) {
+    previewBox.classList.remove("hidden");
+    const fn = document.getElementById("remit-receipt-filename");
+    const lk = document.getElementById("remit-receipt-link");
+    if (fn) fn.textContent = prefillData.receipt_url.split("/").pop();
+    if (lk) {
+      lk.href = "#";
+      lk.onclick = (e) => {
+        e.preventDefault();
+        openViewReceiptModal(prefillData.receipt_url, prefillData.payment_reference || "Receipt", prefillData.payment_reference || "");
+      };
     }
+  } else if (previewBox) {
+    previewBox.classList.add("hidden");
+  }
 
-    if (prefillData.source) {
-      const srcSel = document.getElementById("remit-source");
-      if (srcSel) {
-        const match = Array.from(srcSel.options).find(o => o.value === prefillData.source || o.value.startsWith(prefillData.source));
-        if (match) srcSel.value = match.value;
-      }
-    }
-
-    if (prefillData.receipt_url && previewBox) {
-      previewBox.classList.remove("hidden");
-      const fn = document.getElementById("remit-receipt-filename");
-      const lk = document.getElementById("remit-receipt-link");
-      if (fn) fn.textContent = prefillData.receipt_url.split("/").pop();
-      if (lk) {
-        // Open inline modal viewer instead of navigating to new tab
-        lk.href = "#";
-        lk.onclick = (e) => {
-          e.preventDefault();
-          openViewReceiptModal(prefillData.receipt_url, prefillData.payment_reference || "Receipt", prefillData.payment_reference || "");
-        };
-      }
-    }
-
-    if (prefillData.member_id) {
-      document.getElementById("remit-member").value = prefillData.member_id;
+  // === 2. LOAD ADVICE & APPLY ALLOCATIONS ===
+  if (prefillData && prefillData.member_id) {
+    try {
       await handleRemittanceMemberChange();
-      if (isModify) {
-        // Preserve the existing bucket split instead of re-running the waterfall
-        applyPrefilledRemittanceAllocations(prefillData.allocations || {});
-      } else {
+      if (isModify && prefillData.allocations) {
+        applyPrefilledRemittanceAllocations(prefillData.allocations);
+      } else if (!isModify) {
         handleAutoShareRemittance();
       }
+    } catch (err) {
+      console.warn("Could not load remittance advice:", err);
     }
   } else {
     document.getElementById("remit-allocation-tbody").innerHTML = `
       <tr><td colspan="4" class="p-4 text-center text-slate-400">Select a member to load their active payment advice...</td></tr>
     `;
     recalculateRemittanceBalance();
+  }
+
+  // === 3. POPULATE DROPDOWNS IN BACKGROUND ===
+  populateRemittanceBankSources().then(() => {
+    if (prefillData && prefillData.source) {
+      const srcSel = document.getElementById("remit-source");
+      if (srcSel) {
+        const match = Array.from(srcSel.options).find(o => o.value === prefillData.source || o.value.startsWith(prefillData.source));
+        if (match) srcSel.value = match.value;
+      }
+    }
+  }).catch(e => console.warn(e));
+
+  if (!isModify) {
+    populateRemittanceMembersDropdown(prefillData ? prefillData.member_id : null).catch(e => console.warn(e));
   }
 }
 window.openSimplifiedRemittanceModal = openSimplifiedRemittanceModal;
@@ -15139,17 +15164,30 @@ function openEditGroupedTxnModal(idx) {
 
   const catKeyMap = {
     DISCIPLINARY_FINE: "fines",
+    FINE: "fines",
+    FINES: "fines",
     REGISTRATION_FEE: "registration_fee",
+    REGISTRATION: "registration_fee",
     LOAN_REPAYMENT: "loan_repayment",
+    LOAN: "loan_repayment",
     WELFARE_FUND: "welfare",
+    WELFARE: "welfare",
     ADMINISTRATIVE_LEVY: "admin_levies",
+    ADMIN_LEVY: "admin_levies",
     SHARE_CAPITAL: "shares",
+    SHARES: "shares",
     SAVINGS: "savings",
+    REGULAR_SAVINGS: "savings",
     TARGET_SAVINGS: "target_savings"
   };
+
   const allocations = {};
+  if (t.distribution && typeof t.distribution === "object") {
+    Object.assign(allocations, t.distribution);
+  }
   (t.distributions || []).forEach(d => {
-    const key = catKeyMap[d.category];
+    const rawCat = String(d.category || d.ledger_category || "").toUpperCase().trim();
+    const key = catKeyMap[rawCat] || rawCat.toLowerCase();
     if (key) allocations[key] = (allocations[key] || 0) + parseFloat(d.amount || 0);
   });
 
@@ -15165,7 +15203,8 @@ function openEditGroupedTxnModal(idx) {
     group_ref: groupRef,
     member_id: t.member_id,
     member_name: t.member_name,
-    amount: t.amount,
+    member_code: t.member_code,
+    amount: parseFloat(t.amount || 0),
     payment_date: t.transaction_date,
     payment_reference: groupRef,
     narration: t.narration,
