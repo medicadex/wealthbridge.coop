@@ -4321,7 +4321,8 @@ async function handleRegistrationSubmit(e) {
   const email = document.getElementById("reg-email").value.trim();
   const phone = document.getElementById("reg-phone").value.trim();
   const employment = document.getElementById("reg-employment").value;
-  const tier = document.getElementById("reg-tier").value;
+  // Tier is auto-assigned by backend from 4-month average remittance; new members start as STANDARD
+  const tier = "STANDARD";
   const address = document.getElementById("reg-address").value.trim();
   const passEl = document.getElementById("reg-password");
   const rawPass = passEl ? passEl.value.trim() : "";
@@ -13944,8 +13945,9 @@ window.returnToExecutiveConsole = returnToExecutiveConsole;
 
 function selectTierAndRegister(tier) {
   openRegistrationModal();
-  const sel = document.getElementById("reg-tier");
-  if (sel && tier) sel.value = tier;
+  // Note: tier selection removed from registration form.
+  // Backend auto-assigns tier from 4-month average remittance. This button
+  // now just opens the registration modal; the tier param is intentionally ignored.
 }
 window.selectTierAndRegister = selectTierAndRegister;
 

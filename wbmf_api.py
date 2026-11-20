@@ -4296,6 +4296,76 @@ app.mount("/uploads", StaticFiles(directory=os.path.join(os.path.dirname(__file_
 
 
 # =============================================================================
+# TIER AUTO-EVALUATION ENDPOINT
+# =============================================================================
+
+@app.post("/api/members/{member_id}/evaluate-tier")
+def evaluate_member_tier(member_id: int, credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+    """
+    Manually triggers the backend 4-month average remittance tier evaluation
+    for a specific member. The tier is also auto-triggered after every payment
+    posting and at the start of every monthly advice generation.
+    Returns the old tier, new tier, average monthly figure, and whether the tier changed.
+    """
+    user = verify_token(credentials.credentials)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid or expired session token.")
+    # Only executives/admins may trigger this manually
+    allowed_roles = {"SUPER_ADMIN", "ADMIN", "FINANCIAL_SECRETARY", "PRESIDENT"}
+    if user.get("role") not in allowed_roles and not user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="Insufficient privileges to trigger tier evaluation.")
+    try:
+        result = db.auto_evaluate_tier(member_id)
+        return {"status": "success", "data": result}
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/members/evaluate-all-tiers")
+def evaluate_all_member_tiers(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+    """
+    Bulk re-evaluates contribution tiers for all ACTIVE members based on
+    their 4-month average remittance. Returns a summary of how many tiers changed.
+    """
+    user = verify_token(credentials.credentials)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid or expired session token.")
+    allowed_roles = {"SUPER_ADMIN", "ADMIN", "PRESIDENT"}
+    if user.get("role") not in allowed_roles and not user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="Insufficient privileges.")
+    try:
+        conn = db.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("SELECT id FROM members WHERE status IN ('ACTIVE', 'PENDING_KYC');")
+        members = cursor.fetchall()
+        cursor.close()
+        conn.close()
+
+        results = {"evaluated": 0, "changed": 0, "errors": 0, "changes": []}
+        for m in members:
+            try:
+                res = db.auto_evaluate_tier(m["id"])
+                results["evaluated"] += 1
+                if res.get("changed"):
+                    results["changed"] += 1
+                    results["changes"].append({
+                        "member_id": m["id"],
+                        "member_code": res.get("member_code"),
+                        "old_tier": res["old_tier"],
+                        "new_tier": res["new_tier"],
+                        "avg_monthly": res["avg_monthly"]
+                    })
+            except Exception:
+                results["errors"] += 1
+
+        return {"status": "success", "data": results}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =============================================================================
 # ADMIN USER MANAGEMENT (RBAC) ENDPOINTS
 # =============================================================================
 
@@ -4567,6 +4637,7 @@ def admin_link_member_on_behalf(target_id: int, payload: LinkMemberRequest, user
         conn.close()
 
 
+app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="static")
 app.mount("/", StaticFiles(directory=os.path.dirname(__file__), html=True), name="web")
 
 

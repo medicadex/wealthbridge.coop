@@ -2728,6 +2728,118 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+    # =========================================================================
+    # AUTO TIER EVALUATION
+    # =========================================================================
+    # Tier thresholds based on average monthly contribution over last 4 months:
+    #   STANDARD  : avg < ₦25,000
+    #   PLUS      : ₦25,000 <= avg < ₦50,000
+    #   PREMIUM   : avg >= ₦50,000
+    # For members with < 4 months of history, we divide by months elapsed
+    # since admission (minimum 1), so they aren't penalized.
+    # Called automatically:
+    #   1. After every confirmed remittance / payment posting
+    #   2. At the start of generate_or_get_monthly_advice() for the period
+    # =========================================================================
+
+    TIER_THRESHOLDS = [
+        ("PREMIUM", 50000.0),   # avg >= 50,000
+        ("PLUS",    25000.0),   # avg >= 25,000
+        ("STANDARD",    0.0),   # catch-all
+    ]
+
+    def auto_evaluate_tier(self, member_id: int) -> Dict[str, Any]:
+        """
+        Re-evaluates and (if needed) updates a member's contribution_tier
+        based on their average monthly remittance (Savings + Shares + Welfare)
+        over the last 4 months (or months elapsed since admission if < 4 months).
+
+        Returns a dict:
+          {
+            "member_id": int,
+            "old_tier": str,
+            "new_tier": str,
+            "avg_monthly": float,
+            "months_sampled": int,
+            "changed": bool
+          }
+        """
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            # 1. Fetch current tier and admission date
+            cursor.execute("""
+                SELECT id, member_code, contribution_tier, admission_date
+                FROM members
+                WHERE id = %s
+                LIMIT 1;
+            """, (member_id,))
+            member = cursor.fetchone()
+            if not member:
+                raise ValueError(f"Member ID {member_id} not found.")
+
+            old_tier = (member.get("contribution_tier") or "STANDARD").upper()
+
+            # 2. Determine sample window (months since admission, capped at 4)
+            from datetime import date
+            today = date.today()
+            admission = member.get("admission_date")
+            if admission:
+                # months elapsed since admission
+                months_elapsed = (today.year - admission.year) * 12 + (today.month - admission.month)
+                # At least 1 to avoid divide-by-zero; cap at 4
+                months_sampled = max(1, min(months_elapsed, 4))
+            else:
+                months_sampled = 4
+
+            # 3. Sum all CREDIT contribution transactions (SAVINGS + SHARES + WELFARE)
+            #    in the last (months_sampled) calendar months
+            cursor.execute("""
+                SELECT COALESCE(SUM(t.amount), 0) AS total_contributed
+                FROM transactions t
+                WHERE t.member_id = %s
+                  AND t.transaction_type = 'CREDIT'
+                  AND t.ledger_category IN ('SAVINGS', 'SHARES', 'WELFARE_FUND')
+                  AND t.status IN ('VERIFIED', 'CONFIRMED')
+                  AND t.transaction_date >= DATE_FORMAT(
+                        DATE_SUB(CURDATE(), INTERVAL %s MONTH),
+                        '%%Y-%%m-01'
+                    );
+            """, (member_id, months_sampled))
+            row = cursor.fetchone()
+            total_contributed = float(row["total_contributed"] or 0.0)
+            avg_monthly = total_contributed / months_sampled
+
+            # 4. Determine new tier
+            new_tier = "STANDARD"
+            for tier_name, threshold in self.TIER_THRESHOLDS:
+                if avg_monthly >= threshold:
+                    new_tier = tier_name
+                    break
+
+            # 5. Update if changed
+            changed = new_tier != old_tier
+            if changed:
+                cursor.execute("""
+                    UPDATE members
+                    SET contribution_tier = %s
+                    WHERE id = %s;
+                """, (new_tier, member_id))
+                conn.commit()
+
+            return {
+                "member_id": member_id,
+                "member_code": member.get("member_code"),
+                "old_tier": old_tier,
+                "new_tier": new_tier,
+                "avg_monthly": round(avg_monthly, 2),
+                "months_sampled": months_sampled,
+                "changed": changed
+            }
+        finally:
+            cursor.close()
+            conn.close()
+
     def get_recent_transactions(self, limit: int = 15, consolidated: bool = False, search: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         Retrieves ledger transactions audit trail.
@@ -4195,6 +4307,12 @@ class WealthbridgeDB:
         - Recurring Target Savings auto-save allocations
         - Unpaid Arrears from prior month advices
         """
+        # ── Auto-evaluate tier before generating advice (non-critical) ──────
+        try:
+            self.auto_evaluate_tier(member_id)
+        except Exception:
+            pass
+
         period = billing_period or datetime.now().strftime("%Y-%m")
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
@@ -5038,7 +5156,7 @@ class WealthbridgeDB:
                         summary=f"Cooperator {adv_row.get('member_code', member_id)} automatically reinstated to ACTIVE standing after full settlement of all outstanding payment obligations."
                     )
 
-            return {
+            result = {
                 "status": "SUCCESS",
                 "advice_id": advice_id,
                 "advice_reference": adv_row["advice_reference"],
@@ -5068,6 +5186,19 @@ class WealthbridgeDB:
         finally:
             cursor.close()
             conn.close()
+
+        # ── Auto-evaluate tier AFTER the main transaction connection closes ──
+        # Uses a fresh DB connection; silently ignored if it fails (non-critical)
+        try:
+            tier_eval = self.auto_evaluate_tier(member_id)
+            if tier_eval.get("changed"):
+                result["tier_updated"] = True
+                result["new_tier"] = tier_eval["new_tier"]
+                result["tier_avg_monthly"] = tier_eval["avg_monthly"]
+        except Exception:
+            pass
+
+        return result
 
     def admin_revise_payment_advice(self, advice_id: int, updates: Dict[str, Any]) -> Dict[str, Any]:
         """Allows Financial Secretary / Admin to adjust amounts or add waivers/notes to an advice."""
