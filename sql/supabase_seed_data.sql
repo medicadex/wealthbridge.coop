@@ -25,7 +25,8 @@ INSERT INTO public.system_config (id, config_key, config_value, description, upd
 (15, 'FINANCIAL_YEAR_START_MONTH', '10', 'Starting month of cooperative financial year (1-12)', '2026-10-18T06:46:21'),
 (16, 'DEFAULT_DIVIDEND_STATUTORY_RESERVE_PCT', '50.00', 'Mandatory Statutory Reserve percentage from surplus (Min 50% per Lagos State Cap C15 & Article 24)', '2026-10-18T06:46:21'),
 (17, 'DEFAULT_DIVIDEND_SHARE_WEIGHT_PCT', '60.00', 'Dividend weighting on Paid-Up Share Equity (default 60%)', '2026-10-18T06:46:21'),
-(18, 'DEFAULT_DIVIDEND_SAVINGS_WEIGHT_PCT', '40.00', 'Dividend weighting on Regular Savings Patronage (default 40%)', '2026-10-18T06:46:21')
+(18, 'DEFAULT_DIVIDEND_SAVINGS_WEIGHT_PCT', '40.00', 'Dividend weighting on Regular Savings Patronage (default 40%)', '2026-10-18T06:46:21'),
+(19, 'MIN_SHARE_REMITTANCE_AMOUNT', '500.00', 'Minimum share capital remittance allocation from net savings remainder in NGN', '2026-11-20T12:00:00')
 ON CONFLICT DO NOTHING;
 
 SELECT setval(pg_get_serial_sequence('public.system_config', 'id'), COALESCE((SELECT MAX(id) FROM public.system_config), 1), true);

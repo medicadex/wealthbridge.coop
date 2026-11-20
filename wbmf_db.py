@@ -2804,6 +2804,11 @@ class WealthbridgeDB:
             from datetime import date
             today = date.today()
             admission = member.get("admission_date")
+            if admission and isinstance(admission, str):
+                try:
+                    admission = datetime.strptime(admission[:10], "%Y-%m-%d").date()
+                except Exception:
+                    admission = None
             if admission:
                 # months elapsed since admission
                 months_elapsed = (today.year - admission.year) * 12 + (today.month - admission.month)
@@ -2819,7 +2824,7 @@ class WealthbridgeDB:
                 FROM transactions t
                 WHERE t.member_id = %s
                   AND t.transaction_type = 'CREDIT'
-                  AND t.ledger_category IN ('SAVINGS', 'SHARES', 'WELFARE_FUND')
+                  AND t.ledger_category IN ('SAVINGS', 'REGULAR_SAVINGS', 'SHARES', 'SHARE_CAPITAL', 'WELFARE', 'WELFARE_FUND')
                   AND t.status IN ('VERIFIED', 'CONFIRMED')
                   AND t.transaction_date >= DATE_FORMAT(
                         DATE_SUB(CURDATE(), INTERVAL %s MONTH),

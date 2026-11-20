@@ -359,3 +359,53 @@ Date Implemented: 2026-11-20
 - Categorized under `shares_equity` ("📈 Share Capital & Equity") in `app.js` and
   editable directly by authorized administrators from the Governance / System Config panel.
 ================================================================================
+
+================================================================================
+SECTION 19: UNIFIED SHARE ACCUMULATION & WATERFALL HARMONIZATION ACROSS ALL LEDGERS
+================================================================================
+[Date: 2026-11-20 | Audit Ref: WMC-SEC19-SHARE-HARMONIZATION-2026]
+
+1. SYSTEM-WIDE SHARE CAPITAL SYNCHRONIZATION
+---------------------------------------------
+To ensure 100% financial consistency across all ledger operations, share unit calculations
+and qualification statuses have been harmonized throughout the database layer:
+- Invariant: units_held is strictly synchronized with FLOOR(paid_up_amount / 1000).
+- Benefit Qualification: is_minimum_met and enefits_qualified are automatically
+  derived as (units_held >= 5) whenever paid_up_amount changes.
+- Operations Updated:
+  * everse_transaction: Reversing a share transaction dynamically recalculates units
+    and qualification flags from the updated paid_up_amount.
+  * Transaction Modifications: Quantity and amount edits preserve the fractional equity
+    invariant and recalculate holding units without drift.
+  * erify_manual_bank_payment: Verified deposits accumulate paid_up_amount and
+    synchronize units_held and qualification status.
+  * edistribute_remittance: Reallocations between ledger accounts recalculate
+    units_held and qualification flags from net paid_up_amount.
+  * process_simplified_remittance: Fractional remittances accumulate to paid_up_amount
+    and derive integer units_held.
+
+2. FRONTEND REMITTANCE AUTO-SHARE & CONTRIBUTION SPLIT HARMONIZATION
+----------------------------------------------------------------------
+- setupContributionSplitPreview: Calculates the 10% share allocation from net funds after
+  monthly baseline welfare (?1,000), subject to the ?500 minimum threshold, with the
+  residual balance credited to Regular Savings.
+- handleAutoShareRemittance: Allocates higher obligations (fines, registration, loan
+  repayments, welfare, administrative dues, targets) first. The entire net remainder is then
+  split with 10% allocated to Share Capital (minimum ?500 if remainder >= ?500) and the
+  remaining 90% allocated to Regular Savings.
+
+3. SCHEMA & SEED SYNCHRONIZATION
+----------------------------------
+- Added MIN_SHARE_REMITTANCE_AMOUNT ('500.00') to:
+  * wbmf_cooperative_schema.sql (MySQL baseline)
+  * sql/wbmf_cooperative_schema.sql (MySQL app package)
+  * supabase_seed_data.sql and sql/supabase_seed_data.sql (PostgreSQL seed data)
+  * supabase_full_migration.sql and sql/supabase_full_migration.sql (PostgreSQL migration)
+
+4. CONTRIBUTION TIER AUTO-EVALUATION ENHANCEMENT
+-------------------------------------------------
+- uto_evaluate_tier:
+  * Resilient string and datetime date parsing for dmission_date.
+  * Expanded ledger category matching to include both SHARE_CAPITAL and SHARES,
+    as well as WELFARE_FUND and WELFARE, preventing any contribution undercounting.
+================================================================================

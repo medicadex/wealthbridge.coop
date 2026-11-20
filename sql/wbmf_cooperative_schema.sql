@@ -35,7 +35,8 @@ INSERT INTO `system_config` (`config_key`, `config_value`, `description`) VALUES
 ('MONTHLY_DUE_DAY', '28', 'Monthly contribution deadline day of each month'),
 ('WELFARE_MONTHLY_LEVY', '1000', 'Fixed monthly welfare levy per member in NGN'),
 ('REGISTRATION_FEE', '5000', 'One-time onboarding registration fee in NGN'),
-('PASSBOOK_FEE', '2000', 'Passbook and digital ID issuance fee in NGN')
+('PASSBOOK_FEE', '2000', 'Passbook and digital ID issuance fee in NGN'),
+('MIN_SHARE_REMITTANCE_AMOUNT', '500.00', 'Minimum share capital remittance allocation from net savings remainder in NGN')
 ON DUPLICATE KEY UPDATE `config_value` = VALUES(`config_value`);
 
 -- ---------------------------------------------------------------------
