@@ -2851,7 +2851,7 @@ const CONFIG_CATEGORIES = {
     icon: "📈",
     badgeClass: "bg-amber-100 text-amber-900 border-amber-200",
     keys: [
-      "SHARE_UNIT_PRICE", "MIN_SHARE_UNITS", "MAX_SHARE_UNITS", "TARGET_SHARE_CAPITAL"
+      "SHARE_UNIT_PRICE", "MIN_SHARE_UNITS", "MAX_SHARE_UNITS", "TARGET_SHARE_CAPITAL", "MIN_SHARE_REMITTANCE_AMOUNT"
     ]
   },
   fin_dividends: {
@@ -4567,10 +4567,18 @@ function setupContributionSplitPreview() {
       document.getElementById("split-preview-text").textContent = "Amount must meet the N10,000 monthly baseline.";
       return;
     }
-    const share = Math.round((val * 0.10) / 1000) * 1000;
-    const sav = val - 1000 - share;
+    const welfare = 1000;
+    const netPool = Math.max(0, val - welfare);
+    let share = netPool * 0.10;
+    if (share < 500) {
+      share = netPool >= 500 ? 500 : netPool;
+    } else {
+      share = Math.round(share * 100) / 100;
+    }
+    share = Math.min(share, netPool);
+    const sav = Math.round((netPool - share) * 100) / 100;
     document.getElementById("split-preview-text").textContent = 
-      `₦${sav.toLocaleString()} → Savings | ₦${share.toLocaleString()} → Shares | ₦1,000 → Welfare`;
+      `₦${sav.toLocaleString()} → Savings | ₦${share.toLocaleString()} → Shares | ₦${welfare.toLocaleString()} → Welfare`;
   });
 }
 
@@ -9351,37 +9359,48 @@ function handleAutoShareRemittance() {
   inputs.sort((a, b) => parseInt(a.dataset.priority || 99) - parseInt(b.dataset.priority || 99));
 
   let remaining = totalAmount;
+  let sharesInput = null;
   let savingsInput = null;
 
+  // First pass: satisfy higher statutory priorities (fines, reg fee, loan, welfare, admin, targets)
   inputs.forEach(input => {
     const key = input.dataset.key;
     const due = parseFloat(input.dataset.due || 0);
 
-    if (key === "savings") {
-      savingsInput = input;
-    }
-
-    if (remaining > 0 && due > 0) {
-      const alloc = Math.min(remaining, due);
-      input.value = alloc.toFixed(2);
-      remaining -= alloc;
-    } else {
+    if (key === "shares") {
+      sharesInput = input;
       input.value = "0.00";
+    } else if (key === "savings") {
+      savingsInput = input;
+      input.value = "0.00";
+    } else {
+      if (remaining > 0 && due > 0) {
+        const alloc = Math.min(remaining, due);
+        input.value = alloc.toFixed(2);
+        remaining -= alloc;
+      } else {
+        input.value = "0.00";
+      }
     }
   });
 
-  // Waterfall surplus rule: 100% of remaining funds goes to Regular Savings
+  // Second pass: Dynamic 10% Share Capital and balance to Regular Savings from net pool
   if (remaining > 0) {
-    if (savingsInput) {
-      const curSav = parseFloat(savingsInput.value || 0);
-      savingsInput.value = (curSav + remaining).toFixed(2);
-      remaining = 0;
+    const netPool = remaining;
+    const minShare = 500.0;
+    let allocShares = 0.0;
+    const tenPct = netPool * 0.10;
+    if (tenPct < minShare) {
+      allocShares = netPool >= minShare ? minShare : netPool;
     } else {
-      const lastInput = inputs[inputs.length - 1];
-      const curVal = parseFloat(lastInput.value || 0);
-      lastInput.value = (curVal + remaining).toFixed(2);
-      remaining = 0;
+      allocShares = Math.round(tenPct * 100) / 100;
     }
+    allocShares = Math.min(allocShares, netPool);
+    const allocSavings = Math.round((netPool - allocShares) * 100) / 100;
+
+    if (sharesInput) sharesInput.value = allocShares.toFixed(2);
+    if (savingsInput) savingsInput.value = allocSavings.toFixed(2);
+    remaining = 0;
   }
 
   recalculateRemittanceBalance();
