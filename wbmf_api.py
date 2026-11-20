@@ -77,21 +77,6 @@ app.add_middleware(
 
 db = WealthbridgeDB()
 
-# ---------------------------------------------------------------------------
-# SAFE USER-ID COMPARISON HELPER
-# ---------------------------------------------------------------------------
-# Admin users have string IDs like "admin-2", member IDs are integers.
-# Direct `not _user_is_member(user, member_id)` comparisons always mismatch for admins,
-# incorrectly triggering 403 Forbidden on every admin → member API call.
-# Always use this helper instead of raw == / != comparisons.
-# ---------------------------------------------------------------------------
-def _user_is_member(user: dict, member_id: int) -> bool:
-    """Return True if the authenticated user IS the target member."""
-    try:
-        return int(str(user.get("id", "")).strip()) == int(member_id)
-    except (ValueError, TypeError):
-        return False  # Admin users (id="admin-2") are never the target member
-
 @app.on_event("startup")
 def startup_event():
     try:
@@ -449,6 +434,7 @@ class OnboardingRequest(BaseModel):
 
 class ApproveMemberRequest(BaseModel):
     member_id: int = Field(..., description="Member ID to approve")
+    chairman_override: Optional[bool] = Field(default=False, description="Emergency override for Gate 3 (Registration Fee)")
 
 class RejectMemberRequest(BaseModel):
     member_id: int = Field(..., description="Member ID to reject/suspend")
@@ -985,11 +971,31 @@ def get_pending_members(_: Dict[str, Any] = Depends(require_permission("manage_m
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.get("/api/admin/member/{member_id}/admission-checklist")
+def get_member_admission_checklist_endpoint(
+    member_id: int,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Retrieves the 4-gate admission checklist for Secretary KYC vetting."""
+    if not ({"approve_kyc", "manage_members"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Secretariat privileges required.")
+    try:
+        data = db.get_member_admission_checklist(member_id)
+        return {"status": "success", "data": data}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[ADMISSION CHECKLIST] error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/api/admin/approve-member")
 def approve_member(payload: ApproveMemberRequest, user: Dict[str, Any] = Depends(require_permission("approve_kyc"))):
-    """GENERAL_SECRETARY: Approves and activates a member into full standing."""
+    """GENERAL_SECRETARY: Approves and activates a member into full standing using 4-gate checklist."""
     try:
-        return db.approve_member_kyc(payload.member_id, user["id"])
+        is_chairman_or_super = bool(user.get("is_executive") or user.get("role") in ("PRESIDENT", "CHAIRMAN", "SUPER_ADMIN"))
+        override = bool(payload.chairman_override and is_chairman_or_super)
+        return db.approve_member_kyc(payload.member_id, user["id"], chairman_override=override)
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
@@ -1335,7 +1341,7 @@ def admin_reset_member_password(member_id: int, user: Dict[str, Any] = Depends(r
 @app.get("/api/members/{member_id}/statement")
 def get_member_statement(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves 360-degree consolidated financial statement for a member."""
-    if not _user_is_member(user, member_id) and "view_all_members" not in user["permissions"]:
+    if member_id != user["id"] and "view_all_members" not in user["permissions"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only view your own statement.")
     stmt = db.get_member_statement(member_id)
     if not stmt:
@@ -1482,7 +1488,7 @@ def delete_or_reverse_transaction(
 def get_member_profile(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves full member profile, KYC progress breakdown, and next of kin with NDPA 2023 masking."""
     try:
-        if not _user_is_member(user, member_id) and "view_all_members" not in user["permissions"]:
+        if member_id != user["id"] and "view_all_members" not in user["permissions"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only view your own profile.")
         return db.get_member_profile(member_id, viewer_roles=user.get("roles", []))
     except ValueError as ve:
@@ -1498,7 +1504,7 @@ def update_member_profile(member_id: int, payload: ProfileUpdateRequest, user: D
     until signed off by the President and General Secretary.
     """
     try:
-        if not _user_is_member(user, member_id):
+        if member_id != user["id"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only update your own profile.")
         data = payload.dict(exclude_unset=True)
         return db.update_member_profile(member_id, data)
@@ -1547,7 +1553,7 @@ def reject_contact_change(payload: RejectContactChangeRequest, user: Dict[str, A
 def get_member_target_savings(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves all voluntary target savings ledgers, progress, and transactions for a member."""
     try:
-        if not _user_is_member(user, member_id) and "view_all_members" not in user["permissions"]:
+        if member_id != user["id"] and "view_all_members" not in user["permissions"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only view your own target savings.")
         return db.get_member_target_savings(member_id)
     except Exception as e:
@@ -1557,7 +1563,7 @@ def get_member_target_savings(member_id: int, user: Dict[str, Any] = Depends(get
 def create_target_savings(member_id: int, payload: CreateTargetSavingsRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """Creates a new voluntary target savings ledger chosen from standardized categories."""
     try:
-        if not _user_is_member(user, member_id) and "manage_members" not in user["permissions"]:
+        if member_id != user["id"] and "manage_members" not in user["permissions"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only create target savings for your own account.")
         return db.create_target_savings(member_id, payload.dict())
     except ValueError as ve:
@@ -1569,7 +1575,7 @@ def create_target_savings(member_id: int, payload: CreateTargetSavingsRequest, u
 def deposit_target_savings(member_id: int, target_id: int, payload: DepositTargetSavingsRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """Deposits / tops up funds into an active or matured Target Savings Ledger."""
     try:
-        if not _user_is_member(user, member_id) and "manage_finances" not in user["permissions"]:
+        if member_id != user["id"] and "manage_finances" not in user["permissions"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only top up your own target savings.")
         return db.deposit_target_savings(
             member_id=member_id,
@@ -1591,7 +1597,7 @@ def withdraw_target_savings(member_id: int, target_id: int, payload: WithdrawTar
     Enforces maturity lock: cannot withdraw before proposed maturity date.
     """
     try:
-        if not _user_is_member(user, member_id) and "manage_finances" not in user["permissions"]:
+        if member_id != user["id"] and "manage_finances" not in user["permissions"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only withdraw from your own target savings.")
         bank_details = {
             "bank_name": payload.bank_name,
@@ -1622,7 +1628,7 @@ def break_target_savings(
     If matured, penalty is 0%. Net payout is credited to Regular Savings or bank account.
     """
     try:
-        if not _user_is_member(user, member_id) and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
+        if member_id != user["id"] and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only liquidate your own target savings.")
         bank_details = None
         if payload.destination.upper() == "BANK":
@@ -1778,8 +1784,7 @@ def verify_squad_payment(reference: str, user: Dict[str, Any] = Depends(get_curr
                 target_member_id = raw_meta.get("member_id")
             
             # Anti-IDOR: Prevent caller from stealing another member's transaction reference
-            user_id_str = str(user.get("id", ""))
-            if target_member_id is not None and str(target_member_id) != user_id_str:
+            if target_member_id is not None and int(target_member_id) != int(user.get("id")):
                 if not (user.get("is_executive") or "manage_finances" in user.get("permissions", [])):
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
@@ -1899,7 +1904,7 @@ def get_member_dedicated_virtual_account(member_id: int, user: Dict[str, Any] = 
     GATED by 100% compulsory KYC completion.
     """
     try:
-        if not _user_is_member(user, member_id) and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
+        if member_id != user["id"] and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You can only access your own dedicated virtual account.")
         dva = db.get_or_create_member_dva(member_id=member_id)
         if dva.get("is_locked"):
@@ -1921,7 +1926,7 @@ def get_member_dedicated_virtual_account(member_id: int, user: Dict[str, Any] = 
 def get_member_kyc_compulsory_status(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
     """Checks the 6 compulsory statutory KYC fields required to unlock DVA and full rights."""
     try:
-        if not _user_is_member(user, member_id) and "view_all_members" not in user.get("permissions", []) and not user.get("is_executive"):
+        if member_id != user["id"] and "view_all_members" not in user.get("permissions", []) and not user.get("is_executive"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
         return db.evaluate_compulsory_kyc(member_id)
     except ValueError as ve:
@@ -1936,7 +1941,7 @@ def get_member_kyc_compulsory_status(member_id: int, user: Dict[str, Any] = Depe
 @app.get("/api/members/{member_id}/onboarding-status")
 def get_member_onboarding_status_endpoint(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves dynamic statutory onboarding fee requirements, breakdown, bank details, and verification status."""
-    if not _user_is_member(user, member_id) and "view_all_members" not in user.get("permissions", []) and not user.get("is_executive"):
+    if member_id != user["id"] and "view_all_members" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         return db.get_registration_payment_status(member_id)
@@ -1953,7 +1958,7 @@ def upload_registration_receipt_endpoint(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Submits proof of payment / receipt for statutory entrance and passbook fee."""
-    if not _user_is_member(user, member_id) and not user.get("is_executive"):
+    if member_id != user["id"] and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         return db.upload_registration_receipt(
@@ -1978,7 +1983,7 @@ def squad_registration_success_endpoint(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Instant automated activation when Squad online gateway transaction succeeds."""
-    if not _user_is_member(user, member_id) and not user.get("is_executive"):
+    if member_id != user["id"] and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         return db.confirm_squad_registration_payment(
@@ -2042,14 +2047,12 @@ def get_member_financial_health_endpoint(
     Accessible by the member themselves or authorized executive officers.
     """
     try:
-        user_id_str = str(user.get("id", ""))
-        is_self = (user_id_str == str(member_id))
+        is_self = (int(member_id) == int(user.get("id", 0)))
         is_privileged = bool(
             user.get("is_executive") 
             or "view_all_members" in user.get("permissions", []) 
             or "manage_members" in user.get("permissions", [])
             or "manage_finances" in user.get("permissions", [])
-            or "view_financial_reports" in user.get("permissions", [])
         )
         if not is_self and not is_privileged:
             raise HTTPException(
@@ -2080,7 +2083,7 @@ def get_current_payment_advice(
     including the itemized breakdown, amounts paid, progress percentage, and outstanding balance.
     """
     try:
-        if not _user_is_member(user, member_id) and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
+        if member_id != user["id"] and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You may only view your own payment advice.")
         adv = db.generate_or_get_monthly_advice(member_id=member_id, billing_period=period)
         return {"status": "success", "data": adv}
@@ -2120,7 +2123,7 @@ def get_current_payment_advice_pdf(
     if not user or user["membership_status"] not in ("ACTIVE", "SYSTEM_ADMINISTRATOR", "PENDING_KYC"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is not active.")
 
-    if not _user_is_member(user, member_id) and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
+    if member_id != user["id"] and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You may only download your own payment advice PDF.")
 
     adv = db.generate_or_get_monthly_advice(member_id=member_id, billing_period=period)
@@ -2148,7 +2151,7 @@ def get_current_payment_advice_pdf(
 def get_member_payment_advices(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves billing statement history of all payment advices for a cooperator."""
     try:
-        if not _user_is_member(user, member_id) and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
+        if member_id != user["id"] and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You may only view your own payment advice history.")
         advices = db.get_member_payment_advices(member_id=member_id)
         return {"status": "success", "count": len(advices), "data": advices}
@@ -2163,7 +2166,7 @@ def distribute_payment(member_id: int, payload: DistributePaymentRequest, user: 
     1) Fines -> 2) Active Loan -> 3) Welfare -> 4) Shares -> 5) Regular Savings -> 6) Target Savings -> 7) Surplus into Savings.
     """
     try:
-        if not _user_is_member(user, member_id) and "manage_finances" not in user.get("permissions", []):
+        if member_id != user["id"] and "manage_finances" not in user.get("permissions", []):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
         result = db.distribute_payment_by_advice(
             member_id=member_id,
@@ -2242,7 +2245,7 @@ def _resolve_report_user(request: Request, token: Optional[str] = None) -> Dict[
 @app.get("/api/members/{member_id}/reports/years")
 def get_member_report_years(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves available financial calendar years for a member."""
-    if not _user_is_member(user, member_id) and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
+    if member_id != user["id"] and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     years = db.get_member_report_years(member_id=member_id)
     return {"status": "success", "data": years}
@@ -2255,7 +2258,7 @@ def get_member_passbook_ledger_json(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Retrieves the statutory annual passbook ledger statement with tripartite breakdown."""
-    if not _user_is_member(user, member_id) and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
+    if member_id != user["id"] and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         ledger = db.get_member_passbook_ledger(member_id=member_id, year=year)
@@ -2275,7 +2278,7 @@ def get_member_passbook_ledger_pdf(
 ):
     """Downloads official statutory Passbook Ledger statement as publication-grade PDF."""
     user = _resolve_report_user(request, token)
-    if not _user_is_member(user, member_id) and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
+    if member_id != user["id"] and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
 
     try:
@@ -2300,7 +2303,7 @@ def get_member_credits_statement_json(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Retrieves all inward remittances (credits) audit report for a member."""
-    if not _user_is_member(user, member_id) and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
+    if member_id != user["id"] and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         credits = db.get_member_credits_statement(member_id=member_id, year=year)
@@ -2318,7 +2321,7 @@ def get_member_credits_statement_pdf(
 ):
     """Downloads official Inward Remittances (Credits) audit statement as publication-grade PDF."""
     user = _resolve_report_user(request, token)
-    if not _user_is_member(user, member_id) and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
+    if member_id != user["id"] and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
 
     try:
@@ -2343,7 +2346,7 @@ def get_member_debits_statement_json(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Retrieves all outward disbursements and claims (debits) audit report for a member."""
-    if not _user_is_member(user, member_id) and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
+    if member_id != user["id"] and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         debits = db.get_member_debits_statement(member_id=member_id, year=year)
@@ -2361,7 +2364,7 @@ def get_member_debits_statement_pdf(
 ):
     """Downloads official Disbursements and Claims (Debits) audit statement as publication-grade PDF."""
     user = _resolve_report_user(request, token)
-    if not _user_is_member(user, member_id) and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
+    if member_id != user["id"] and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
 
     try:
@@ -2382,7 +2385,7 @@ def get_member_debits_statement_pdf(
 @app.get("/api/members/{member_id}/reports/loans")
 def get_member_loans_statement_json(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves loan facilities and amortization schedule statement for a member."""
-    if not _user_is_member(user, member_id) and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
+    if member_id != user["id"] and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         loans = db.get_member_loans_statement(member_id=member_id)
@@ -2399,7 +2402,7 @@ def get_member_loans_statement_pdf(
 ):
     """Downloads official Loan Facilities and Amortization statement as publication-grade PDF."""
     user = _resolve_report_user(request, token)
-    if not _user_is_member(user, member_id) and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
+    if member_id != user["id"] and "view_financial_reports" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
 
     try:
@@ -2425,7 +2428,7 @@ def get_member_id_card_data(member_id: int, user: Dict[str, Any] = Depends(get_c
     STATUTORY RULE: Accessible only after formal Secretariat approval (ACTIVE standing).
     """
     is_exec = bool(user.get("is_executive") or {"view_all_members", "manage_members", "approve_kyc"}.intersection(user.get("permissions", [])))
-    if not _user_is_member(user, member_id) and not is_exec:
+    if member_id != user["id"] and not is_exec:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You may only view your own membership ID card.")
 
     prof = db.get_member_profile(member_id)
@@ -2488,7 +2491,7 @@ def get_member_id_card_pdf(
     """
     user = _resolve_report_user(request, token)
     is_exec = bool(user.get("is_executive") or {"view_all_members", "manage_members", "approve_kyc"}.intersection(user.get("permissions", [])))
-    if not _user_is_member(user, member_id) and not is_exec:
+    if member_id != user["id"] and not is_exec:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You may only download your own ID card.")
 
     prof = db.get_member_profile(member_id)
@@ -2690,7 +2693,7 @@ def get_member_assigned_roles(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Retrieves all roles dynamically granted to a cooperator."""
-    if not _user_is_member(user, member_id) and not ({"manage_officers", "manage_members"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+    if member_id != user["id"] and not ({"manage_officers", "manage_members"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         roles = db.get_member_roles(member_id)
@@ -2757,7 +2760,7 @@ def apply_for_loan(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Submits a loan application into the Multi-Tier Sequential Governance Pipeline (Starts at Stage 1 / 0%)."""
-    if not _user_is_member(user, member_id):
+    if member_id != user["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only apply for financing for your own account.")
     try:
         guarantors_data = [g.dict() if hasattr(g, 'dict') else g for g in (payload.guarantors or [])]
@@ -2784,7 +2787,7 @@ def get_member_loans(
     Borrower view: Returns approval level in %, status, and decline reason if declined.
     Internal executive committee deliberations remain confidential.
     """
-    if not _user_is_member(user, member_id) and not ({"view_all_members", "credit_committee_approval"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+    if member_id != user["id"] and not ({"view_all_members", "credit_committee_approval"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         loans = db.get_member_loans(member_id)
@@ -2902,7 +2905,7 @@ def submit_loan_appeal(
     Allows a cooperator to contest a declined loan by providing detailed explanation
     and uploading supporting documentation (PDF, image, doc).
     """
-    if not _user_is_member(user, member_id):
+    if member_id != user["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only appeal your own loan applications.")
     try:
         res = db.submit_loan_appeal(
@@ -2969,7 +2972,7 @@ def log_manual_bank_payment(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Allows a member to log a direct Polaris Bank transfer with uploaded proof of payment."""
-    if not _user_is_member(user, member_id):
+    if member_id != user["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only log payments for your own account.")
     try:
         res = db.log_manual_bank_payment(
@@ -3017,7 +3020,7 @@ def get_member_remittance_advice_endpoint(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Fetches real-time remittance advice line items for dynamic allocation."""
-    if not _user_is_member(user, member_id) and not ({"verify_contributions", "manage_inward_remittances", "manage_finances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+    if member_id != user["id"] and not ({"verify_contributions", "manage_inward_remittances", "manage_finances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         data = db.get_member_remittance_advice(member_id, exclude_reference=exclude_reference)
@@ -3399,7 +3402,7 @@ def get_member_unified_ledger(
     Returns single consolidated member ledger with tripartite breakdowns,
     running balances, verified inflows, and pending uploads.
     """
-    if not _user_is_member(user, member_id) and not ({"view_all_members", "view_ledger_audit"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+    if member_id != user["id"] and not ({"view_all_members", "view_ledger_audit"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         return {"status": "success", "data": db.get_member_unified_ledger(member_id=member_id, limit=limit, offset=offset)}
@@ -3503,7 +3506,7 @@ def get_member_guarantor_requests(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Retrieves all incoming and historical peer loan guarantee requests for a cooperator."""
-    if not _user_is_member(user, member_id) and not (user.get("is_executive") or "credit_committee_approval" in user.get("permissions", [])):
+    if member_id != user["id"] and not (user.get("is_executive") or "credit_committee_approval" in user.get("permissions", [])):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         requests_list = db.get_member_guarantor_requests(member_id)
@@ -3525,7 +3528,7 @@ def respond_to_guarantor_request(
       and if all peer guarantors have signed, advances loan to Stage 1 Credit Committee.
     - DECLINE: Marks guarantee declined and notifies loan applicant.
     """
-    if not _user_is_member(user, member_id):
+    if member_id != user["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the designated guarantor may sign this consent.")
     try:
         result = db.respond_to_guarantor_request(
@@ -3557,7 +3560,7 @@ def submit_member_exit_request(
     - Calculates net refund = (Savings + Target Savings + Shares + Bereavement Grant) - (Loans + Fines + Exit Fee).
     - Status set to PENDING_CLEARANCE for General Secretary & President dual sign-off.
     """
-    if not _user_is_member(user, member_id) and not (user.get("is_executive") or "manage_members" in user.get("permissions", [])):
+    if member_id != user["id"] and not (user.get("is_executive") or "manage_members" in user.get("permissions", [])):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         result = db.submit_member_exit_request(
@@ -3580,7 +3583,7 @@ def get_member_exit_record(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Retrieves current or historical exit/settlement records for a member."""
-    if not _user_is_member(user, member_id) and not (user.get("is_executive") or "manage_members" in user.get("permissions", [])):
+    if member_id != user["id"] and not (user.get("is_executive") or "manage_members" in user.get("permissions", [])):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         conn = db.get_connection()
@@ -3806,7 +3809,7 @@ def get_member_administrative_ledgers(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Retrieves personal administrative ledger obligations and contributions for a member."""
-    if not _user_is_member(user, member_id) and not user.get("is_executive"):
+    if member_id != user["id"] and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to member administrative portfolio.")
     try:
         return {"status": "success", "data": db.get_member_administrative_ledgers(member_id=member_id)}
@@ -4061,7 +4064,7 @@ def get_member_dividend_preference(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Retrieves member's surplus distribution payout choice (SAVINGS_CREDIT vs BANK_TRANSFER)."""
-    if not _user_is_member(user, member_id) and not user.get("is_executive"):
+    if member_id != user["id"] and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         conn = db.get_connection()
@@ -4088,7 +4091,7 @@ def update_member_dividend_preference(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Allows member to set their dividend payout choice."""
-    if not _user_is_member(user, member_id) and not user.get("is_executive"):
+    if member_id != user["id"] and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         return db.update_member_dividend_payout_preference(member_id=member_id, payout_preference=payload.payout_preference)
@@ -4104,7 +4107,7 @@ def get_member_dividend_history(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Returns member's dividend distribution history."""
-    if not _user_is_member(user, member_id) and not user.get("is_executive"):
+    if member_id != user["id"] and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         return {"status": "success", "data": db.get_member_dividend_history(member_id=member_id)}
@@ -4325,11 +4328,9 @@ def evaluate_member_tier(member_id: int, user: Dict[str, Any] = Depends(get_curr
     posting and at the start of every monthly advice generation.
     Returns the old tier, new tier, average monthly figure, and whether the tier changed.
     """
-    roles = set(user.get("roles", []))
-    if user.get("primary_role"):
-        roles.add(user["primary_role"])
     allowed_roles = {"SUPER_ADMIN", "ADMIN", "FINANCIAL_SECRETARY", "PRESIDENT"}
-    if not (roles & allowed_roles or user.get("is_admin") or user.get("is_super_admin")):
+    user_role = user.get("primary_role") or user.get("role")
+    if user_role not in allowed_roles and not user.get("is_executive") and not user.get("is_admin"):
         raise HTTPException(status_code=403, detail="Insufficient privileges to trigger tier evaluation.")
     try:
         result = db.auto_evaluate_tier(member_id)
@@ -4346,11 +4347,9 @@ def evaluate_all_member_tiers(user: Dict[str, Any] = Depends(get_current_user)):
     Bulk re-evaluates contribution tiers for all ACTIVE members based on
     their 4-month average remittance. Returns a summary of how many tiers changed.
     """
-    roles = set(user.get("roles", []))
-    if user.get("primary_role"):
-        roles.add(user["primary_role"])
     allowed_roles = {"SUPER_ADMIN", "ADMIN", "PRESIDENT"}
-    if not (roles & allowed_roles or user.get("is_admin") or user.get("is_super_admin")):
+    user_role = user.get("primary_role") or user.get("role")
+    if user_role not in allowed_roles and not user.get("is_executive") and not user.get("is_admin"):
         raise HTTPException(status_code=403, detail="Insufficient privileges.")
     try:
         conn = db.get_connection()
