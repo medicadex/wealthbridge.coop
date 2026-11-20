@@ -2981,13 +2981,14 @@ class WealthbridgeDB:
             if cat == "SAVINGS":
                 cursor.execute("UPDATE savings_accounts SET total_balance = GREATEST(0.00, total_balance - %s) WHERE member_id = %s;", (amt, member_id))
             elif cat == "SHARE_CAPITAL":
-                units = int(amt // 1000)
                 cursor.execute("""
                     UPDATE share_accounts 
                     SET paid_up_amount = GREATEST(0.00, paid_up_amount - %s),
-                        units_held = GREATEST(0, units_held - %s)
+                        units_held = FLOOR(GREATEST(0.00, paid_up_amount - %s) / 1000),
+                        is_minimum_met = (FLOOR(GREATEST(0.00, paid_up_amount - %s) / 1000) >= 5),
+                        benefits_qualified = (FLOOR(GREATEST(0.00, paid_up_amount - %s) / 1000) >= 5)
                     WHERE member_id = %s;
-                """, (amt, units, member_id))
+                """, (amt, amt, amt, amt, member_id))
             elif cat == "WELFARE_FUND":
                 cursor.execute("UPDATE welfare_accounts SET cumulative_contributions = GREATEST(0.00, cumulative_contributions - %s) WHERE member_id = %s;", (amt, member_id))
             elif cat == "REGISTRATION_FEE":
@@ -3124,13 +3125,14 @@ class WealthbridgeDB:
                         if cat == "SAVINGS":
                             cursor.execute("UPDATE savings_accounts SET total_balance = total_balance + %s WHERE member_id = %s;", (diff, member_id))
                         elif cat == "SHARE_CAPITAL":
-                            unit_diff = int(diff // 1000)
                             cursor.execute("""
                                 UPDATE share_accounts 
-                                SET paid_up_amount = paid_up_amount + %s,
-                                    units_held = units_held + %s
+                                SET paid_up_amount = GREATEST(0.00, paid_up_amount + %s),
+                                    units_held = FLOOR(GREATEST(0.00, paid_up_amount + %s) / 1000),
+                                    is_minimum_met = (FLOOR(GREATEST(0.00, paid_up_amount + %s) / 1000) >= 5),
+                                    benefits_qualified = (FLOOR(GREATEST(0.00, paid_up_amount + %s) / 1000) >= 5)
                                 WHERE member_id = %s;
-                            """, (diff, unit_diff, member_id))
+                            """, (diff, diff, diff, diff, member_id))
                         elif cat == "WELFARE_FUND":
                             cursor.execute("UPDATE welfare_accounts SET cumulative_contributions = cumulative_contributions + %s WHERE member_id = %s;", (diff, member_id))
                     elif ttype == "DEBIT":
@@ -8377,9 +8379,12 @@ class WealthbridgeDB:
             elif category == "SHARE_CAPITAL":
                 cursor.execute("""
                     UPDATE share_accounts
-                    SET paid_up_amount = paid_up_amount + %s, units_held = units_held + FLOOR(%s / 1000)
+                    SET paid_up_amount = paid_up_amount + %s,
+                        units_held = FLOOR((paid_up_amount + %s) / 1000),
+                        is_minimum_met = (FLOOR((paid_up_amount + %s) / 1000) >= 5),
+                        benefits_qualified = (FLOOR((paid_up_amount + %s) / 1000) >= 5)
                     WHERE member_id = %s;
-                """, (dec_amt, dec_amt, member_id))
+                """, (dec_amt, dec_amt, dec_amt, dec_amt, member_id))
                 ledger = "SHARE_CAPITAL"
             elif category in ("WELFARE", "WELFARE_FUND"):
                 cursor.execute("""
@@ -10510,13 +10515,14 @@ class WealthbridgeDB:
 
             # Apply delta to Shares
             if abs(d_shares) > 0.001:
-                units_delta = int(d_shares // 1000)
                 cursor.execute("""
                     UPDATE share_accounts
-                    SET paid_up_amount = paid_up_amount + %s,
-                        units_held = units_held + %s
+                    SET paid_up_amount = GREATEST(0.00, paid_up_amount + %s),
+                        units_held = FLOOR(GREATEST(0.00, paid_up_amount + %s) / 1000),
+                        is_minimum_met = (FLOOR(GREATEST(0.00, paid_up_amount + %s) / 1000) >= 5),
+                        benefits_qualified = (FLOOR(GREATEST(0.00, paid_up_amount + %s) / 1000) >= 5)
                     WHERE member_id = %s;
-                """, (Decimal(str(d_shares)), units_delta, member_id))
+                """, (Decimal(str(d_shares)), Decimal(str(d_shares)), Decimal(str(d_shares)), Decimal(str(d_shares)), member_id))
 
             # Apply delta to Welfare
             if abs(d_welfare) > 0.001:
@@ -13960,7 +13966,13 @@ class WealthbridgeDB:
                     ))
 
                 if alloc_shares > 0:
-                    new_units = int(alloc_shares // 1000)
+                    cursor.execute("SELECT id, units_held, paid_up_amount FROM share_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
+                    sh_acc = cursor.fetchone()
+                    curr_paid_up = Decimal(str(sh_acc.get("paid_up_amount", 0.0) or 0.0)) if sh_acc else Decimal("0.00")
+                    new_paid_up = curr_paid_up + Decimal(str(alloc_shares))
+                    new_units = int(new_paid_up // 1000)
+                    is_min = (new_units >= 5)
+
                     cursor.execute("""
                         INSERT INTO transactions (
                             transaction_ref, member_id, transaction_type, ledger_category,
@@ -13970,24 +13982,23 @@ class WealthbridgeDB:
                         );
                     """, (
                         f"TXN-SHR-{member_id}-{ts_batch}", member_id, Decimal(str(alloc_shares)),
-                        payment_method, clean_ref, f"Share Capital Equity ({new_units} units - {clean_narration})", clean_date
+                        payment_method, clean_ref, f"Share Capital Equity (Total: {new_units} units, ₦{new_paid_up:,.2f} - {clean_narration})", clean_date
                     ))
-                    cursor.execute("SELECT id, units_held FROM share_accounts WHERE member_id = %s;", (member_id,))
-                    sh_acc = cursor.fetchone()
+
                     if sh_acc:
                         cursor.execute("""
                             UPDATE share_accounts
-                            SET units_held = units_held + %s,
-                                paid_up_amount = paid_up_amount + %s,
-                                is_minimum_met = ((units_held + %s) >= 5),
-                                benefits_qualified = ((units_held + %s) >= 5)
+                            SET units_held = %s,
+                                paid_up_amount = %s,
+                                is_minimum_met = %s,
+                                benefits_qualified = %s
                             WHERE member_id = %s;
-                        """, (new_units, Decimal(str(alloc_shares)), new_units, new_units, member_id))
+                        """, (new_units, new_paid_up, is_min, is_min, member_id))
                     else:
                         cursor.execute("""
                             INSERT INTO share_accounts (member_id, units_held, paid_up_amount, is_minimum_met, benefits_qualified)
-                            VALUES (%s, %s, %s, (%s >= 5), (%s >= 5));
-                        """, (member_id, new_units, Decimal(str(alloc_shares)), new_units, new_units))
+                            VALUES (%s, %s, %s, %s, %s);
+                        """, (member_id, new_units, new_paid_up, is_min, is_min))
 
                 if alloc_savings > 0:
                     cursor.execute("""
