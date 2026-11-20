@@ -2706,7 +2706,7 @@ const CONFIG_CATEGORIES = {
     icon: "📈",
     badgeClass: "bg-amber-100 text-amber-900 border-amber-200",
     keys: [
-      "SHARE_UNIT_PRICE", "MIN_SHARE_UNITS", "MAX_SHARE_UNITS", "TARGET_SHARE_CAPITAL"
+      "SHARE_UNIT_PRICE", "MIN_SHARE_UNITS", "MAX_SHARE_UNITS", "TARGET_SHARE_CAPITAL", "MIN_SHARE_REMITTANCE_AMOUNT"
     ]
   },
   fin_dividends: {

@@ -1763,7 +1763,8 @@ def verify_squad_payment(reference: str, user: Dict[str, Any] = Depends(get_curr
                 target_member_id = raw_meta.get("member_id")
             
             # Anti-IDOR: Prevent caller from stealing another member's transaction reference
-            if target_member_id is not None and int(target_member_id) != int(user.get("id")):
+            user_id_str = str(user.get("id", ""))
+            if target_member_id is not None and str(target_member_id) != user_id_str:
                 if not (user.get("is_executive") or "manage_finances" in user.get("permissions", [])):
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
@@ -2026,12 +2027,14 @@ def get_member_financial_health_endpoint(
     Accessible by the member themselves or authorized executive officers.
     """
     try:
-        is_self = (int(member_id) == int(user.get("id", 0)))
+        user_id_str = str(user.get("id", ""))
+        is_self = (user_id_str == str(member_id))
         is_privileged = bool(
             user.get("is_executive") 
             or "view_all_members" in user.get("permissions", []) 
             or "manage_members" in user.get("permissions", [])
             or "manage_finances" in user.get("permissions", [])
+            or "view_financial_reports" in user.get("permissions", [])
         )
         if not is_self and not is_privileged:
             raise HTTPException(

@@ -309,3 +309,53 @@ BROWSER SUPPORT MATRIX:
   macOS            Chrome/Edge   Native prompt → install
 
 ================================================================================
+
+
+================================================================================
+SECTION 18: DYNAMIC SHARE REMITTANCE WATERFALL & FRACTIONAL EQUITY ACCUMULATION
+================================================================================
+Date Implemented: 2026-11-20
+
+1. BUSINESS LOGIC & CONSTITUTIONAL RULES
+-----------------------------------------
+- Share Unit Nominal Value: ₦1,000.00 per share unit (Maintained).
+- Target Capitalization: ₦1,000,000.00 (Reserved strictly for administrative tracking).
+- Mandatory Minimum Holding: 5 share units (₦5,000.00) required for benefit qualification
+  (loans, voting franchise, marketplace merchant access, dividends).
+- Share Growth Limit Removed: The previous 200-unit ceiling has been lifted. Members'
+  equity ownership can grow continuously without limit.
+
+2. NEW WATERFALL PRIORITY & SHARE CALCULATION FORMULA
+------------------------------------------------------
+- Priority Order:
+  All statutory obligations and commitments (Disciplinary Fines, Registration Fees,
+  Active Loan Repayments, Welfare Solidarity Levy, Administrative Dues, and Target Savings)
+  are deducted first from the member's payment remittance.
+- Net Savings & Shares Remainder Pool:
+  Whatever balance remains after satisfying the above higher-priority obligations constitutes
+  the net savings pool.
+- Allocation to Shares:
+  * Shares receives 10% of the net remainder going to savings.
+  * Configurable Minimum Remittance Threshold: Default is ₦500.00 (managed via `system_config`
+    key `MIN_SHARE_REMITTANCE_AMOUNT`).
+  * If the calculated 10% is below the minimum threshold (e.g. ₦300 < ₦500), the system
+    allocates the minimum threshold (₦500.00) to shares as long as the remaining funds
+    are at least that amount.
+  * The remaining balance (90% or net balance after shares allocation) is credited to
+    Regular Savings (`alloc_savings`), maintaining savings as the final residual priority.
+
+3. FRACTIONAL SHARE DEPOSIT ACCUMULATION
+-----------------------------------------
+- Exact fractional share contributions (e.g. ₦500, ₦950) are credited directly to
+  the member's `paid_up_amount` in `share_accounts`.
+- Share units are automatically updated in whole numbers:
+    `units_held = int(paid_up_amount // 1000)`
+- When `units_held >= 5` (₦5,000), `is_minimum_met` and `benefits_qualified` are
+  automatically set to TRUE.
+
+4. GOVERNANCE SUITE CONFIGURATION
+----------------------------------
+- Key `MIN_SHARE_REMITTANCE_AMOUNT` (Default: "500.00") is added to `system_config`.
+- Categorized under `shares_equity` ("📈 Share Capital & Equity") in `app.js` and
+  editable directly by authorized administrators from the Governance / System Config panel.
+================================================================================

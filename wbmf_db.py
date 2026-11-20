@@ -1632,7 +1632,15 @@ class WealthbridgeDB:
         try:
             cursor.execute("SELECT config_key, config_value, description FROM system_config;")
             rows = cursor.fetchall()
-            return {row["config_key"]: row["config_value"] for row in rows}
+            cfg_dict = {row["config_key"]: row["config_value"] for row in rows}
+            if "MIN_SHARE_REMITTANCE_AMOUNT" not in cfg_dict:
+                cursor.execute("""
+                    INSERT INTO system_config (config_key, config_value, description)
+                    VALUES ('MIN_SHARE_REMITTANCE_AMOUNT', '500.00', 'Minimum share capital remittance allocation from net savings remainder in NGN');
+                """)
+                conn.commit()
+                cfg_dict["MIN_SHARE_REMITTANCE_AMOUNT"] = "500.00"
+            return cfg_dict
         finally:
             cursor.close()
             conn.close()
@@ -1644,6 +1652,16 @@ class WealthbridgeDB:
         try:
             cursor.execute("SELECT id, config_key, config_value, description, updated_at FROM system_config ORDER BY id ASC;")
             rows = cursor.fetchall()
+            keys = {r["config_key"] for r in rows}
+            if "MIN_SHARE_REMITTANCE_AMOUNT" not in keys:
+                cursor.execute("""
+                    INSERT INTO system_config (config_key, config_value, description)
+                    VALUES ('MIN_SHARE_REMITTANCE_AMOUNT', '500.00', 'Minimum share capital remittance allocation from net savings remainder in NGN');
+                """)
+                conn.commit()
+                cursor.execute("SELECT id, config_key, config_value, description, updated_at FROM system_config ORDER BY id ASC;")
+                rows = cursor.fetchall()
+
             for r in rows:
                 if r.get("updated_at") and isinstance(r["updated_at"], (datetime, date)):
                     r["updated_at"] = r["updated_at"].strftime("%Y-%m-%d %H:%M:%S")
@@ -1732,7 +1750,7 @@ class WealthbridgeDB:
                 raise ValueError("Statutory Invariant: The official cooperative email address must be 'wealthbridge.coopsociety@gmail.com'.")
 
         # Validation for numeric parameters
-        if clean_key in ("SHARE_UNIT_PRICE", "MIN_SHARE_UNITS", "MAX_SHARE_UNITS", "TARGET_SHARE_CAPITAL", "WELFARE_MONTHLY_LEVY", "REGISTRATION_FEE", "PASSBOOK_FEE"):
+        if clean_key in ("SHARE_UNIT_PRICE", "MIN_SHARE_UNITS", "MAX_SHARE_UNITS", "TARGET_SHARE_CAPITAL", "WELFARE_MONTHLY_LEVY", "REGISTRATION_FEE", "PASSBOOK_FEE", "MIN_SHARE_REMITTANCE_AMOUNT"):
             try:
                 num = float(clean_val)
                 if num <= 0:
@@ -4771,16 +4789,38 @@ class WealthbridgeDB:
             alloc_admin_levy = min(remaining_funds, rem_admin_levy)
             remaining_funds -= alloc_admin_levy
 
-            alloc_shares = min(remaining_funds, rem_shares)
-            remaining_funds -= alloc_shares
-
-            alloc_savings = min(remaining_funds, rem_savings)
-            remaining_funds -= alloc_savings
-
             alloc_targets = min(remaining_funds, rem_targets)
             remaining_funds -= alloc_targets
 
-            alloc_surplus = remaining_funds # Remainder 100% credited to Regular Savings
+            # Net Remainder Pool for Shares & Regular Savings:
+            # (Savings is the least priority of all payment advice. Shares gets 10% of whatever is left
+            # going into the savings ledger, with a configurable minimum threshold (default ₦500.00).
+            # The remaining balance goes into Regular Savings, and member shares can grow without limit).
+            net_savings_pool = remaining_funds
+            if net_savings_pool > 0:
+                cursor.execute("SELECT config_value FROM system_config WHERE config_key = 'MIN_SHARE_REMITTANCE_AMOUNT';")
+                cfg_min_row = cursor.fetchone()
+                try:
+                    min_share_amt = float(cfg_min_row["config_value"]) if (cfg_min_row and cfg_min_row.get("config_value")) else 500.0
+                except (ValueError, TypeError):
+                    min_share_amt = 500.0
+
+                ten_pct_shares = net_savings_pool * 0.10
+                if ten_pct_shares < min_share_amt:
+                    if net_savings_pool >= min_share_amt:
+                        alloc_shares = min_share_amt
+                    else:
+                        alloc_shares = net_savings_pool
+                else:
+                    alloc_shares = round(ten_pct_shares, 2)
+
+                alloc_shares = min(alloc_shares, net_savings_pool)
+                alloc_savings = round(net_savings_pool - alloc_shares, 2)
+            else:
+                alloc_shares = 0.0
+                alloc_savings = 0.0
+
+            alloc_surplus = 0.0
             remaining_funds = 0.0
 
             ref = payment_ref or f"PAY-{int(time.time()*1000)}-{secrets.token_hex(4).upper()}"
@@ -4945,7 +4985,30 @@ class WealthbridgeDB:
 
             # 4. Post Share Capital
             if alloc_shares > 0:
-                new_units = int(alloc_shares // 1000)
+                cursor.execute("SELECT id, units_held, paid_up_amount FROM share_accounts WHERE member_id = %s;", (member_id,))
+                sh_acc = cursor.fetchone()
+                if sh_acc:
+                    curr_paid_up = Decimal(str(sh_acc.get("paid_up_amount", 0.0) or 0.0))
+                    new_paid_up = curr_paid_up + Decimal(str(alloc_shares))
+                    new_units = int(new_paid_up // 1000)
+                    is_min = (new_units >= 5)
+                    cursor.execute("""
+                        UPDATE share_accounts
+                        SET units_held = %s,
+                            paid_up_amount = %s,
+                            is_minimum_met = %s,
+                            benefits_qualified = %s
+                        WHERE member_id = %s;
+                    """, (new_units, new_paid_up, is_min, is_min, member_id))
+                else:
+                    new_paid_up = Decimal(str(alloc_shares))
+                    new_units = int(new_paid_up // 1000)
+                    is_min = (new_units >= 5)
+                    cursor.execute("""
+                        INSERT INTO share_accounts (member_id, units_held, paid_up_amount, is_minimum_met, benefits_qualified)
+                        VALUES (%s, %s, %s, %s, %s);
+                    """, (member_id, new_units, new_paid_up, is_min, is_min))
+
                 cursor.execute("""
                     INSERT INTO transactions (
                         transaction_ref, member_id, transaction_type, ledger_category,
@@ -4955,24 +5018,8 @@ class WealthbridgeDB:
                     );
                 """, (
                     f"TXN-SHR-{member_id}-{ts_batch}", member_id, Decimal(str(alloc_shares)),
-                    clean_method, ref, f"Share Capital Equity Subscription ({new_units} units)"
+                    clean_method, ref, f"Share Capital Equity Subscription (Adv #{adv_row['advice_reference']})"
                 ))
-                cursor.execute("SELECT id, units_held FROM share_accounts WHERE member_id = %s;", (member_id,))
-                sh_acc = cursor.fetchone()
-                if sh_acc:
-                    cursor.execute("""
-                        UPDATE share_accounts
-                        SET units_held = units_held + %s,
-                            paid_up_amount = paid_up_amount + %s,
-                            is_minimum_met = ((units_held + %s) >= 5),
-                            benefits_qualified = ((units_held + %s) >= 5)
-                        WHERE member_id = %s;
-                    """, (new_units, Decimal(str(alloc_shares)), new_units, new_units, member_id))
-                else:
-                    cursor.execute("""
-                        INSERT INTO share_accounts (member_id, units_held, paid_up_amount, is_minimum_met, benefits_qualified)
-                        VALUES (%s, %s, %s, (%s >= 5), (%s >= 5));
-                    """, (member_id, new_units, Decimal(str(alloc_shares)), new_units, new_units))
 
             # 5. Post Regular Savings (Advised Savings + 100% of Surplus)
             total_savings_to_credit = alloc_savings + alloc_surplus
