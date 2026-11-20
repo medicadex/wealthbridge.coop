@@ -1636,7 +1636,8 @@ class WealthbridgeDB:
             if "MIN_SHARE_REMITTANCE_AMOUNT" not in cfg_dict:
                 cursor.execute("""
                     INSERT INTO system_config (config_key, config_value, description)
-                    VALUES ('MIN_SHARE_REMITTANCE_AMOUNT', '500.00', 'Minimum share capital remittance allocation from net savings remainder in NGN');
+                    VALUES ('MIN_SHARE_REMITTANCE_AMOUNT', '500.00', 'Minimum share capital remittance allocation from net savings remainder in NGN')
+                    ON CONFLICT (config_key) DO NOTHING;
                 """)
                 conn.commit()
                 cfg_dict["MIN_SHARE_REMITTANCE_AMOUNT"] = "500.00"
@@ -1656,7 +1657,8 @@ class WealthbridgeDB:
             if "MIN_SHARE_REMITTANCE_AMOUNT" not in keys:
                 cursor.execute("""
                     INSERT INTO system_config (config_key, config_value, description)
-                    VALUES ('MIN_SHARE_REMITTANCE_AMOUNT', '500.00', 'Minimum share capital remittance allocation from net savings remainder in NGN');
+                    VALUES ('MIN_SHARE_REMITTANCE_AMOUNT', '500.00', 'Minimum share capital remittance allocation from net savings remainder in NGN')
+                    ON CONFLICT (config_key) DO NOTHING;
                 """)
                 conn.commit()
                 cursor.execute("SELECT id, config_key, config_value, description, updated_at FROM system_config ORDER BY id ASC;")
