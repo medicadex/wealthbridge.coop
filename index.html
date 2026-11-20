@@ -9384,7 +9384,127 @@
 
 
 
-  <script src="app.js?v=20261119-chairman-live-advice-03"></script>
+  <!-- =========================================================================
+       MODAL: SECRETARIAT ADMISSION CHECKLIST (4 GATES)
+       ========================================================================= -->
+  <div id="modal-admission-checklist" onclick="if(event.target === this) closeAdmissionChecklistModal()"
+    class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4"
+    style="display:none;">
+    <div class="bg-white rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden animate-scale-up max-h-[92vh] flex flex-col">
+      <!-- Modal Header -->
+      <div class="flex items-center justify-between p-5 border-b border-slate-200 bg-gradient-to-r from-slate-50 to-indigo-50/40">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-2xl bg-indigo-600 text-white flex items-center justify-center text-xl shadow-md">
+            📋
+          </div>
+          <div>
+            <span class="px-2 py-0.5 rounded text-[10px] font-extrabold bg-indigo-100 text-indigo-900 uppercase tracking-wider">Secretariat Authority Desk</span>
+            <h3 class="font-black text-base text-slate-900 mt-0.5">Member Admission Checklist (4 Gates)</h3>
+          </div>
+        </div>
+        <button type="button" onclick="closeAdmissionChecklistModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-sm transition">✕</button>
+      </div>
+
+      <!-- Modal Body -->
+      <div class="p-6 overflow-y-auto space-y-4 text-xs">
+        <!-- Member Summary Card -->
+        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex items-center justify-between">
+          <div>
+            <span id="chk-member-code" class="font-mono font-black text-indigo-700 text-sm block">WMC-2026-000</span>
+            <span id="chk-member-name" class="font-bold text-slate-900 text-sm block">Applicant Name</span>
+            <span id="chk-member-tier" class="text-[10px] text-slate-500 uppercase font-semibold">Standard Tier</span>
+          </div>
+          <div id="chk-status-pill" class="text-right">
+            <span class="px-2.5 py-1 rounded-full text-[10px] font-black bg-amber-100 text-amber-800">PENDING KYC</span>
+          </div>
+        </div>
+
+        <p class="text-slate-500 text-[11px] leading-relaxed">
+          Statutory Invariant: The General Secretary must verify all four institutional gates prior to admitting an applicant into active cooperative membership standing.
+        </p>
+
+        <!-- Gates Container -->
+        <div class="space-y-3">
+          <!-- Gate 1: Biodata & Contact -->
+          <div id="chk-gate-1" class="border rounded-2xl p-4 transition">
+            <div class="flex items-center justify-between mb-1.5">
+              <div class="flex items-center gap-2">
+                <span id="chk-gate-1-icon" class="text-base">⏳</span>
+                <span class="font-bold text-slate-800 text-xs">Gate 1: Core Biodata &amp; Contact (100%)</span>
+              </div>
+              <span id="chk-gate-1-badge" class="px-2 py-0.5 rounded-full text-[10px] font-black">Checking...</span>
+            </div>
+            <p id="chk-gate-1-summary" class="text-[11px] text-slate-600 ml-6"></p>
+          </div>
+
+          <!-- Gate 2: NIN & BVN -->
+          <div id="chk-gate-2" class="border rounded-2xl p-4 transition">
+            <div class="flex items-center justify-between mb-1.5">
+              <div class="flex items-center gap-2">
+                <span id="chk-gate-2-icon" class="text-base">⏳</span>
+                <span class="font-bold text-slate-800 text-xs">Gate 2: National Identity (NIN &amp; BVN)</span>
+              </div>
+              <span id="chk-gate-2-badge" class="px-2 py-0.5 rounded-full text-[10px] font-black">Checking...</span>
+            </div>
+            <p id="chk-gate-2-summary" class="text-[11px] text-slate-600 ml-6"></p>
+          </div>
+
+          <!-- Gate 3: Treasurer Registration Fee -->
+          <div id="chk-gate-3" class="border rounded-2xl p-4 transition">
+            <div class="flex items-center justify-between mb-1.5">
+              <div class="flex items-center gap-2">
+                <span id="chk-gate-3-icon" class="text-base">⏳</span>
+                <span class="font-bold text-slate-800 text-xs">Gate 3: Treasury Registration Fee</span>
+              </div>
+              <span id="chk-gate-3-badge" class="px-2 py-0.5 rounded-full text-[10px] font-black">Checking...</span>
+            </div>
+            <p id="chk-gate-3-summary" class="text-[11px] text-slate-600 ml-6"></p>
+            <div id="chk-gate-3-receipt" class="mt-2 ml-6 hidden"></div>
+          </div>
+
+          <!-- Gate 4: Compliance & NOK -->
+          <div id="chk-gate-4" class="border rounded-2xl p-4 transition">
+            <div class="flex items-center justify-between mb-1.5">
+              <div class="flex items-center gap-2">
+                <span id="chk-gate-4-icon" class="text-base">⏳</span>
+                <span class="font-bold text-slate-800 text-xs">Gate 4: Statutory Compliance &amp; Next of Kin</span>
+              </div>
+              <span id="chk-gate-4-badge" class="px-2 py-0.5 rounded-full text-[10px] font-black">Checking...</span>
+            </div>
+            <p id="chk-gate-4-summary" class="text-[11px] text-slate-600 ml-6"></p>
+          </div>
+        </div>
+
+        <!-- Chairman Emergency Override Box -->
+        <div id="chk-override-box" class="hidden p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
+          <div class="flex items-center gap-2 mb-1">
+            <span>🛡️</span>
+            <span class="font-bold text-amber-900 text-xs">Chairman / Executive Authority Override</span>
+          </div>
+          <p class="text-[10px] text-amber-700 mb-2.5">
+            If registration fee payment was confirmed through external institutional channels, the Chairman or President may grant an emergency override for Gate 3.
+          </p>
+          <button type="button" onclick="confirmAdmissionActivation(true)" class="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-sm transition">
+            🔓 Authorize Override &amp; Admit Member
+          </button>
+        </div>
+      </div>
+
+      <!-- Modal Footer -->
+      <div class="p-5 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
+        <button type="button" onclick="closeAdmissionChecklistModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-100 transition">
+          Close
+        </button>
+        <button id="btn-activate-member" type="button" onclick="confirmAdmissionActivation(false)" disabled class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md transition disabled:opacity-40 disabled:cursor-not-allowed">
+          🎓 Confirm Admission &amp; Activate Member
+        </button>
+      </div>
+    </div>
+  </div>
+
+
+
+  <script src="app.js?v=20261120-secretary-treasurer-separation-01"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER

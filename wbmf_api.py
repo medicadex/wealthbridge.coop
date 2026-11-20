@@ -434,6 +434,7 @@ class OnboardingRequest(BaseModel):
 
 class ApproveMemberRequest(BaseModel):
     member_id: int = Field(..., description="Member ID to approve")
+    chairman_override: Optional[bool] = Field(default=False, description="Emergency override for Gate 3 (Registration Fee)")
 
 class RejectMemberRequest(BaseModel):
     member_id: int = Field(..., description="Member ID to reject/suspend")
@@ -970,11 +971,31 @@ def get_pending_members(_: Dict[str, Any] = Depends(require_permission("manage_m
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.get("/api/admin/member/{member_id}/admission-checklist")
+def get_member_admission_checklist_endpoint(
+    member_id: int,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Retrieves the 4-gate admission checklist for Secretary KYC vetting."""
+    if not ({"approve_kyc", "manage_members"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Secretariat privileges required.")
+    try:
+        data = db.get_member_admission_checklist(member_id)
+        return {"status": "success", "data": data}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[ADMISSION CHECKLIST] error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/api/admin/approve-member")
 def approve_member(payload: ApproveMemberRequest, user: Dict[str, Any] = Depends(require_permission("approve_kyc"))):
-    """GENERAL_SECRETARY: Approves and activates a member into full standing."""
+    """GENERAL_SECRETARY: Approves and activates a member into full standing using 4-gate checklist."""
     try:
-        return db.approve_member_kyc(payload.member_id, user["id"])
+        is_chairman_or_super = bool(user.get("is_executive") or user.get("role") in ("PRESIDENT", "CHAIRMAN", "SUPER_ADMIN"))
+        override = bool(payload.chairman_override and is_chairman_or_super)
+        return db.approve_member_kyc(payload.member_id, user["id"], chairman_override=override)
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:

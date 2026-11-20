@@ -2490,31 +2490,219 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
-    def approve_member_kyc(self, member_id: int, officer_id: int) -> Dict[str, Any]:
+    def get_member_admission_checklist(self, member_id: int) -> Dict[str, Any]:
         """
-        GENERAL_SECRETARY action: Approves KYC and transitions member status from
-        PENDING_KYC to ACTIVE, and enables voting & passbook generation.
+        Calculates and returns the 4-Gate Admission Checklist for the General Secretary:
+        Gate 1: Core Biodata & Contact (100% Complete)
+        Gate 2: National Identity Verification (NIN & BVN Provided)
+        Gate 3: Treasury Registration Fee Confirmation (Confirmed by Treasurer via Inward Remittance)
+        Gate 4: Statutory Compliance & Disclosures (Next of Kin, Bank Payout Details, Bye-Laws)
         """
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
-            cursor.execute("SELECT id, member_code, first_name, last_name, status FROM members WHERE id = %s;", (member_id,))
+            cursor.execute("""
+                SELECT 
+                    id, member_code, first_name, last_name, email, phone, gender,
+                    marital_status, employment_status, residential_address, passport_photo,
+                    identification_type, identification_number, bvn,
+                    bank_name, bank_account_number, bank_account_name,
+                    contribution_tier, status AS membership_status,
+                    COALESCE(registration_fee_paid, FALSE) AS registration_fee_paid,
+                    registration_verification_status, registration_payment_reference,
+                    registration_receipt_url, registration_receipt_filename,
+                    registration_payment_method, registration_paid_at,
+                    admission_date
+                FROM members
+                WHERE id = %s;
+            """, (member_id,))
+            member = cursor.fetchone()
+            if not member:
+                raise ValueError(f"Member #{member_id} not found.")
+
+            cursor.execute("SELECT * FROM next_of_kin WHERE member_id = %s LIMIT 1;", (member_id,))
+            nok = cursor.fetchone()
+
+            # Gate 1: Core Biodata & Contact (100% Complete)
+            missing_biodata = []
+            if not member.get("first_name"): missing_biodata.append("First Name")
+            if not member.get("last_name"): missing_biodata.append("Last Name")
+            if not member.get("gender"): missing_biodata.append("Gender")
+            if not member.get("employment_status"): missing_biodata.append("Employment Status")
+            if not member.get("residential_address"): missing_biodata.append("Residential Address")
+            
+            email_val = str(member.get("email") or "").strip()
+            if not (email_val and "@" in email_val and "." in email_val):
+                missing_biodata.append("Valid Email Address")
+                
+            phone_val = str(member.get("phone") or "").strip().replace("+", "").replace("-", "")
+            if not (phone_val and len(phone_val) >= 10 and phone_val.isdigit()):
+                missing_biodata.append("Valid Phone Number (10+ digits)")
+
+            photo_val = str(member.get("passport_photo") or "").strip()
+            has_photo = bool(
+                photo_val.startswith("data:image/") or 
+                photo_val.lower().endswith(('.jpg', '.jpeg', '.png', '.webp')) or
+                (len(photo_val) > 80 and ("/uploads/" in photo_val or "http" in photo_val))
+            )
+            if not has_photo:
+                missing_biodata.append("Passport Photograph")
+
+            gate_1_satisfied = (len(missing_biodata) == 0)
+
+            # Gate 2: National Identity (NIN & BVN Provided)
+            missing_identity = []
+            id_num = str(member.get("identification_number") or "").strip()
+            if not (id_num and len(id_num) >= 8):
+                missing_identity.append("National Identity Number (NIN / National ID)")
+
+            bvn_num = str(member.get("bvn") or "").strip()
+            if not (bvn_num and len(bvn_num) >= 10):
+                missing_identity.append("Bank Verification Number (BVN)")
+
+            gate_2_satisfied = (len(missing_identity) == 0)
+
+            # Gate 3: Treasury Registration Fee Confirmation
+            gate_3_satisfied = bool(member.get("registration_fee_paid"))
+            reg_status_label = "CONFIRMED" if gate_3_satisfied else (member.get("registration_verification_status") or "UNPAID")
+            reg_details = {
+                "paid": gate_3_satisfied,
+                "status": reg_status_label,
+                "payment_reference": member.get("registration_payment_reference"),
+                "receipt_url": member.get("registration_receipt_url"),
+                "payment_method": member.get("registration_payment_method") or "BANK_TRANSFER"
+            }
+
+            # Gate 4: Statutory Compliance & Disclosures (NOK, Bank Payout)
+            missing_compliance = []
+            if not (nok and nok.get("full_name") and nok.get("relationship") and nok.get("phone")):
+                missing_compliance.append("Next of Kin Full Profile (Name, Relationship, Phone)")
+
+            b_name = str(member.get("bank_name") or "").strip()
+            b_acc = str(member.get("bank_account_number") or "").strip()
+            b_acc_name = str(member.get("bank_account_name") or "").strip()
+            if not (b_name and b_acc and len(b_acc) >= 10 and b_acc_name):
+                missing_compliance.append("Commercial Bank Account for Payouts (Bank, NUBAN, Account Name)")
+
+            gate_4_satisfied = (len(missing_compliance) == 0)
+
+            all_satisfied = gate_1_satisfied and gate_2_satisfied and gate_3_satisfied and gate_4_satisfied
+
+            return {
+                "member_id": member["id"],
+                "member_code": member["member_code"],
+                "full_name": f"{member['first_name']} {member['last_name']}".strip(),
+                "tier": member.get("contribution_tier", "STANDARD"),
+                "status": member.get("membership_status"),
+                "all_satisfied": all_satisfied,
+                "can_activate": all_satisfied,
+                "gates": {
+                    "biodata": {
+                        "gate_number": 1,
+                        "label": "Core Biodata & Contact Information",
+                        "satisfied": gate_1_satisfied,
+                        "missing": missing_biodata,
+                        "summary": "100% complete and verified" if gate_1_satisfied else f"Missing: {', '.join(missing_biodata)}"
+                    },
+                    "identity": {
+                        "gate_number": 2,
+                        "label": "Statutory National Identity (NIN & BVN)",
+                        "satisfied": gate_2_satisfied,
+                        "missing": missing_identity,
+                        "summary": "NIN & BVN provided" if gate_2_satisfied else f"Missing: {', '.join(missing_identity)}",
+                        "nin_masked": mask_pii_identifier(id_num) if id_num else None,
+                        "bvn_masked": mask_pii_identifier(bvn_num) if bvn_num else None
+                    },
+                    "registration_fee": {
+                        "gate_number": 3,
+                        "label": "Treasury Registration Fee Confirmation",
+                        "satisfied": gate_3_satisfied,
+                        "details": reg_details,
+                        "summary": "Confirmed by Treasurer via Inward Remittance" if gate_3_satisfied else (
+                            "Receipt uploaded — Awaiting Treasurer Inward Remittance Reconciliation" if member.get("registration_verification_status") == "RECEIPT_UPLOADED" else "Registration fee payment pending"
+                        )
+                    },
+                    "compliance": {
+                        "gate_number": 4,
+                        "label": "Statutory Compliance & Disclosures",
+                        "satisfied": gate_4_satisfied,
+                        "missing": missing_compliance,
+                        "summary": "Next of Kin & Bank Payout Details complete" if gate_4_satisfied else f"Missing: {', '.join(missing_compliance)}"
+                    }
+                }
+            }
+        finally:
+            cursor.close()
+            conn.close()
+
+    def approve_member_kyc(self, member_id: int, officer_id: int, chairman_override: bool = False) -> Dict[str, Any]:
+        """
+        GENERAL_SECRETARY action: Approves KYC and transitions member status from
+        PENDING_KYC to ACTIVE using the 4-Gate Admission Checklist.
+        Enforces:
+          Gate 1: Core Biodata (100% complete)
+          Gate 2: National Identity (NIN & BVN provided)
+          Gate 3: Treasury Registration Fee confirmed (unless chairman_override is True)
+          Gate 4: Statutory Compliance & Disclosures (NOK, Bank Details)
+        """
+        checklist = self.get_member_admission_checklist(member_id)
+        gates = checklist["gates"]
+        
+        # Verify mandatory gates
+        failed_gates = []
+        if not gates["biodata"]["satisfied"]:
+            failed_gates.append(f"Gate 1 (Biodata): {gates['biodata']['summary']}")
+        if not gates["identity"]["satisfied"]:
+            failed_gates.append(f"Gate 2 (Identity): {gates['identity']['summary']}")
+        if not gates["registration_fee"]["satisfied"] and not chairman_override:
+            failed_gates.append(f"Gate 3 (Registration Fee): {gates['registration_fee']['summary']}")
+        if not gates["compliance"]["satisfied"]:
+            failed_gates.append(f"Gate 4 (Compliance): {gates['compliance']['summary']}")
+
+        if failed_gates:
+            raise ValueError(
+                f"Admission Checklist Requirements Not Met for {checklist['member_code']}: "
+                f"{'; '.join(failed_gates)}. All 4 criteria must be satisfied prior to statutory admission."
+            )
+
+        clean_officer_id = self._clean_officer_id(officer_id)
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT id, member_code, first_name, last_name, status, email FROM members WHERE id = %s;", (member_id,))
             member = cursor.fetchone()
             if not member:
                 raise ValueError("Target member record not found.")
 
             cursor.execute("""
                 UPDATE members 
-                SET status = 'ACTIVE', admission_date = CURDATE()
+                SET status = 'ACTIVE',
+                    admission_date = CURRENT_DATE,
+                    kyc_completion_percent = 100
                 WHERE id = %s;
             """, (member_id,))
+
+            conn.commit()
+
+            override_note = " [CHAIRMAN/PRESIDENT EMERGENCY OVERRIDE FOR REGISTRATION FEE]" if (chairman_override and not gates["registration_fee"]["satisfied"]) else ""
+            self.log_audit_event(
+                user_id=clean_officer_id,
+                actor_name=f"General Secretary / Executive Admin #{clean_officer_id}",
+                actor_role="SECRETARIAT",
+                action="MEMBER_ADMITTED_ACTIVE",
+                resource_type="MEMBER",
+                resource_id=member["member_code"],
+                details_before={"status": member["status"]},
+                details_after={"status": "ACTIVE", "admission_date": datetime.now().strftime("%Y-%m-%d"), "checklist_passed": True, "override": chairman_override},
+                summary=f"General Secretary formally approved 4-gate KYC admission checklist for {member['member_code']} ({member['first_name']} {member['last_name']}){override_note}."
+            )
 
             return {
                 "status": "SUCCESS",
                 "member_id": member_id,
                 "member_code": member["member_code"],
                 "full_name": f"{member['first_name']} {member['last_name']}",
-                "message": f"Member {member['member_code']} successfully approved & activated into Society Standing."
+                "message": f"Cooperator {member['member_code']} ({member['first_name']} {member['last_name']}) has passed the 4-Gate Admission Checklist and is formally admitted into active society membership."
             }
         finally:
             cursor.close()
@@ -13252,7 +13440,8 @@ class WealthbridgeDB:
         action: str = "APPROVE",
         notes: str = None
     ) -> Dict[str, Any]:
-        """Admin confirmation of registration fee. Activates the cooperator account and creates double-entry GL records."""
+        """Confirmation of registration fee. Confirms payment status without premature member activation (Secretary retains admission authority)."""
+        clean_officer_id = self._clean_officer_id(admin_id)
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -13268,10 +13457,9 @@ class WealthbridgeDB:
                     SET 
                         registration_fee_paid = TRUE,
                         registration_verification_status = 'CONFIRMED',
-                        registration_verified_by = %s,
-                        status = 'ACTIVE'
+                        registration_verified_by = %s
                     WHERE id = %s;
-                """, (int(admin_id) if str(admin_id).isdigit() else 1, member_id))
+                """, (clean_officer_id, member_id))
 
                 # Record transaction in transactions table
                 cfg = self.get_system_config()
@@ -13285,29 +13473,29 @@ class WealthbridgeDB:
                         'POLARIS_BANK_TRANSFER', %s, 'Statutory Entrance & Passbook/ID Fee - Verified',
                         'VERIFIED', %s, CURRENT_DATE
                     );
-                """, (f"TX-REG-{member['member_code']}-{int(time.time())}", member_id, Decimal(str(total_fee)), f"REG-FEE-{member['member_code']}", int(admin_id) if str(admin_id).isdigit() else 1))
+                """, (f"TX-REG-{member['member_code']}-{int(time.time())}", member_id, Decimal(str(total_fee)), f"REG-FEE-{member['member_code']}", clean_officer_id))
 
                 conn.commit()
 
                 self.log_audit_event(
-                    user_id=int(admin_id) if str(admin_id).isdigit() else 1,
-                    actor_name="Secretariat / Executive Admin",
-                    actor_role="ADMIN",
+                    user_id=clean_officer_id,
+                    actor_name="Treasury / Executive Admin",
+                    actor_role="TREASURY",
                     action="REGISTRATION_FEE_VERIFIED",
                     resource_type="MEMBER_ONBOARDING",
                     resource_id=str(member_id),
                     details_before={"registration_fee_paid": False},
                     details_after={"registration_fee_paid": True, "verification_status": "CONFIRMED"},
-                    summary=f"Approved registration fee for {member['first_name']} {member['last_name']} ({member['member_code']}). Profile activated."
+                    summary=f"Approved registration fee for {member['first_name']} {member['last_name']} ({member['member_code']}). Awaiting General Secretary KYC checklist."
                 )
 
                 return {
                     "status": "SUCCESS",
                     "member_id": member_id,
-                    "membership_status": "ACTIVE",
+                    "membership_status": member["status"],
                     "registration_fee_paid": True,
                     "verification_status": "CONFIRMED",
-                    "message": f"Registration payment confirmed for {member['first_name']} {member['last_name']} ({member['member_code']}). Account is now fully active!"
+                    "message": f"Registration payment confirmed for {member['first_name']} {member['last_name']} ({member['member_code']}). Cooperator remains in KYC queue for General Secretary 4-gate checklist verification."
                 }
             else:
                 cursor.execute("""

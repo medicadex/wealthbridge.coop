@@ -2170,8 +2170,8 @@ async function loadPendingMembers() {
           <button onclick="openApplicantDossier(${m.id})" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] transition shadow-sm">
             🔍 Inspect Dossier
           </button>
-          <button onclick="approveKYC(${m.id})" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] transition shadow-sm">
-            ✅ Approve KYC
+          <button onclick="openAdmissionChecklistModal(${m.id})" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] transition shadow-sm">
+            📋 Inspect &amp; Approve
           </button>
           <button onclick="rejectKYC(${m.id})" class="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-red-100 hover:text-red-700 text-slate-700 font-bold text-[10px] transition">
             ❌ Reject
@@ -2186,31 +2186,176 @@ async function loadPendingMembers() {
   }
 }
 
-async function approveKYC(memberId) {
-  if (!confirm(`Are you sure you want to approve and activate Member ID #${memberId}?`)) return;
+let currentAdmissionChecklistMemberId = null;
+
+async function openAdmissionChecklistModal(memberId) {
+  currentAdmissionChecklistMemberId = memberId;
+  const modal = document.getElementById("modal-admission-checklist");
+  if (!modal) {
+    alert("Admission Checklist Modal is not present in DOM.");
+    return;
+  }
+
+  // Reset UI elements
+  document.getElementById("chk-member-code").textContent = "Loading...";
+  document.getElementById("chk-member-name").textContent = "Fetching Member Dossier...";
+  document.getElementById("chk-member-tier").textContent = "";
+  
+  const activateBtn = document.getElementById("btn-activate-member");
+  if (activateBtn) {
+    activateBtn.disabled = true;
+    activateBtn.className = "px-5 py-2.5 rounded-xl bg-slate-300 text-slate-500 font-black text-xs shadow-none cursor-not-allowed transition opacity-60";
+    activateBtn.textContent = "⏳ Evaluating Gates...";
+  }
+
+  const overrideBox = document.getElementById("chk-override-box");
+  if (overrideBox) overrideBox.classList.add("hidden");
+
+  // Show modal
+  modal.classList.remove("hidden");
+  modal.style.display = "flex";
 
   try {
-    const res = await fetch(`${API_BASE_URL}/admin/approve-member`, {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/member/${memberId}/admission-checklist`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || "Could not retrieve admission checklist.");
+    }
+    const json = await res.json();
+    const data = json.data;
+
+    document.getElementById("chk-member-code").textContent = data.member_code;
+    document.getElementById("chk-member-name").textContent = data.full_name;
+    document.getElementById("chk-member-tier").textContent = `${data.tier} CONTRIBUTION TIER`;
+
+    const gates = data.gates;
+
+    function renderGate(gateKey, elemPrefix) {
+      const g = gates[gateKey];
+      const box = document.getElementById(elemPrefix);
+      const icon = document.getElementById(`${elemPrefix}-icon`);
+      const badge = document.getElementById(`${elemPrefix}-badge`);
+      const summary = document.getElementById(`${elemPrefix}-summary`);
+      if (!box || !icon || !badge || !summary) return;
+
+      if (g.satisfied) {
+        box.className = "border rounded-2xl p-4 bg-emerald-50/70 border-emerald-200 transition";
+        icon.textContent = "✅";
+        badge.className = "px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800";
+        badge.textContent = "VERIFIED";
+        summary.className = "text-[11px] text-emerald-800 ml-6 font-medium";
+        summary.textContent = g.summary || "Requirements satisfied";
+      } else {
+        box.className = "border rounded-2xl p-4 bg-rose-50/70 border-rose-200 transition";
+        icon.textContent = "❌";
+        badge.className = "px-2.5 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800";
+        badge.textContent = "INCOMPLETE";
+        summary.className = "text-[11px] text-rose-800 ml-6 font-medium";
+        summary.textContent = g.summary || (g.missing ? `Missing: ${g.missing.join(", ")}` : "Pending completion");
+      }
+    }
+
+    renderGate("biodata", "chk-gate-1");
+    renderGate("identity", "chk-gate-2");
+    renderGate("registration_fee", "chk-gate-3");
+    renderGate("compliance", "chk-gate-4");
+
+    // Gate 3 receipt preview if available
+    const g3Receipt = document.getElementById("chk-gate-3-receipt");
+    if (g3Receipt) {
+      if (gates.registration_fee.details && gates.registration_fee.details.receipt_url) {
+        g3Receipt.classList.remove("hidden");
+        g3Receipt.innerHTML = `
+          <div class="flex items-center gap-2 mt-1">
+            <span class="text-[10px] text-slate-500 font-bold">Teller / Ref:</span>
+            <span class="font-mono text-[10px] text-slate-800 font-black">${gates.registration_fee.details.payment_reference || 'N/A'}</span>
+            <button type="button" onclick="openViewReceiptModal('${gates.registration_fee.details.receipt_url}', 'Registration Receipt', '${gates.registration_fee.details.payment_reference || ''}')" class="px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 font-bold text-[9px] ml-1">
+              📄 View Uploaded Proof
+            </button>
+          </div>
+        `;
+      } else {
+        g3Receipt.classList.add("hidden");
+      }
+    }
+
+    // Activate Button state
+    if (activateBtn) {
+      if (data.all_satisfied) {
+        activateBtn.disabled = false;
+        activateBtn.className = "px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md transition";
+        activateBtn.textContent = "🎓 Confirm Admission & Activate Member";
+      } else {
+        activateBtn.disabled = true;
+        activateBtn.className = "px-5 py-2.5 rounded-xl bg-slate-300 text-slate-500 font-black text-xs shadow-none cursor-not-allowed transition opacity-60";
+        activateBtn.textContent = "🔒 Requirements Incomplete (Locked)";
+      }
+    }
+
+    // Chairman Emergency Override Box
+    const isExec = Boolean(currentUser && (currentUser.is_executive || ["PRESIDENT", "CHAIRMAN", "SUPER_ADMIN"].includes(currentUser.primary_role)));
+    if (overrideBox) {
+      if (isExec && !gates.registration_fee.satisfied) {
+        overrideBox.classList.remove("hidden");
+      } else {
+        overrideBox.classList.add("hidden");
+      }
+    }
+
+  } catch (err) {
+    alert(`Could not load checklist: ${err.message}`);
+    closeAdmissionChecklistModal();
+  }
+}
+window.openAdmissionChecklistModal = openAdmissionChecklistModal;
+
+function closeAdmissionChecklistModal() {
+  const modal = document.getElementById("modal-admission-checklist");
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.style.display = "none";
+  }
+  currentAdmissionChecklistMemberId = null;
+}
+window.closeAdmissionChecklistModal = closeAdmissionChecklistModal;
+
+async function confirmAdmissionActivation(isOverride = false) {
+  if (!currentAdmissionChecklistMemberId) return;
+
+  const promptMsg = isOverride
+    ? "Are you sure you want to grant an EMERGENCY CHAIRMAN OVERRIDE for Gate 3 (Registration Fee) and formally admit this member into full active standing?"
+    : "Are you sure all 4 checklist criteria are verified and you want to formally admit this member into full active society standing?";
+
+  if (!confirm(promptMsg)) return;
+
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/approve-member`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        member_id: memberId,
-        officer_id: currentUser ? currentUser.id : 2
+        member_id: currentAdmissionChecklistMemberId,
+        chairman_override: isOverride
       })
     });
 
     const data = await res.json();
     if (res.ok) {
-      alert(`Success! ${data.message}`);
+      alert(`🎉 Admission Success!\n${data.message}`);
+      closeAdmissionChecklistModal();
       loadPendingMembers();
       loadExecMembersRegistry();
       loadExecutiveMetrics();
     } else {
-      alert(`Error: ${data.detail || "Approval failed."}`);
+      alert(`❌ Admission Blocked: ${data.detail || "Validation failed."}`);
     }
   } catch (err) {
-    alert("Connection error occurred while approving member.");
+    alert("Connection error occurred while confirming admission.");
   }
+}
+window.confirmAdmissionActivation = confirmAdmissionActivation;
+
+async function approveKYC(memberId) {
+  openAdmissionChecklistModal(memberId);
 }
 
 async function rejectKYC(memberId) {
@@ -14451,7 +14596,7 @@ async function loadPendingRegistrationPayments() {
           <td class="p-3">${receiptAction}</td>
           <td class="p-3 text-right space-x-1.5 whitespace-nowrap">
             <button type="button" onclick="verifyRegistrationPayment(${r.id}, 'APPROVE')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm active:scale-95 transition">
-              ✓ Confirm &amp; Activate
+              ✓ Confirm Payment
             </button>
             <button type="button" onclick="verifyRegistrationPayment(${r.id}, 'REJECT')" class="px-2.5 py-1.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 font-bold text-xs active:scale-95 transition">
               ✕
@@ -14469,7 +14614,9 @@ async function loadPendingRegistrationPayments() {
 window.loadPendingRegistrationPayments = loadPendingRegistrationPayments;
 
 async function verifyRegistrationPayment(memberId, action) {
-  const actionLabel = action === "APPROVE" ? "approve & activate this cooperator" : "decline this registration payment";
+  const actionLabel = action === "APPROVE" 
+    ? "confirm this registration payment (member will remain in KYC queue for General Secretary checklist verification)" 
+    : "decline this registration payment";
   if (!confirm(`Are you sure you want to ${actionLabel}?`)) return;
 
   let notes = "";
@@ -14478,19 +14625,19 @@ async function verifyRegistrationPayment(memberId, action) {
   }
 
   try {
-    const res = await fetch(`${API_BASE_URL}/members/${memberId}/verify-registration-payment`, {
+    const res = await authenticatedFetch(`${API_BASE_URL}/members/${memberId}/verify-registration-payment`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: action, notes: notes })
     });
 
     if (!res.ok) {
-      const err = await res.json();
+      const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || "Failed to process verification.");
     }
 
     const data = await res.json();
-    alert(`✅ ${data.message || 'Action executed successfully!'}`);
+    alert(`✅ ${data.message || 'Payment confirmed successfully!'}`);
     loadPendingRegistrationPayments();
     fetchAllMembers();
   } catch (err) {
