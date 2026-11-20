@@ -126,3 +126,186 @@ The following queries deliberately INCLUDE `REVERSED` rows:
 ---------------
 `python -m py_compile wbmf_db.py` exits 0.
 ================================================================================
+
+
+================================================================================
+SECTION 17: REGISTRATION PANEL IMPROVEMENTS & PWA INSTALLABILITY
+================================================================================
+Date Implemented: 2026-11-20
+
+================================================================================
+17A. CONTRIBUTION TIER REMOVED FROM REGISTRATION FORM
+================================================================================
+
+CHANGE:
+  The "Contribution Tier" dropdown has been completely removed from the
+  public member registration panel (modal-registration in index.html).
+
+REASON:
+  Tier selection by the member at sign-up was unreliable. Members could
+  self-select a higher tier without contributing accordingly. Tier must
+  be objectively assessed from actual payment behaviour.
+
+NEW LOGIC — AUTO TIER EVALUATION (Backend):
+  File: wbmf_db.py -> auto_evaluate_tier(member_id)
+
+  How it works:
+  - Looks at the member's total CREDIT contributions (SAVINGS + SHARES +
+    WELFARE_FUND transactions with status IN ('VERIFIED', 'CONFIRMED'))
+    over the last 4 calendar months.
+  - Divides total by months sampled to get the average monthly remittance.
+  - For members with < 4 months since admission, divides only by months
+    elapsed since admission_date (minimum 1), so they are not penalised.
+
+  Tier Thresholds:
+    STANDARD : avg_monthly < ₦25,000
+    PLUS     : ₦25,000 <= avg_monthly < ₦50,000
+    PREMIUM  : avg_monthly >= ₦50,000
+
+  Trigger Points:
+    1. After every confirmed remittance via distribute_payment_by_advice()
+       (fires AFTER conn.close() in a fresh connection — non-blocking).
+    2. At the START of generate_or_get_monthly_advice() before advice
+       computation (ensures tier is current before obligation is calculated).
+
+  New member default:
+    contribution_tier = 'STANDARD' (set in RegistrationRequest default and
+    in app.js handleRegistrationSubmit — hardcoded, not from form).
+
+  Return payload:
+    {
+      "member_id": int,
+      "member_code": str,
+      "old_tier": str,
+      "new_tier": str,
+      "avg_monthly": float,
+      "months_sampled": int,
+      "changed": bool
+    }
+
+FRONTEND CHANGES:
+  - index.html: Removed <select id="reg-tier"> and its label from the
+    registration form grid. The Employment field now spans full width.
+  - app.js handleRegistrationSubmit(): const tier = "STANDARD" (hardcoded).
+  - app.js selectTierAndRegister(tier): Still opens the modal; the tier
+    param is intentionally ignored (the tier cards on the homepage still
+    exist for display/marketing; they just open the form without pre-selecting).
+
+ADMIN PANELS UNAFFECTED:
+  - Admin "Add Member" panel (#admin-add-tier) and Admin "Edit Member"
+    panel (#admin-edit-tier) retain their tier dropdowns. Executives can
+    still manually override a member's tier from the admin console.
+
+NEW API ENDPOINTS:
+  POST /api/members/{member_id}/evaluate-tier
+    - Manually triggers auto_evaluate_tier() for one member.
+    - Allowed roles: SUPER_ADMIN, ADMIN, FINANCIAL_SECRETARY, PRESIDENT.
+    - Returns: { status, data: { old_tier, new_tier, avg_monthly, changed } }
+
+  POST /api/members/evaluate-all-tiers
+    - Bulk re-evaluates all ACTIVE / PENDING_KYC members.
+    - Allowed roles: SUPER_ADMIN, ADMIN, PRESIDENT.
+    - Returns: { evaluated, changed, errors, changes: [...] }
+
+================================================================================
+17B. PASSWORD EYE TOGGLE — REGISTRATION FORM
+================================================================================
+
+CHANGE:
+  File: index.html (modal-registration form, password field section)
+
+  The Access Password field now has a toggle button (👁️ / 🙈) on the
+  right side of the input that switches between type="password" and
+  type="text" so the member can see what they are typing.
+
+IMPLEMENTATION:
+  - Input wrapped in a <div class="relative">.
+  - <button> with onclick inline toggle: flips input.type between
+    'password' and 'text'; updates icon between 👁️ (hidden) and 🙈 (shown).
+  - button has tabindex="-1" so it doesn't interrupt keyboard tab order.
+  - button has type="button" so it never accidentally submits the form.
+
+================================================================================
+17C. PWA INSTALLABILITY — ANDROID, IPHONE & WINDOWS PC
+================================================================================
+
+GOAL:
+  Make the Wealthbridge web app installable as a native-like app on:
+    - Android phones/tablets (Chrome, Samsung Browser, Edge)
+    - Windows 10/11 PCs (Chrome, Edge)
+    - iPhone / iPad (Safari — via Add to Home Screen guide)
+
+NEW FILES:
+  WEALTHBRIDGE_WEB_APP/manifest.json
+    - name: "Wealthbridge Multipurpose Cooperative Society"
+    - short_name: "Wealthbridge"
+    - display: "standalone"
+    - theme_color: "#0B192C" (WMC Navy)
+    - background_color: "#0B192C"
+    - icons: 192px PNG, 512px PNG (both "any" + "maskable"), SVG
+
+  WEALTHBRIDGE_WEB_APP/sw.js  (Service Worker)
+    - Install event: pre-caches static shell (index.html, app.js,
+      styles.css, manifest.json, icons).
+    - Activate event: deletes stale caches from previous SW versions.
+    - Fetch strategy:
+        * API calls (/api/*): Network-first; returns 503 JSON error
+          if offline.
+        * Static assets: Cache-first with network fallback; new
+          responses are cached for future offline use.
+        * HTML navigation: Falls back to cached index.html if offline.
+
+  WEALTHBRIDGE_WEB_APP/static/icons/
+    - icon-192.png   (192×192, PNG, navy + gold WB monogram)
+    - icon-512.png   (512×512, PNG)
+    - apple-touch-icon.png  (180×180, PNG, for iOS Safari)
+    - icon.svg       (scalable SVG with gold W lettermark)
+
+CHANGES TO index.html:
+  <head>:
+    - <link rel="manifest" href="/manifest.json">
+    - <meta name="theme-color" content="#0B192C">
+    - <meta name="apple-mobile-web-app-capable" content="yes">
+    - <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    - <meta name="apple-mobile-web-app-title" content="Wealthbridge">
+    - <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+    - <link rel="icon" (192px PNG and SVG)>
+    - <meta name="msapplication-TileColor" content="#0B192C">
+
+  Navigation bar (guest state):
+    - <button id="btn-install-app"> "📲 Install App" — hidden by default;
+      shown only when browser fires 'beforeinstallprompt' (Android/Windows)
+      or when user is on iOS Safari (non-standalone).
+
+  Navigation bar (authenticated state):
+    - <button id="btn-install-app-auth"> same behaviour as above.
+
+  Bottom of <body>:
+    - iOS PWA Install Instructions Modal (#modal-ios-install):
+      3-step guide: Share → Add to Home Screen → Add.
+    - Service Worker registration script.
+    - window.addEventListener('beforeinstallprompt') handler:
+      captures the prompt, shows install buttons.
+    - window.addEventListener('appinstalled') handler:
+      hides install buttons after installation.
+    - window.triggerPwaInstall() function:
+      * Android / Windows: fires native browser install prompt.
+      * iOS Safari: opens the step-by-step modal.
+    - iOS IIFE: auto-shows install button in Safari if not standalone.
+
+CHANGES TO wbmf_api.py:
+  - Added: app.mount("/static", StaticFiles(directory=".../static"), "static")
+    before the catch-all "/" mount so icon and manifest files are served.
+
+BROWSER SUPPORT MATRIX:
+  Platform         Browser       Install Method
+  ───────────────────────────────────────────────────────
+  Android          Chrome        Native prompt → install
+  Android          Samsung/Edge  Native prompt → install
+  Windows 10/11    Chrome        Native prompt → install
+  Windows 10/11    Edge          Native prompt → install
+  iPhone/iPad      Safari        Modal guide (Add to HS)
+  iPhone/iPad      Chrome/FF     Not supported (iOS limit)
+  macOS            Chrome/Edge   Native prompt → install
+
+================================================================================
