@@ -9769,7 +9769,10 @@
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function() {
         navigator.serviceWorker.register('/sw.js')
-          .then(function(reg) { console.log('[WB-PWA] SW registered, scope:', reg.scope); })
+          .then(function(reg) {
+            console.log('[WB-PWA] SW registered, scope:', reg.scope);
+            reg.update();
+          })
           .catch(function(err) { console.warn('[WB-PWA] SW registration failed:', err); });
       });
     }

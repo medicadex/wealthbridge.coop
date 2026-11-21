@@ -489,7 +489,14 @@ class PostgresConnectionWrapper:
 
     @property
     def is_connected(self):
-        return not self._conn.closed
+        class _ConnectedChecker:
+            def __init__(self, raw_conn):
+                self._c = raw_conn
+            def __call__(self):
+                return bool(self._c and not self._c.closed)
+            def __bool__(self):
+                return bool(self._c and not self._c.closed)
+        return _ConnectedChecker(self._conn)
 
 
 class WealthbridgeDB:
@@ -9132,7 +9139,7 @@ class WealthbridgeDB:
                 self._post_journal_entry_with_cursor(
                     cursor=cursor,
                     entry_date=date.today(),
-                    source_module='DIRECT_MEMBER_CREDIT',
+                    source_module='MANUAL_JOURNAL',
                     source_reference=t_ref,
                     narration=f"Direct Credit for {member['member_code']} ({ledger}) [Maker #{maker_id}, Checker #{reviewer_id}]",
                     lines=[
@@ -9227,7 +9234,7 @@ class WealthbridgeDB:
                 self._post_journal_entry_with_cursor(
                     cursor=cursor,
                     entry_date=date.today(),
-                    source_module='DIRECT_DEBIT_DISBURSEMENT',
+                    source_module='MANUAL_JOURNAL',
                     source_reference=t_ref,
                     narration=f"Direct Debit Outflow for {member['member_code']} - {ledger} [Maker #{maker_id}, Checker #{reviewer_id}]",
                     lines=je_lines,

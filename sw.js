@@ -1,9 +1,9 @@
 // =============================================================================
 // WEALTHBRIDGE SERVICE WORKER - PWA Offline Support
-// Version: 1.0.0
+// Version: 2.0.0
 // =============================================================================
 
-const CACHE_NAME = 'wealthbridge-v1';
+const CACHE_NAME = 'wealthbridge-v2';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -16,27 +16,31 @@ const STATIC_ASSETS = [
   '/manifest.json',
 ];
 
-// Install: pre-cache static shell
+// Install: pre-cache static shell & skip waiting immediately
 self.addEventListener('install', (event) => {
+  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
       return cache.addAll(STATIC_ASSETS);
-    }).then(() => self.skipWaiting())
+    })
   );
 });
 
-// Activate: clean old caches
+// Activate: purge old caches (wealthbridge-v1) and claim clients immediately
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(
-        keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
+        keys.filter((k) => k !== CACHE_NAME).map((k) => {
+          console.log('[WB-PWA] Purging outdated cache:', k);
+          return caches.delete(k);
+        })
       )
     ).then(() => self.clients.claim())
   );
 });
 
-// Fetch: network-first for API calls, cache-first for static assets
+// Fetch: network-first for both API calls and static assets with offline cache fallback
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
@@ -45,7 +49,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // API calls: network-first, no caching
+  // API calls: network-only with offline JSON response fallback
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(
       fetch(event.request).catch(() => {
@@ -58,21 +62,26 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets: cache-first with network fallback
+  // Static assets: Network-First (fetches newest version from server, falls back to cache offline)
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request).then((response) => {
-        if (response && response.status === 200 && response.type === 'basic') {
-          const responseClone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseClone);
-          });
+    fetch(event.request).then((response) => {
+      if (response && response.status === 200 && response.type === 'basic') {
+        const responseClone = response.clone();
+        caches.open(CACHE_NAME).then((cache) => {
+          cache.put(event.request, responseClone);
+        });
+      }
+      return response;
+    }).catch(() => {
+      return caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        if (event.request.headers.get('accept') && event.request.headers.get('accept').includes('text/html')) {
+          return caches.match('/index.html');
         }
-        return response;
-      }).catch(() => {
-        // For HTML navigation, return the cached index
-        if (event.request.headers.get('accept').includes('text/html')) {
+      });
+    })
+  );
+});
           return caches.match('/index.html');
         }
       });
