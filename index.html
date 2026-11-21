@@ -4553,6 +4553,50 @@
               </form>
             </div>
 
+            <!-- Executive Adjustments Maker-Checker Queue Card -->
+            <div class="glass-panel p-6 sm:p-8 rounded-2xl border border-amber-200/60 shadow-sm space-y-4 bg-amber-50/20">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-amber-200/50 gap-2">
+                <div>
+                  <div class="flex items-center gap-2 mb-1">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300">
+                      Dual-Control Maker-Checker
+                    </span>
+                    <span class="text-xs text-slate-500 font-mono">Statutory Internal Controls</span>
+                  </div>
+                  <h4 class="text-base font-bold text-wmcNavy-950">Pending Executive Adjustments Queue</h4>
+                  <p class="text-xs text-slate-500">
+                    Direct credits, withdrawals, and welfare payouts drafted by an executive officer must be reviewed and approved by a different authorized officer before posting to General Ledger.
+                  </p>
+                </div>
+                <div>
+                  <button type="button" onclick="loadPendingExecutiveAdjustments()" class="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-xs transition border border-amber-300 flex items-center gap-1.5 shadow-sm active:scale-95">
+                    <span>🔄 Refresh Queue</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr class="border-b border-slate-200 text-slate-500 bg-slate-50 font-bold uppercase tracking-wider text-[10px]">
+                      <th class="py-2.5 px-3">ID & Date</th>
+                      <th class="py-2.5 px-3">Type</th>
+                      <th class="py-2.5 px-3">Beneficiary</th>
+                      <th class="py-2.5 px-3">Category & Amount</th>
+                      <th class="py-2.5 px-3">Narration / Details</th>
+                      <th class="py-2.5 px-3">Maker (Drafted By)</th>
+                      <th class="py-2.5 px-3 text-right">Checker Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="table-pending-adjustments-body" class="divide-y divide-slate-100 font-sans">
+                    <tr>
+                      <td colspan="7" class="py-6 text-center text-slate-400 italic">No adjustments pending executive review.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
           </div>
 
           <!-- DESK 6B: UNIVERSAL COMMERCIAL BANK STATEMENT RECONCILIATION & FLOATING SUSPENSE LEDGER -->

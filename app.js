@@ -1956,6 +1956,7 @@ function switchExecutiveTab(tabKey) {
     loadVerifiedRemittancesTable();
     populateDirectCreditMembers();
     populateDirectDebitMembers();
+    loadPendingExecutiveAdjustments();
   } else if (tabKey === "reconciliation") {
     loadBankReconciliationDesk();
   } else if (tabKey === "admin") {
@@ -4604,12 +4605,13 @@ async function handleContributionSubmit(e) {
 
     const data = await res.json();
     if (res.ok) {
-      alert("Success! " + data.message);
+      alert("✅ " + data.message);
       closeContributionModal();
       loadAuthenticatedMember();
       refreshTransactions();
       if (currentUser && currentUser.is_executive) {
         loadExecutiveMetrics();
+        if (typeof loadPendingManualPayments === "function") loadPendingManualPayments();
       }
     } else {
       alert(`Error: ${data.detail || "Remittance processing failed."}`);
@@ -9659,8 +9661,9 @@ async function handleDirectCreditSubmit(e) {
 
     const data = await res.json();
     if (res.ok) {
-      alert("✅ Direct account credit posted and journal entries created!");
+      alert(`✅ Direct credit adjustment drafted successfully (Draft #${data.request_id || ''})!\nStatus: PENDING_APPROVAL.\n\nUnder statutory Maker-Checker rules, a different authorized executive must review and approve this transaction before ledgers are credited.`);
       document.getElementById("form-direct-credit").reset();
+      if (typeof loadPendingExecutiveAdjustments === "function") loadPendingExecutiveAdjustments();
       loadExecutiveMetrics();
     } else {
       alert("Credit Error: " + (data.detail || "Failed"));
@@ -9786,10 +9789,12 @@ async function handleDirectDebitSubmit(e) {
 
     const data = await res.json();
     if (res.ok) {
-      alert(`✅ Direct debit payout posted successfully! Net Payout: ₦${data.net_payout.toLocaleString('en-NG', {minimumFractionDigits: 2})} (Bank Charges: ₦${data.bank_charges.total_bank_charges.toLocaleString('en-NG', {minimumFractionDigits: 2})})`);
+      const netStr = data.net_payout != null ? `\nNet Payout: ₦${Number(data.net_payout).toLocaleString('en-NG', {minimumFractionDigits: 2})}` : '';
+      alert(`✅ Direct debit payout drafted successfully (Draft #${data.request_id || ''})!\nStatus: PENDING_APPROVAL.${netStr}\n\nUnder statutory Maker-Checker rules, a different authorized executive must review and approve this transaction before funds are disbursed.`);
       document.getElementById("form-direct-debit").reset();
       document.getElementById("direct-debit-charges-preview").classList.add("hidden");
       document.getElementById("direct-debit-member-bal").textContent = "";
+      if (typeof loadPendingExecutiveAdjustments === "function") loadPendingExecutiveAdjustments();
       if (typeof loadExecutiveMetrics === "function") loadExecutiveMetrics();
     } else {
       alert("Debit Error: " + (data.detail || "Failed to post payout"));
@@ -9801,6 +9806,137 @@ async function handleDirectDebitSubmit(e) {
   }
 }
 window.handleDirectDebitSubmit = handleDirectDebitSubmit;
+
+// -----------------------------------------------------------------------------
+// DUAL-CONTROL MAKER-CHECKER ADJUSTMENTS QUEUE & WORKFLOW
+// -----------------------------------------------------------------------------
+async function loadPendingExecutiveAdjustments() {
+  const tbody = document.getElementById("table-pending-adjustments-body");
+  if (!tbody) return;
+
+  try {
+    const res = await fetch(`${API_BASE_URL}/admin/manual-payments/adjustments/pending`);
+    if (!res.ok) {
+      tbody.innerHTML = `<tr><td colspan="7" class="py-4 text-center text-rose-500 italic">Failed to load pending adjustments queue.</td></tr>`;
+      return;
+    }
+    const json = await res.json();
+    const adjustments = json.data || [];
+    if (adjustments.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-400 italic">No adjustments pending executive review.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = adjustments.map(adj => {
+      const isCredit = adj.request_type === "DIRECT_CREDIT";
+      const typeBadge = isCredit 
+        ? `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">CREDIT</span>`
+        : `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">DEBIT</span>`;
+      
+      const isMaker = currentUser && currentUser.id === adj.maker_id;
+      const bankDetails = adj.bank_details || {};
+      const netPayout = bankDetails.net_payout != null ? ` (Net: ₦${Number(bankDetails.net_payout).toLocaleString('en-NG', {minimumFractionDigits: 2})})` : '';
+
+      let actionCell = "";
+      if (isMaker) {
+        actionCell = `<span class="px-2 py-1 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-300 inline-block" title="Dual-control invariant: Maker cannot approve their own adjustment">⏳ You are Maker (Awaiting Checker)</span>`;
+      } else {
+        actionCell = `
+          <div class="flex items-center justify-end gap-1.5">
+            <button onclick="handleApproveAdjustment(${adj.id})" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm transition active:scale-95 flex items-center gap-1">
+              <span>✅ Approve & Post</span>
+            </button>
+            <button onclick="handleRejectAdjustment(${adj.id})" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-rose-100 text-slate-700 hover:text-rose-700 font-bold text-[11px] transition active:scale-95">
+              <span>Reject</span>
+            </button>
+          </div>
+        `;
+      }
+
+      const dateStr = adj.created_at ? adj.created_at.split('T')[0] : 'N/A';
+
+      return `
+        <tr class="hover:bg-amber-50/40 transition">
+          <td class="py-2.5 px-3 font-mono text-slate-600">
+            <div class="font-bold text-slate-800">#${adj.id}</div>
+            <div class="text-[10px] text-slate-400">${dateStr}</div>
+          </td>
+          <td class="py-2.5 px-3">${typeBadge}</td>
+          <td class="py-2.5 px-3">
+            <div class="font-bold text-slate-900">${adj.first_name} ${adj.last_name}</div>
+            <div class="text-[10px] font-mono text-slate-500">${adj.member_code}</div>
+          </td>
+          <td class="py-2.5 px-3 font-mono">
+            <div class="font-bold text-slate-900">₦${adj.amount.toLocaleString('en-NG', {minimumFractionDigits: 2})}</div>
+            <div class="text-[10px] text-slate-500 font-sans">${adj.category.replace(/_/g, ' ')}${netPayout}</div>
+          </td>
+          <td class="py-2.5 px-3 max-w-xs text-slate-600 truncate" title="${adj.narration}">
+            <span class="block truncate">${adj.narration}</span>
+            <span class="text-[10px] text-slate-400 font-mono">Ref: ${adj.bank_reference || 'N/A'}</span>
+          </td>
+          <td class="py-2.5 px-3 text-slate-600">
+            <div class="font-medium text-slate-800">${adj.maker_name || ('Officer #' + adj.maker_id)}</div>
+            <div class="text-[10px] text-slate-400">${adj.maker_role || 'Executive'}</div>
+          </td>
+          <td class="py-2.5 px-3 text-right">${actionCell}</td>
+        </tr>
+      `;
+    }).join("");
+  } catch (err) {
+    console.warn("Error loading pending adjustments:", err);
+    tbody.innerHTML = `<tr><td colspan="7" class="py-4 text-center text-rose-500 italic">Error connecting to adjustments service.</td></tr>`;
+  }
+}
+window.loadPendingExecutiveAdjustments = loadPendingExecutiveAdjustments;
+
+async function handleApproveAdjustment(requestId) {
+  if (!confirm(`Are you sure you want to APPROVE and POST adjustment #${requestId} to the General Ledger and member account?`)) return;
+
+  try {
+    const res = await fetch(`${API_BASE_URL}/admin/manual-payments/adjustments/${requestId}/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "APPROVE" })
+    });
+    const data = await res.json();
+    if (res.ok) {
+      alert(`✅ Adjustment #${requestId} approved and posted successfully! Both Maker and Checker have been recorded for statutory audit.`);
+      loadPendingExecutiveAdjustments();
+      loadExecutiveMetrics();
+    } else {
+      alert(`Approval Error: ${data.detail || "Failed to approve adjustment."}`);
+    }
+  } catch (err) {
+    alert("Connection error while approving adjustment.");
+  }
+}
+window.handleApproveAdjustment = handleApproveAdjustment;
+
+async function handleRejectAdjustment(requestId) {
+  const reason = prompt("Enter a mandatory statutory rejection reason (min 5 chars):");
+  if (!reason || reason.trim().length < 5) {
+    alert("Rejection cancelled: A valid rejection reason is mandatory.");
+    return;
+  }
+
+  try {
+    const res = await fetch(`${API_BASE_URL}/admin/manual-payments/adjustments/${requestId}/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "REJECT", rejection_reason: reason.trim() })
+    });
+    const data = await res.json();
+    if (res.ok) {
+      alert(`Adjustment #${requestId} has been rejected.`);
+      loadPendingExecutiveAdjustments();
+    } else {
+      alert(`Rejection Error: ${data.detail || "Failed to reject adjustment."}`);
+    }
+  } catch (err) {
+    alert("Connection error while rejecting adjustment.");
+  }
+}
+window.handleRejectAdjustment = handleRejectAdjustment;
 
 
 // -----------------------------------------------------------------------------
@@ -10125,7 +10261,9 @@ async function openCreateRoleModal(roleToEdit = null) {
       : `Update access rights and assigned permissions for ${roleToEdit.role_code}.`;
     if (codeInput) {
       codeInput.value = roleToEdit.role_code;
-      codeInput.disabled = true;
+      codeInput.readOnly = true;
+      codeInput.disabled = false;
+      codeInput.classList.add("bg-slate-100", "cursor-not-allowed");
     }
     if (nameInput) nameInput.value = roleToEdit.role_name;
     if (descInput) descInput.value = roleToEdit.description || "";
@@ -10141,6 +10279,8 @@ async function openCreateRoleModal(roleToEdit = null) {
     if (codeInput) {
       codeInput.value = "";
       codeInput.disabled = false;
+      codeInput.readOnly = false;
+      codeInput.classList.remove("bg-slate-100", "cursor-not-allowed");
     }
     if (nameInput) nameInput.value = "";
     if (descInput) descInput.value = "";
@@ -10195,8 +10335,22 @@ async function openCreateRoleModal(roleToEdit = null) {
 }
 window.openCreateRoleModal = openCreateRoleModal;
 
-function openEditRoleModal(roleId) {
-  const role = cachedSystemRoles.find(r => r.id === roleId);
+async function openEditRoleModal(roleId) {
+  let role = cachedSystemRoles.find(r => r.id == roleId);
+  if (!role) {
+    try {
+      const rolesRes = await fetch(`${API_BASE_URL}/admin/roles`, {
+        headers: { ...getAuthHeaders() }
+      });
+      if (rolesRes.ok) {
+        const rolesJson = await rolesRes.json();
+        cachedSystemRoles = Array.isArray(rolesJson) ? rolesJson : (rolesJson.data || []);
+        role = cachedSystemRoles.find(r => r.id == roleId);
+      }
+    } catch (e) {
+      console.warn("Error refetching roles:", e);
+    }
+  }
   if (!role) {
     alert("Role not found in current cache.");
     return;
@@ -10242,7 +10396,11 @@ function closeCreateRoleModal() {
   const editIdInput = document.getElementById("edit-role-id");
   if (editIdInput) editIdInput.value = "";
   const codeInput = document.getElementById("new-role-code") || document.getElementById("create-role-code");
-  if (codeInput) codeInput.disabled = false;
+  if (codeInput) {
+    codeInput.disabled = false;
+    codeInput.readOnly = false;
+    codeInput.classList.remove("bg-slate-100", "cursor-not-allowed");
+  }
 }
 window.closeCreateRoleModal = closeCreateRoleModal;
 

@@ -8428,6 +8428,88 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+    def log_pending_member_remittance(
+        self,
+        member_id: int,
+        total_amount: float,
+        payment_method: str = "POLARIS_BANK_TRANSFER",
+        channel_ref: str = None,
+        narration: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Safely logs a member's self-reported monthly remittance claim as PENDING_RECONCILIATION.
+        Prevents unverified ledger credits. Funds are posted ONLY after Treasury verification,
+        bank-statement reconciliation, or verified gateway webhook.
+        """
+        if total_amount is None or float(total_amount) <= 0:
+            raise ValueError("Remittance amount must be greater than zero.")
+
+        dec_amt = Decimal(str(total_amount))
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT id, member_code, first_name, last_name FROM members WHERE id = %s;", (member_id,))
+            member = cursor.fetchone()
+            if not member:
+                raise ValueError(f"Member ID {member_id} not found.")
+
+            ref = (channel_ref or f"REMIT-{secrets.token_hex(4).upper()}").strip()
+
+            # Check for duplicate pending reference in manual_bank_payments
+            cursor.execute("SELECT id FROM manual_bank_payments WHERE payment_reference = %s AND status = 'PENDING_RECONCILIATION' LIMIT 1;", (ref,))
+            if cursor.fetchone():
+                raise ValueError(f"A pending remittance with reference '{ref}' has already been submitted and is awaiting Treasury verification.")
+
+            memo = (narration or f"Self-reported monthly remittance via {payment_method.replace('_', ' ').title()}").strip()
+
+            cursor.execute("""
+                INSERT INTO manual_bank_payments (
+                    member_id, amount, payment_date, bank_name,
+                    payment_reference, narration, status
+                ) VALUES (
+                    %s, %s, %s, 'Polaris Bank Limited',
+                    %s, %s, 'PENDING_RECONCILIATION'
+                );
+            """, (member_id, dec_amt, date.today(), ref, memo[:255]))
+            pmt_id = cursor.lastrowid
+            conn.commit()
+
+            self.log_audit_event(
+                user_id=member_id,
+                actor_name=f"{member['first_name']} {member['last_name']}",
+                actor_role="MEMBER",
+                action="REMITTANCE_SUBMITTED_PENDING_VERIFICATION",
+                resource_type="MANUAL_PAYMENT",
+                resource_id=str(pmt_id),
+                details_before=None,
+                details_after={
+                    "amount": float(dec_amt),
+                    "payment_reference": ref,
+                    "payment_method": payment_method,
+                    "status": "PENDING_RECONCILIATION"
+                },
+                summary=f"Submitted remittance of NGN {dec_amt:,.2f} (Ref: {ref}) pending Treasury verification."
+            )
+
+            return {
+                "status": "PENDING_VERIFICATION",
+                "payment_id": pmt_id,
+                "member_id": member_id,
+                "member_code": member["member_code"],
+                "amount": float(dec_amt),
+                "payment_reference": ref,
+                "message": f"Remittance of NGN {dec_amt:,.2f} (Ref: {ref}) logged successfully with status PENDING_VERIFICATION. In accordance with cooperative financial safety rules, your payment is queued for Treasury verification & bank statement reconciliation before crediting member ledgers."
+            }
+        except Exception:
+            if conn and conn.is_connected():
+                conn.rollback()
+            raise
+        finally:
+            if cursor:
+                cursor.close()
+            if conn and conn.is_connected():
+                conn.close()
+
     def get_pending_manual_payments(self) -> List[Dict[str, Any]]:
         """Retrieves manual bank payments pending reconciliation."""
         conn = self.get_connection()
@@ -8591,18 +8673,70 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
-    def record_direct_member_credit(
+    # -------------------------------------------------------------------------
+    # 16. DUAL-CONTROL MAKER-CHECKER ADJUSTMENTS (DIRECT CREDIT & DEBIT)
+    # -------------------------------------------------------------------------
+    def _ensure_adjustment_tables_exist(self, cursor):
+        """Idempotently ensures executive_adjustment_requests table exists."""
+        if self.is_postgres:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS executive_adjustment_requests (
+                    id SERIAL PRIMARY KEY,
+                    request_type VARCHAR(30) NOT NULL,
+                    member_id INTEGER NOT NULL,
+                    category VARCHAR(50) NOT NULL,
+                    amount NUMERIC(15, 2) NOT NULL,
+                    bank_reference VARCHAR(100),
+                    bank_details JSONB,
+                    narration TEXT NOT NULL,
+                    maker_id INTEGER NOT NULL,
+                    maker_role VARCHAR(50) NOT NULL,
+                    checker_id INTEGER,
+                    checker_role VARCHAR(50),
+                    status VARCHAR(30) NOT NULL DEFAULT 'PENDING_APPROVAL',
+                    rejection_reason TEXT,
+                    execution_result JSONB,
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                    reviewed_at TIMESTAMP WITH TIME ZONE
+                );
+            """)
+        else:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS executive_adjustment_requests (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    request_type VARCHAR(30) NOT NULL,
+                    member_id INT NOT NULL,
+                    category VARCHAR(50) NOT NULL,
+                    amount DECIMAL(15, 2) NOT NULL,
+                    bank_reference VARCHAR(100),
+                    bank_details JSON,
+                    narration TEXT NOT NULL,
+                    maker_id INT NOT NULL,
+                    maker_role VARCHAR(50) NOT NULL,
+                    checker_id INT,
+                    checker_role VARCHAR(50),
+                    status VARCHAR(30) NOT NULL DEFAULT 'PENDING_APPROVAL',
+                    rejection_reason TEXT,
+                    execution_result JSON,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    reviewed_at TIMESTAMP NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            """)
+
+    def draft_direct_member_credit(
         self,
         member_id: int,
         officer_id: int,
         officer_role: str,
         amount: float,
         credit_category: str,
-        narration: str
+        narration: str,
+        bank_reference: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Direct executive credit desk for Financial Secretary, Treasurer, and President.
-        Allows crediting savings, shares, or loan repayments with mandatory statutory narration.
+        Maker step for Direct Member Credit.
+        Saves the adjustment request with status PENDING_APPROVAL.
+        Under statutory Maker-Checker rules, a different authorized executive must review and approve before ledgers are credited.
         """
         if amount <= 0:
             raise ValueError("Credit amount must be greater than zero.")
@@ -8610,128 +8744,83 @@ class WealthbridgeDB:
             raise ValueError("A statutory audit narration is required for direct credit.")
 
         category = credit_category.upper().strip()
-        allowed = ("SAVINGS", "REGULAR_SAVINGS", "SHARE_CAPITAL", "WELFARE", "LOAN_REPAYMENT")
+        allowed = ("SAVINGS", "REGULAR_SAVINGS", "ORDINARY_SAVINGS", "SHARE_CAPITAL", "WELFARE", "WELFARE_FUND", "LOAN_REPAYMENT")
         if category not in allowed:
             raise ValueError(f"Category must be one of: {', '.join(allowed)}")
 
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
+            self._ensure_adjustment_tables_exist(cursor)
             cursor.execute("SELECT id, member_code, first_name, last_name FROM members WHERE id = %s;", (member_id,))
             member = cursor.fetchone()
             if not member:
-                raise ValueError("Member not found.")
+                raise ValueError(f"Member ID {member_id} not found.")
 
             dec_amt = Decimal(str(amount))
-            t_ref = f"DIR-CR-{secrets.token_hex(5).upper()}"
-
-            if category in ("SAVINGS", "REGULAR_SAVINGS"):
-                cursor.execute("""
-                    UPDATE savings_accounts
-                    SET total_balance = total_balance + %s
-                    WHERE member_id = %s;
-                """, (dec_amt, member_id))
-                ledger = "SAVINGS"
-            elif category == "SHARE_CAPITAL":
-                cursor.execute("""
-                    UPDATE share_accounts
-                    SET paid_up_amount = paid_up_amount + %s,
-                        units_held = FLOOR((paid_up_amount + %s) / 1000),
-                        is_minimum_met = (FLOOR((paid_up_amount + %s) / 1000) >= 5),
-                        benefits_qualified = (FLOOR((paid_up_amount + %s) / 1000) >= 5)
-                    WHERE member_id = %s;
-                """, (dec_amt, dec_amt, dec_amt, dec_amt, member_id))
-                ledger = "SHARE_CAPITAL"
-            elif category in ("WELFARE", "WELFARE_FUND"):
-                cursor.execute("""
-                    UPDATE welfare_accounts
-                    SET cumulative_contributions = cumulative_contributions + %s
-                    WHERE member_id = %s;
-                """, (dec_amt, member_id))
-                ledger = "WELFARE_FUND"
-            elif category == "LOAN_REPAYMENT":
-                cursor.execute("""
-                    SELECT id, outstanding_balance, total_paid FROM loans
-                    WHERE member_id = %s AND status = 'ACTIVE'
-                    ORDER BY id DESC LIMIT 1 FOR UPDATE;
-                """, (member_id,))
-                active_loan = cursor.fetchone()
-                if not active_loan:
-                    raise ValueError("No active loan found for this member.")
-                new_out = max(Decimal("0.00"), active_loan["outstanding_balance"] - dec_amt)
-                new_status = "CLOSED" if new_out == Decimal("0.00") else "ACTIVE"
-                cursor.execute("""
-                    UPDATE loans
-                    SET outstanding_balance = %s, total_paid = total_paid + %s, status = %s
-                    WHERE id = %s;
-                """, (new_out, dec_amt, new_status, active_loan["id"]))
-                ledger = "LOAN_REPAYMENT"
+            t_ref = (bank_reference or f"ADJ-CR-{secrets.token_hex(4).upper()}").strip()
 
             cursor.execute("""
-                INSERT INTO transactions (
-                    transaction_ref, member_id, transaction_type, ledger_category,
-                    amount, payment_method, narration, status,
-                    verified_by_officer_id, transaction_date
+                INSERT INTO executive_adjustment_requests (
+                    request_type, member_id, category, amount,
+                    bank_reference, narration, maker_id, maker_role, status
                 ) VALUES (
-                    %s, %s, 'CREDIT', %s,
-                    %s, 'INTERNAL_SET_OFF', %s, 'VERIFIED',
-                    %s, CURDATE()
+                    'DIRECT_CREDIT', %s, %s, %s,
+                    %s, %s, %s, %s, 'PENDING_APPROVAL'
                 );
-            """, (t_ref, member_id, ledger, dec_amt, narration.strip(), officer_id))
-
-            gl_target_map = {
-                "SAVINGS": ("2010", "Direct Member Regular Savings Deposit"),
-                "SHARE_CAPITAL": ("3010", "Direct Share Capital Subscription"),
-                "WELFARE_FUND": ("2030", "Direct Welfare Solidarity Contribution"),
-                "LOAN_REPAYMENT": ("1030", "Direct Loan Principal Amortization")
-            }
-            gl_target_code, gl_target_memo = gl_target_map.get(ledger, ("2010", "Direct Member Credit"))
-
-            self._post_journal_entry_with_cursor(
-                cursor=cursor,
-                entry_date=date.today(),
-                source_module='DIRECT_MEMBER_CREDIT',
-                source_reference=t_ref,
-                narration=f"Direct Credit for {member['member_code']} ({ledger})",
-                lines=[
-                    {"account_code": "1010", "line_type": "DEBIT", "amount": dec_amt, "memo": f"Direct Deposit into Polaris Escrow ({ledger})"},
-                    {"account_code": gl_target_code, "line_type": "CREDIT", "amount": dec_amt, "memo": gl_target_memo}
-                ],
-                created_by=officer_id,
-                approved_by=officer_id,
-                status='POSTED'
-            )
-
+            """, (
+                member_id, category, dec_amt,
+                t_ref, narration.strip(), officer_id, officer_role
+            ))
+            req_id = cursor.lastrowid
             conn.commit()
 
             self.log_audit_event(
                 user_id=officer_id,
-                actor_name="Executive Officer",
+                actor_name="Executive Maker",
                 actor_role=officer_role,
-                action="DIRECT_MEMBER_CREDIT",
-                resource_type="MEMBER_ACCOUNT",
-                resource_id=str(member_id),
+                action="DIRECT_CREDIT_DRAFTED",
+                resource_type="EXECUTIVE_ADJUSTMENT",
+                resource_id=str(req_id),
                 details_before=None,
-                details_after={"category": ledger, "amount": float(dec_amt), "narration": narration.strip()},
-                summary=f"Direct credit of NGN {dec_amt:,.2f} ({ledger}) to {member['member_code']}."
+                details_after={
+                    "request_id": req_id,
+                    "request_type": "DIRECT_CREDIT",
+                    "member_id": member_id,
+                    "member_code": member["member_code"],
+                    "category": category,
+                    "amount": float(dec_amt),
+                    "bank_reference": t_ref,
+                    "narration": narration.strip(),
+                    "status": "PENDING_APPROVAL"
+                },
+                summary=f"Drafted direct credit of NGN {dec_amt:,.2f} ({category}) for {member['member_code']}. Awaiting Checker approval."
             )
 
             return {
-                "status": "SUCCESS",
+                "status": "PENDING_APPROVAL",
+                "request_id": req_id,
+                "request_type": "DIRECT_CREDIT",
                 "member_id": member_id,
+                "member_code": member["member_code"],
+                "member_name": f"{member['first_name']} {member['last_name']}",
                 "amount": float(dec_amt),
-                "category": ledger,
-                "transaction_ref": t_ref,
-                "message": f"Successfully credited NGN {dec_amt:,.2f} to {member['first_name']} {member['last_name']} ({ledger})."
+                "category": category,
+                "bank_reference": t_ref,
+                "maker_id": officer_id,
+                "message": f"Direct credit of NGN {dec_amt:,.2f} ({category}) drafted successfully (Draft #{req_id}). Under Maker-Checker controls, a different authorized executive officer must review and approve this transaction before funds are credited."
             }
         except Exception:
-            conn.rollback()
+            if conn and conn.is_connected():
+                conn.rollback()
             raise
         finally:
-            cursor.close()
-            conn.close()
+            if cursor:
+                cursor.close()
+            if conn and conn.is_connected():
+                conn.close()
 
-    def record_direct_member_debit(
+    def draft_direct_member_debit(
         self,
         member_id: int,
         officer_id: int,
@@ -8742,10 +8831,10 @@ class WealthbridgeDB:
         bank_details: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
-        Direct executive debit & outward disbursement desk for Financial Secretary, Treasurer, and President.
-        Allows disbursing funds / payouts from ordinary savings, target savings, or welfare grants with dynamic
-        Polaris Bank debit charges calculated (CAMF 0.1%, Stamp Duty NGN 50, VAT 7.5%, NIP transfer fee).
-        Posts zero-variance double-entry journal entries to the General Ledger.
+        Maker step for Direct Member Debit / Payout.
+        Calculates Polaris debit charges, validates available unencumbered balance,
+        and saves the adjustment request with status PENDING_APPROVAL.
+        Under statutory Maker-Checker rules, a different authorized executive must review and approve before funds are disbursed.
         """
         if amount <= 0:
             raise ValueError("Debit payout amount must be greater than zero.")
@@ -8760,158 +8849,489 @@ class WealthbridgeDB:
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
+            self._ensure_adjustment_tables_exist(cursor)
             cursor.execute("SELECT id, member_code, first_name, last_name, status FROM members WHERE id = %s;", (member_id,))
             member = cursor.fetchone()
             if not member:
-                raise ValueError("Member not found.")
+                raise ValueError(f"Member ID {member_id} not found.")
 
             dec_amt = Decimal(str(amount))
-            t_ref = f"DIR-DB-{secrets.token_hex(5).upper()}"
+            t_ref = f"ADJ-DB-{secrets.token_hex(4).upper()}"
 
             # Calculate dynamic bank charges
             charges = self.calculate_bank_debit_charges(dec_amt)
-            tot_charges = Decimal(str(charges["total_bank_charges"]))
-            camf_val = Decimal(str(charges["camf_amount"]))
-            stamp_val = Decimal(str(charges["stamp_duty_amount"]))
-            vat_val = Decimal(str(charges["vat_amount"]))
-            trf_val = Decimal(str(charges["transfer_fee"]))
-            bearer = charges["charges_bearer"]
             net_payout = Decimal(str(charges["net_payout_to_recipient"]))
 
             # Verify balance and encumbrance if debiting savings
             if category in ("SAVINGS", "ORDINARY_SAVINGS", "REGULAR_SAVINGS"):
-                cursor.execute("""
-                    SELECT total_balance, encumbered_balance 
-                    FROM savings_accounts 
-                    WHERE member_id = %s FOR UPDATE;
-                """, (member_id,))
+                cursor.execute("SELECT total_balance, encumbered_balance FROM savings_accounts WHERE member_id = %s;", (member_id,))
                 sav = cursor.fetchone()
                 if not sav:
                     raise ValueError("Member savings account not found.")
                 tot_bal = Decimal(str(sav["total_balance"]))
                 enc_bal = Decimal(str(sav["encumbered_balance"]))
                 avail_bal = max(Decimal("0.00"), tot_bal - enc_bal)
-
                 if dec_amt > avail_bal:
                     raise ValueError(
                         f"Insufficient unencumbered savings balance. Available: NGN {avail_bal:,.2f} "
                         f"(Total: NGN {tot_bal:,.2f}, Encumbered/Loan Collateral: NGN {enc_bal:,.2f})."
                     )
-
-                cursor.execute("""
-                    UPDATE savings_accounts
-                    SET total_balance = total_balance - %s
-                    WHERE member_id = %s;
-                """, (dec_amt, member_id))
-                ledger = "SAVINGS"
-                gl_debit_acct = "2010"
-
             elif category == "TARGET_SAVINGS":
-                cursor.execute("""
-                    SELECT id, title, current_balance, status 
-                    FROM target_savings_accounts 
-                    WHERE member_id = %s AND current_balance >= %s 
-                    ORDER BY id DESC LIMIT 1 FOR UPDATE;
-                """, (member_id, dec_amt))
+                cursor.execute("SELECT id, current_balance FROM target_savings_accounts WHERE member_id = %s AND current_balance >= %s ORDER BY id DESC LIMIT 1;", (member_id, dec_amt))
                 ts_rec = cursor.fetchone()
                 if not ts_rec:
                     raise ValueError(f"No active target savings account with sufficient balance (NGN {dec_amt:,.2f}) found.")
-                new_ts_bal = Decimal(str(ts_rec["current_balance"])) - dec_amt
-                cursor.execute("UPDATE target_savings_accounts SET current_balance = %s WHERE id = %s;", (new_ts_bal, ts_rec["id"]))
-                ledger = "TARGET_SAVINGS"
-                gl_debit_acct = "2020"
 
-            elif category == "WELFARE_GRANT":
-                ledger = "WELFARE_GRANT"
-                gl_debit_acct = "2030"
-
-            else:
-                ledger = "SAVINGS"
-                gl_debit_acct = "2010"
-
-            bank_str = ""
-            if bank_details:
-                b_bank = bank_details.get("bank_name", "")
-                b_num = bank_details.get("account_number", "")
-                if b_bank or b_num:
-                    bank_str = f" [Payout to {b_bank} {b_num}]"
-
-            charges_memo = (
-                f"Bank Debit Charges: NGN {tot_charges:,.2f} (CAMF 0.1%: NGN {camf_val:,.2f}, "
-                f"Stamp Duty: NGN {stamp_val:,.2f}, VAT 7.5%: NGN {vat_val:,.2f}, NIP: NGN {trf_val:,.2f}) borne by {bearer}."
-            )
-            full_narr = f"{narration.strip()}{bank_str}. {charges_memo}"
+            b_details = dict(bank_details) if bank_details else {}
+            b_details["bank_charges"] = charges
+            b_details["net_payout"] = float(net_payout)
+            b_json = json.dumps(b_details)
 
             cursor.execute("""
-                INSERT INTO transactions (
-                    transaction_ref, member_id, transaction_type, ledger_category,
-                    amount, payment_method, narration, status,
-                    verified_by_officer_id, transaction_date
+                INSERT INTO executive_adjustment_requests (
+                    request_type, member_id, category, amount,
+                    bank_reference, bank_details, narration, maker_id, maker_role, status
                 ) VALUES (
-                    %s, %s, 'DEBIT', %s,
-                    %s, 'POLARIS_BANK_TRANSFER', %s, 'VERIFIED',
-                    %s, CURDATE()
+                    'DIRECT_DEBIT', %s, %s, %s,
+                    %s, %s, %s, %s, %s, 'PENDING_APPROVAL'
                 );
-            """, (t_ref, member_id, ledger, dec_amt, full_narr[:500], officer_id))
-
-            je_lines = [
-                {"account_code": gl_debit_acct, "line_type": "DEBIT", "amount": dec_amt, "memo": f"Direct Debit Outflow ({ledger})"}
-            ]
-            if bearer == "SOCIETY" and tot_charges > 0:
-                je_lines.append({"account_code": "5010", "line_type": "DEBIT", "amount": tot_charges, "memo": "Polaris CAMF/Stamp Duty/VAT on Direct Payout"})
-                je_lines.append({"account_code": "1010", "line_type": "CREDIT", "amount": dec_amt + tot_charges, "memo": "Polaris Escrow Debit Payout + Charges"})
-            else:
-                je_lines.append({"account_code": "1010", "line_type": "CREDIT", "amount": dec_amt, "memo": "Polaris Escrow Debit Payout"})
-
-            self._post_journal_entry_with_cursor(
-                cursor=cursor,
-                entry_date=date.today(),
-                source_module='DIRECT_DEBIT_DISBURSEMENT',
-                source_reference=t_ref,
-                narration=f"Direct Debit Outflow for {member['member_code']} - {ledger}",
-                lines=je_lines,
-                created_by=officer_id,
-                approved_by=officer_id,
-                status='POSTED'
-            )
-
+            """, (
+                member_id, category, dec_amt,
+                t_ref, b_json, narration.strip(), officer_id, officer_role
+            ))
+            req_id = cursor.lastrowid
             conn.commit()
 
             self.log_audit_event(
                 user_id=officer_id,
-                actor_name="Executive Officer",
+                actor_name="Executive Maker",
                 actor_role=officer_role,
-                action="DIRECT_MEMBER_DEBIT",
-                resource_type="MEMBER_ACCOUNT",
-                resource_id=str(member_id),
+                action="DIRECT_DEBIT_DRAFTED",
+                resource_type="EXECUTIVE_ADJUSTMENT",
+                resource_id=str(req_id),
                 details_before=None,
                 details_after={
-                    "category": ledger,
+                    "request_id": req_id,
+                    "request_type": "DIRECT_DEBIT",
+                    "member_id": member_id,
+                    "member_code": member["member_code"],
+                    "category": category,
                     "gross_amount": float(dec_amt),
                     "net_payout": float(net_payout),
                     "bank_charges": charges,
-                    "narration": full_narr
+                    "narration": narration.strip(),
+                    "status": "PENDING_APPROVAL"
                 },
-                summary=f"Direct debit of NGN {dec_amt:,.2f} ({ledger}) from {member['member_code']} via Polaris Bank."
+                summary=f"Drafted direct debit payout of NGN {dec_amt:,.2f} ({category}) for {member['member_code']}. Awaiting Checker approval."
+            )
+
+            return {
+                "status": "PENDING_APPROVAL",
+                "request_id": req_id,
+                "request_type": "DIRECT_DEBIT",
+                "member_id": member_id,
+                "member_code": member["member_code"],
+                "member_name": f"{member['first_name']} {member['last_name']}",
+                "gross_amount": float(dec_amt),
+                "net_payout": float(net_payout),
+                "bank_charges": charges,
+                "category": category,
+                "bank_reference": t_ref,
+                "maker_id": officer_id,
+                "message": f"Direct debit payout of NGN {dec_amt:,.2f} ({category}) drafted successfully (Draft #{req_id}). Net payout: NGN {net_payout:,.2f}. Under Maker-Checker controls, a different authorized executive officer must review and approve before funds are disbursed."
+            }
+        except Exception:
+            if conn and conn.is_connected():
+                conn.rollback()
+            raise
+        finally:
+            if cursor:
+                cursor.close()
+            if conn and conn.is_connected():
+                conn.close()
+
+    def get_pending_executive_adjustments(self) -> List[Dict[str, Any]]:
+        """Retrieves all executive adjustment requests awaiting secondary executive review (Maker-Checker)."""
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            self._ensure_adjustment_tables_exist(cursor)
+            cursor.execute("""
+                SELECT 
+                    r.id, r.request_type, r.member_id, r.category, r.amount,
+                    r.bank_reference, r.bank_details, r.narration,
+                    r.maker_id, r.maker_role, r.checker_id, r.checker_role,
+                    r.status, r.rejection_reason, r.created_at, r.reviewed_at,
+                    m.member_code, m.first_name, m.last_name, m.email,
+                    COALESCE(u.full_name, CONCAT(m_maker.first_name, ' ', m_maker.last_name), CONCAT('Officer #', r.maker_id)) AS maker_name
+                FROM executive_adjustment_requests r
+                JOIN members m ON r.member_id = m.id
+                LEFT JOIN admin_users u ON r.maker_id = u.id
+                LEFT JOIN members m_maker ON r.maker_id = m_maker.id
+                WHERE r.status = 'PENDING_APPROVAL'
+                ORDER BY r.id ASC;
+            """)
+            rows = cursor.fetchall()
+            for row in rows:
+                row["amount"] = float(row["amount"])
+                if row.get("created_at"):
+                    row["created_at"] = str(row["created_at"])
+                if row.get("reviewed_at"):
+                    row["reviewed_at"] = str(row["reviewed_at"])
+                if isinstance(row.get("bank_details"), str):
+                    try:
+                        row["bank_details"] = json.loads(row["bank_details"])
+                    except Exception:
+                        pass
+            return rows
+        finally:
+            cursor.close()
+            conn.close()
+
+    def review_executive_adjustment(
+        self,
+        request_id: int,
+        reviewer_id: int,
+        reviewer_role: str,
+        action: str,
+        rejection_reason: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Checker step: reviews and approves/rejects an adjustment drafted by another officer.
+        STRICT MAKER-CHECKER ENFORCEMENT:
+        If reviewer_id == maker_id, an exception is immediately raised.
+        """
+        act = action.upper().strip()
+        if act not in ("APPROVE", "REJECT"):
+            raise ValueError("Action must be 'APPROVE' or 'REJECT'.")
+
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            self._ensure_adjustment_tables_exist(cursor)
+            cursor.execute("SELECT * FROM executive_adjustment_requests WHERE id = %s FOR UPDATE;", (request_id,))
+            req = cursor.fetchone()
+            if not req:
+                raise ValueError(f"Adjustment request #{request_id} not found.")
+
+            if req["status"] != "PENDING_APPROVAL":
+                raise ValueError(f"Adjustment request #{request_id} has already been {req['status']}.")
+
+            maker_id = req["maker_id"]
+            # HARD MAKER-CHECKER INVARIANT
+            if reviewer_id == maker_id:
+                raise ValueError(
+                    f"Maker-Checker Violation: Officer #{reviewer_id} drafted this request and cannot approve it. "
+                    "A different authorized executive officer must review and approve this adjustment."
+                )
+
+            if act == "REJECT":
+                if not rejection_reason or len(rejection_reason.strip()) < 5:
+                    raise ValueError("A clear statutory rejection reason (min 5 chars) is mandatory.")
+
+                cursor.execute("""
+                    UPDATE executive_adjustment_requests
+                    SET status = 'REJECTED',
+                        checker_id = %s,
+                        checker_role = %s,
+                        rejection_reason = %s,
+                        reviewed_at = NOW()
+                    WHERE id = %s;
+                """, (reviewer_id, reviewer_role, rejection_reason.strip(), request_id))
+                conn.commit()
+
+                self.log_audit_event(
+                    user_id=reviewer_id,
+                    actor_name="Executive Checker",
+                    actor_role=reviewer_role,
+                    action="EXECUTIVE_ADJUSTMENT_REJECTED",
+                    resource_type="EXECUTIVE_ADJUSTMENT",
+                    resource_id=str(request_id),
+                    details_before={"status": "PENDING_APPROVAL"},
+                    details_after={"status": "REJECTED", "checker_id": reviewer_id, "reason": rejection_reason.strip()},
+                    summary=f"Rejected adjustment #{request_id} (Maker: #{maker_id}). Reason: {rejection_reason.strip()}."
+                )
+
+                return {
+                    "status": "REJECTED",
+                    "request_id": request_id,
+                    "message": f"Adjustment #{request_id} rejected successfully."
+                }
+
+            # APPROVE ACTION
+            member_id = req["member_id"]
+            category = req["category"]
+            dec_amt = Decimal(str(req["amount"]))
+            narration = req["narration"]
+            req_type = req["request_type"]
+            bank_details = req["bank_details"]
+            if isinstance(bank_details, str):
+                try:
+                    bank_details = json.loads(bank_details)
+                except Exception:
+                    bank_details = {}
+            elif not bank_details:
+                bank_details = {}
+
+            cursor.execute("SELECT id, member_code, first_name, last_name FROM members WHERE id = %s;", (member_id,))
+            member = cursor.fetchone()
+            if not member:
+                raise ValueError("Member not found.")
+
+            exec_res = {}
+            if req_type == "DIRECT_CREDIT":
+                t_ref = req["bank_reference"] or f"DIR-CR-{secrets.token_hex(4).upper()}"
+                ledger = "SAVINGS"
+                if category in ("SAVINGS", "REGULAR_SAVINGS", "ORDINARY_SAVINGS"):
+                    cursor.execute("UPDATE savings_accounts SET total_balance = total_balance + %s WHERE member_id = %s;", (dec_amt, member_id))
+                    ledger = "SAVINGS"
+                elif category == "SHARE_CAPITAL":
+                    cursor.execute("""
+                        UPDATE share_accounts
+                        SET paid_up_amount = paid_up_amount + %s,
+                            units_held = FLOOR((paid_up_amount + %s) / 1000),
+                            is_minimum_met = (FLOOR((paid_up_amount + %s) / 1000) >= 5),
+                            benefits_qualified = (FLOOR((paid_up_amount + %s) / 1000) >= 5)
+                        WHERE member_id = %s;
+                    """, (dec_amt, dec_amt, dec_amt, dec_amt, member_id))
+                    ledger = "SHARE_CAPITAL"
+                elif category in ("WELFARE", "WELFARE_FUND"):
+                    cursor.execute("UPDATE welfare_accounts SET cumulative_contributions = cumulative_contributions + %s WHERE member_id = %s;", (dec_amt, member_id))
+                    ledger = "WELFARE_FUND"
+                elif category == "LOAN_REPAYMENT":
+                    cursor.execute("SELECT id, outstanding_balance, total_paid FROM loans WHERE member_id = %s AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1 FOR UPDATE;", (member_id,))
+                    active_loan = cursor.fetchone()
+                    if not active_loan:
+                        raise ValueError("No active loan found for this member.")
+                    new_out = max(Decimal("0.00"), active_loan["outstanding_balance"] - dec_amt)
+                    new_status = "CLOSED" if new_out == Decimal("0.00") else "ACTIVE"
+                    cursor.execute("UPDATE loans SET outstanding_balance = %s, total_paid = total_paid + %s, status = %s WHERE id = %s;", (new_out, dec_amt, new_status, active_loan["id"]))
+                    ledger = "LOAN_REPAYMENT"
+
+                cursor.execute("""
+                    INSERT INTO transactions (
+                        transaction_ref, member_id, transaction_type, ledger_category,
+                        amount, payment_method, narration, status,
+                        verified_by_officer_id, transaction_date
+                    ) VALUES (
+                        %s, %s, 'CREDIT', %s,
+                        %s, 'INTERNAL_SET_OFF', %s, 'VERIFIED',
+                        %s, %s
+                    );
+                """, (t_ref, member_id, ledger, dec_amt, narration.strip(), reviewer_id, date.today()))
+
+                gl_target_map = {
+                    "SAVINGS": ("2010", "Direct Member Regular Savings Deposit"),
+                    "SHARE_CAPITAL": ("3010", "Direct Share Capital Subscription"),
+                    "WELFARE_FUND": ("2030", "Direct Welfare Solidarity Contribution"),
+                    "LOAN_REPAYMENT": ("1030", "Direct Loan Principal Amortization")
+                }
+                gl_target_code, gl_target_memo = gl_target_map.get(ledger, ("2010", "Direct Member Credit"))
+
+                # Dual control: created_by = maker_id, approved_by = reviewer_id
+                self._post_journal_entry_with_cursor(
+                    cursor=cursor,
+                    entry_date=date.today(),
+                    source_module='DIRECT_MEMBER_CREDIT',
+                    source_reference=t_ref,
+                    narration=f"Direct Credit for {member['member_code']} ({ledger}) [Maker #{maker_id}, Checker #{reviewer_id}]",
+                    lines=[
+                        {"account_code": "1010", "line_type": "DEBIT", "amount": dec_amt, "memo": f"Direct Deposit into Polaris Escrow ({ledger})"},
+                        {"account_code": gl_target_code, "line_type": "CREDIT", "amount": dec_amt, "memo": gl_target_memo}
+                    ],
+                    created_by=maker_id,
+                    approved_by=reviewer_id,
+                    status='POSTED'
+                )
+
+                exec_res = {
+                    "transaction_ref": t_ref,
+                    "amount": float(dec_amt),
+                    "category": ledger,
+                    "credited_to": member["member_code"]
+                }
+
+            elif req_type == "DIRECT_DEBIT":
+                t_ref = req["bank_reference"] or f"DIR-DB-{secrets.token_hex(4).upper()}"
+                charges = self.calculate_bank_debit_charges(dec_amt)
+                tot_charges = Decimal(str(charges["total_bank_charges"]))
+                bearer = charges["charges_bearer"]
+                net_payout = Decimal(str(charges["net_payout_to_recipient"]))
+
+                if category in ("SAVINGS", "ORDINARY_SAVINGS", "REGULAR_SAVINGS"):
+                    cursor.execute("SELECT total_balance, encumbered_balance FROM savings_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
+                    sav = cursor.fetchone()
+                    if not sav:
+                        raise ValueError("Member savings account not found.")
+                    tot_bal = Decimal(str(sav["total_balance"]))
+                    enc_bal = Decimal(str(sav["encumbered_balance"]))
+                    avail_bal = max(Decimal("0.00"), tot_bal - enc_bal)
+                    if dec_amt > avail_bal:
+                        raise ValueError(
+                            f"Insufficient unencumbered savings balance. Available: NGN {avail_bal:,.2f} "
+                            f"(Total: NGN {tot_bal:,.2f}, Encumbered/Loan Collateral: NGN {enc_bal:,.2f})."
+                        )
+                    cursor.execute("UPDATE savings_accounts SET total_balance = total_balance - %s WHERE member_id = %s;", (dec_amt, member_id))
+                    ledger = "SAVINGS"
+                    gl_debit_acct = "2010"
+                elif category == "TARGET_SAVINGS":
+                    cursor.execute("SELECT id, current_balance FROM target_savings_accounts WHERE member_id = %s AND current_balance >= %s ORDER BY id DESC LIMIT 1 FOR UPDATE;", (member_id, dec_amt))
+                    ts_rec = cursor.fetchone()
+                    if not ts_rec:
+                        raise ValueError(f"No active target savings account with sufficient balance (NGN {dec_amt:,.2f}) found.")
+                    new_ts_bal = Decimal(str(ts_rec["current_balance"])) - dec_amt
+                    cursor.execute("UPDATE target_savings_accounts SET current_balance = %s WHERE id = %s;", (new_ts_bal, ts_rec["id"]))
+                    ledger = "TARGET_SAVINGS"
+                    gl_debit_acct = "2020"
+                elif category == "WELFARE_GRANT":
+                    ledger = "WELFARE_GRANT"
+                    gl_debit_acct = "2030"
+                else:
+                    ledger = "SAVINGS"
+                    gl_debit_acct = "2010"
+
+                bank_str = ""
+                if bank_details:
+                    b_bank = bank_details.get("bank_name", "")
+                    b_num = bank_details.get("account_number", "")
+                    if b_bank or b_num:
+                        bank_str = f" [Payout to {b_bank} {b_num}]"
+
+                charges_memo = (
+                    f"Bank Debit Charges: NGN {tot_charges:,.2f} borne by {bearer}."
+                )
+                full_narr = f"{narration.strip()}{bank_str}. {charges_memo}"
+
+                cursor.execute("""
+                    INSERT INTO transactions (
+                        transaction_ref, member_id, transaction_type, ledger_category,
+                        amount, payment_method, narration, status,
+                        verified_by_officer_id, transaction_date
+                    ) VALUES (
+                        %s, %s, 'DEBIT', %s,
+                        %s, 'POLARIS_BANK_TRANSFER', %s, 'VERIFIED',
+                        %s, %s
+                    );
+                """, (t_ref, member_id, ledger, dec_amt, full_narr[:500], reviewer_id, date.today()))
+
+                je_lines = [
+                    {"account_code": gl_debit_acct, "line_type": "DEBIT", "amount": dec_amt, "memo": f"Direct Debit Outflow ({ledger})"}
+                ]
+                if bearer == "SOCIETY" and tot_charges > 0:
+                    je_lines.append({"account_code": "5010", "line_type": "DEBIT", "amount": tot_charges, "memo": "Polaris CAMF/Stamp Duty/VAT on Direct Payout"})
+                    je_lines.append({"account_code": "1010", "line_type": "CREDIT", "amount": dec_amt + tot_charges, "memo": "Polaris Escrow Debit Payout + Charges"})
+                else:
+                    je_lines.append({"account_code": "1010", "line_type": "CREDIT", "amount": dec_amt, "memo": "Polaris Escrow Debit Payout"})
+
+                # Dual control: created_by = maker_id, approved_by = reviewer_id
+                self._post_journal_entry_with_cursor(
+                    cursor=cursor,
+                    entry_date=date.today(),
+                    source_module='DIRECT_DEBIT_DISBURSEMENT',
+                    source_reference=t_ref,
+                    narration=f"Direct Debit Outflow for {member['member_code']} - {ledger} [Maker #{maker_id}, Checker #{reviewer_id}]",
+                    lines=je_lines,
+                    created_by=maker_id,
+                    approved_by=reviewer_id,
+                    status='POSTED'
+                )
+
+                exec_res = {
+                    "transaction_ref": t_ref,
+                    "gross_amount": float(dec_amt),
+                    "net_payout": float(net_payout),
+                    "bank_charges": charges,
+                    "category": ledger,
+                    "debited_from": member["member_code"]
+                }
+
+            # Update adjustment record to APPROVED
+            exec_json = json.dumps(exec_res)
+            cursor.execute("""
+                UPDATE executive_adjustment_requests
+                SET status = 'APPROVED',
+                    checker_id = %s,
+                    checker_role = %s,
+                    execution_result = %s,
+                    reviewed_at = NOW()
+                WHERE id = %s;
+            """, (reviewer_id, reviewer_role, exec_json, request_id))
+            conn.commit()
+
+            self.log_audit_event(
+                user_id=reviewer_id,
+                actor_name="Executive Checker",
+                actor_role=reviewer_role,
+                action="EXECUTIVE_ADJUSTMENT_APPROVED",
+                resource_type="EXECUTIVE_ADJUSTMENT",
+                resource_id=str(request_id),
+                details_before={"status": "PENDING_APPROVAL"},
+                details_after={"status": "APPROVED", "maker_id": maker_id, "checker_id": reviewer_id, "execution": exec_res},
+                summary=f"Approved and posted {req_type} #{request_id} for {member['member_code']} (Maker: #{maker_id}, Checker: #{reviewer_id})."
             )
 
             return {
                 "status": "SUCCESS",
-                "member_id": member_id,
-                "gross_amount": float(dec_amt),
-                "category": ledger,
-                "transaction_ref": t_ref,
-                "bank_charges": charges,
-                "net_payout": float(net_payout),
-                "total_outflow_from_polaris": float(charges["total_debit_from_polaris"]),
-                "message": f"Successfully disbursed NGN {dec_amt:,.2f} from {member['first_name']} {member['last_name']} ({ledger}). Net payout: NGN {net_payout:,.2f} (Bank charges: NGN {tot_charges:,.2f})."
+                "request_id": request_id,
+                "action": "APPROVED",
+                "execution": exec_res,
+                "message": f"Adjustment #{request_id} approved and posted to General Ledger and member ledger with dual maker-checker sign-off."
             }
         except Exception:
-            conn.rollback()
+            if conn and conn.is_connected():
+                conn.rollback()
             raise
         finally:
-            cursor.close()
-            conn.close()
+            if cursor:
+                cursor.close()
+            if conn and conn.is_connected():
+                conn.close()
+
+    def record_direct_member_credit(
+        self,
+        member_id: int,
+        officer_id: int,
+        officer_role: str,
+        amount: float,
+        credit_category: str,
+        narration: str
+    ) -> Dict[str, Any]:
+        """
+        Direct executive credit desk for Financial Secretary, Treasurer, and President.
+        Complies with Maker-Checker controls by drafting the adjustment for secondary review.
+        """
+        return self.draft_direct_member_credit(
+            member_id=member_id,
+            officer_id=officer_id,
+            officer_role=officer_role,
+            amount=amount,
+            credit_category=credit_category,
+            narration=narration
+        )
+
+    def record_direct_member_debit(
+        self,
+        member_id: int,
+        officer_id: int,
+        officer_role: str,
+        amount: float,
+        debit_category: str,
+        narration: str,
+        bank_details: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """
+        Direct executive debit & outward disbursement desk for Financial Secretary, Treasurer, and President.
+        Complies with Maker-Checker controls by drafting the adjustment for secondary review.
+        """
+        return self.draft_direct_member_debit(
+            member_id=member_id,
+            officer_id=officer_id,
+            officer_role=officer_role,
+            amount=amount,
+            debit_category=debit_category,
+            narration=narration,
+            bank_details=bank_details
+        )
 
     # -------------------------------------------------------------------------
     # 17. PAYMENT ADVICE REVISION & STATUTORY MODIFICATION

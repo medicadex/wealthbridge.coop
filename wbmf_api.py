@@ -718,6 +718,10 @@ class DirectMemberDebitRequest(BaseModel):
     bank_name: Optional[str] = Field(None, description="Beneficiary Bank Name")
     account_number: Optional[str] = Field(None, description="Beneficiary Account Number")
 
+class ReviewAdjustmentRequest(BaseModel):
+    action: str = Field(..., description="'APPROVE' or 'REJECT'")
+    rejection_reason: Optional[str] = Field(default=None, description="Mandatory if action is REJECT")
+
 class ProcessSimplifiedRemittanceRequest(BaseModel):
     member_id: int = Field(..., description="Cooperator member ID")
     source: str = Field(default="Polaris Bank Limited - 1140591312", description="Where the money was removed/transferred (Bank or Internal Transfer)")
@@ -1365,18 +1369,21 @@ def get_member_statement(member_id: int, user: Dict[str, Any] = Depends(get_curr
 def record_contribution(payload: ContributionRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """
     Submits a monthly remittance.
-    Automatically splits into Savings (collateral), Shares (10%), and Welfare (NGN 1,000).
+    Gated to PENDING_VERIFICATION: Logs the remittance to the Treasury reconciliation queue.
+    Ledgers are credited only after bank-statement match, verified webhook, or Treasury checker approval.
     """
-    res = db.process_monthly_contribution(
-        member_id=user["id"],
-        total_amount=payload.total_amount,
-        payment_method=payload.payment_method,
-        channel_ref=payload.channel_reference,
-        officer_id=user["id"]
-    )
-    if res["status"] != "SUCCESS":
-        raise HTTPException(status_code=400, detail=res["message"])
-    return res
+    try:
+        res = db.log_pending_member_remittance(
+            member_id=user["id"],
+            total_amount=payload.total_amount,
+            payment_method=payload.payment_method,
+            channel_ref=payload.channel_reference
+        )
+        return res
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/onboarding")
 def process_onboarding(payload: OnboardingRequest, user: Dict[str, Any] = Depends(require_permission("manage_members"))):
@@ -3288,6 +3295,43 @@ def record_direct_member_debit(
             debit_category=cat,
             narration=payload.narration,
             bank_details=bank_details
+        )
+        return res
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/admin/manual-payments/adjustments/pending")
+def get_pending_executive_adjustments(user: Dict[str, Any] = Depends(get_current_user)):
+    """Retrieves all executive adjustment requests awaiting secondary executive review (Maker-Checker)."""
+    if not ({"verify_contributions", "manage_inward_remittances", "authorize_disbursements"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    try:
+        data = db.get_pending_executive_adjustments()
+        return {"status": "success", "data": data}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/admin/manual-payments/adjustments/{request_id}/review")
+def review_executive_adjustment(
+    request_id: int,
+    payload: ReviewAdjustmentRequest,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Dual-control Checker step: approves or rejects an executive adjustment drafted by another officer.
+    Strictly forbids self-approval (Checker cannot be Maker).
+    """
+    if not ({"verify_contributions", "manage_inward_remittances", "authorize_disbursements"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    try:
+        res = db.review_executive_adjustment(
+            request_id=request_id,
+            reviewer_id=user["id"],
+            reviewer_role=user.get("primary_role", "EXECUTIVE_CHECKER"),
+            action=payload.action,
+            rejection_reason=payload.rejection_reason
         )
         return res
     except ValueError as ve:
