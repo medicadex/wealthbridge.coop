@@ -10134,20 +10134,20 @@ async function loadRbacDesk() {
               <p class="text-xs text-slate-500 leading-relaxed min-h-[32px]">${escapeHTML(r.description || 'Statutory cooperative role.')}</p>
               
               <div class="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
-                ${!r.is_system_role ? `
-                  <div class="flex items-center gap-2 w-full justify-between">
-                    <button type="button" onclick="openEditRoleModal(${r.id})" class="px-3 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold transition flex items-center gap-1 active:scale-95 shadow-xs">
-                      <span>✏️</span><span>Modify</span>
-                    </button>
+                <div class="flex items-center gap-2 w-full justify-between">
+                  <button type="button" onclick="openEditRoleModal(${r.id})" class="px-3 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold transition flex items-center gap-1 active:scale-95 shadow-xs">
+                    <span>✏️</span><span>Modify</span>
+                  </button>
+                  ${!r.is_system_role ? `
                     <button type="button" onclick="handleDeleteRole(${r.id}, '${(r.role_name || '').replace(/'/g, "\\'")}')" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold transition flex items-center gap-1 active:scale-95 shadow-xs">
                       <span>🗑️</span><span>Delete</span>
                     </button>
-                  </div>
-                ` : `
-                  <span class="text-[10px] text-slate-400 font-medium flex items-center gap-1">
-                    <span>🔒</span><span>Statutory Protected System Role</span>
-                  </span>
-                `}
+                  ` : `
+                    <span class="text-[10px] text-slate-400 font-medium flex items-center gap-1">
+                      <span>🔒</span><span>Statutory Protected Role</span>
+                    </span>
+                  `}
+                </div>
               </div>
             </div>
           `).join("");
@@ -10155,8 +10155,14 @@ async function loadRbacDesk() {
       }
 
       if (roleSelect) {
-        roleSelect.innerHTML = '<option value="">Select a role to assign...</option>' + 
-          cachedSystemRoles.map(r => `<option value="${r.id}">${escapeHTML(r.role_name || '')} (${escapeHTML(r.role_code || '')})</option>`).join("");
+        const excludedOfficerCodes = [
+          "PRESIDENT", "GENERAL_SECRETARY", "FINANCIAL_SECRETARY", 
+          "TREASURER", "SUPER_ADMIN", "LEGAL_COMPLIANCE_LEAD", 
+          "TECHNOLOGY_SYSTEMS_LEAD", "MEMBER"
+        ];
+        const assignableRoles = cachedSystemRoles.filter(r => !excludedOfficerCodes.includes(r.role_code));
+        roleSelect.innerHTML = '<option value="">Select a committee or operational role to assign...</option>' + 
+          assignableRoles.map(r => `<option value="${r.id}">${escapeHTML(r.role_name || '')} (${escapeHTML(r.role_code || '')})</option>`).join("");
       }
     } else {
       if (rolesRes.status === 401) {
@@ -10248,8 +10254,11 @@ async function openCreateRoleModal(roleToEdit = null) {
   let activePermKeys = [];
   if (roleToEdit) {
     if (editIdInput) editIdInput.value = roleToEdit.id;
-    if (titleEl) titleEl.textContent = `Modify Operational Role: ${roleToEdit.role_name}`;
-    if (subtitleEl) subtitleEl.textContent = `Update access rights and assigned permissions for ${roleToEdit.role_code}.`;
+    const isStatutory = !!roleToEdit.is_system_role;
+    if (titleEl) titleEl.textContent = isStatutory ? `Modify Statutory Role: ${roleToEdit.role_name}` : `Modify Operational Role: ${roleToEdit.role_name}`;
+    if (subtitleEl) subtitleEl.textContent = isStatutory 
+      ? `Update access rights and assigned capability permissions for statutory protected role ${roleToEdit.role_code}.`
+      : `Update access rights and assigned permissions for ${roleToEdit.role_code}.`;
     if (codeInput) {
       codeInput.value = roleToEdit.role_code;
       codeInput.disabled = true;
@@ -10283,6 +10292,10 @@ async function openCreateRoleModal(roleToEdit = null) {
       if (res.ok) {
         const permsData = await res.json();
         cachedSystemPermissions = Array.isArray(permsData) ? permsData : (permsData.data || []);
+        const totalPermsEl = document.getElementById("rbac-total-permissions-count");
+        if (totalPermsEl && cachedSystemPermissions.length > 0) {
+          totalPermsEl.textContent = `${cachedSystemPermissions.length} Permissions Active`;
+        }
         
         permsContainer.innerHTML = cachedSystemPermissions.map(p => {
           const permKey = p.perm_key || p.permission_code;
@@ -13347,11 +13360,16 @@ window.closePaymentWaterfallModal = closePaymentWaterfallModal;
 // 4. Member Financial Health & Net Worth Suite (Fiscal Year Oct - Sep)
 async function loadMemberFinancialHealth(fiscalYear) {
   if (!currentUser) return;
+  const userIdStr = String(currentUser.id || "").trim();
+  if (userIdStr.startsWith("admin-") && !currentUser.linked_member_id) {
+    return;
+  }
+  const targetMemberId = currentUser.linked_member_id || currentUser.id;
   const fySelect = document.getElementById("health-select-fy");
   const fy = fiscalYear || (fySelect ? fySelect.value : "2027");
 
   try {
-    const res = await fetch(`${API_BASE_URL}/members/${currentUser.id}/financial-health?fiscal_year=${fy}`, {
+    const res = await fetch(`${API_BASE_URL}/members/${targetMemberId}/financial-health?fiscal_year=${fy}`, {
       headers: getAuthHeaders()
     });
     if (!res.ok) throw new Error("Could not load financial health dataset");
