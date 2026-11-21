@@ -748,6 +748,48 @@ class WealthbridgeDB:
                             (new_hash, row["id"])
                         )
                         conn.commit()
+
+                # Ensure essential statutory permissions exist
+                try:
+                    new_perms = [
+                        ('modify_remittance', 'Modify Remittance Allocation & Dates', 'TREASURY', 'Permits reversing and reposting an existing inward remittance with updated figures or allocations.'),
+                        ('delete_remittance', 'Delete or Reverse Remittance', 'TREASURY', 'Permits voiding or marking an inward remittance transaction as REVERSED.'),
+                        ('create_roles', 'Create Operational & Committee Roles', 'GOVERNANCE', 'Allows defining new operational roles and assigning capability permissions.'),
+                        ('modify_roles', 'Modify Role Details & Permissions', 'GOVERNANCE', 'Allows updating permission matrices and descriptions for statutory and custom roles.'),
+                        ('delete_roles', 'Delete Custom Roles', 'GOVERNANCE', 'Allows permanently deleting non-system custom operational roles.')
+                    ]
+                    for key, name, mod, desc in new_perms:
+                        if self.is_postgres:
+                            cursor.execute("""
+                                INSERT INTO permissions (perm_key, perm_name, module, description)
+                                VALUES (%s, %s, %s, %s)
+                                ON CONFLICT (perm_key) DO UPDATE 
+                                SET perm_name = EXCLUDED.perm_name, module = EXCLUDED.module, description = EXCLUDED.description;
+                            """, (key, name, mod, desc))
+                        else:
+                            cursor.execute("""
+                                INSERT INTO permissions (perm_key, perm_name, module, description)
+                                VALUES (%s, %s, %s, %s)
+                                ON DUPLICATE KEY UPDATE perm_name = VALUES(perm_name), module = VALUES(module), description = VALUES(description);
+                            """, (key, name, mod, desc))
+
+                    for rcode in ['SUPER_ADMIN', 'PRESIDENT']:
+                        cursor.execute("SELECT id FROM roles WHERE role_code = %s;", (rcode,))
+                        r_row = cursor.fetchone()
+                        if r_row:
+                            rid = r_row["id"]
+                            for key, _, _, _ in new_perms:
+                                cursor.execute("SELECT id FROM permissions WHERE perm_key = %s;", (key,))
+                                p_row = cursor.fetchone()
+                                if p_row:
+                                    pid = p_row["id"]
+                                    if self.is_postgres:
+                                        cursor.execute("INSERT INTO role_permissions (role_id, permission_id) VALUES (%s, %s) ON CONFLICT DO NOTHING;", (rid, pid))
+                                    else:
+                                        cursor.execute("INSERT IGNORE INTO role_permissions (role_id, permission_id) VALUES (%s, %s);", (rid, pid))
+                    conn.commit()
+                except Exception as perm_err:
+                    logger.warning(f"[STARTUP PERMS SEED] {perm_err}")
             finally:
                 cursor.close()
         except Exception as e:
@@ -6434,10 +6476,17 @@ class WealthbridgeDB:
                 cursor.execute(f"SELECT id, perm_key FROM permissions WHERE perm_key IN ({placeholders})", tuple(permission_keys))
                 perms = cursor.fetchall()
                 for p in perms:
-                    cursor.execute("""
-                        INSERT IGNORE INTO role_permissions (role_id, permission_id)
-                        VALUES (%s, %s);
-                    """, (new_role_id, p["id"]))
+                    if self.is_postgres:
+                        cursor.execute("""
+                            INSERT INTO role_permissions (role_id, permission_id)
+                            VALUES (%s, %s)
+                            ON CONFLICT DO NOTHING;
+                        """, (new_role_id, p["id"]))
+                    else:
+                        cursor.execute("""
+                            INSERT IGNORE INTO role_permissions (role_id, permission_id)
+                            VALUES (%s, %s);
+                        """, (new_role_id, p["id"]))
 
             conn.commit()
 
@@ -6491,10 +6540,17 @@ class WealthbridgeDB:
                 cursor.execute(f"SELECT id, perm_key FROM permissions WHERE perm_key IN ({placeholders})", tuple(permission_keys))
                 perms = cursor.fetchall()
                 for p in perms:
-                    cursor.execute("""
-                        INSERT IGNORE INTO role_permissions (role_id, permission_id)
-                        VALUES (%s, %s);
-                    """, (role_id, p["id"]))
+                    if self.is_postgres:
+                        cursor.execute("""
+                            INSERT INTO role_permissions (role_id, permission_id)
+                            VALUES (%s, %s)
+                            ON CONFLICT DO NOTHING;
+                        """, (role_id, p["id"]))
+                    else:
+                        cursor.execute("""
+                            INSERT IGNORE INTO role_permissions (role_id, permission_id)
+                            VALUES (%s, %s);
+                        """, (role_id, p["id"]))
 
             conn.commit()
 
@@ -6560,10 +6616,17 @@ class WealthbridgeDB:
                     cursor.execute(f"SELECT id, perm_key FROM permissions WHERE perm_key IN ({placeholders})", tuple(permission_keys))
                     perms = cursor.fetchall()
                     for p in perms:
-                        cursor.execute("""
-                            INSERT IGNORE INTO role_permissions (role_id, permission_id)
-                            VALUES (%s, %s);
-                        """, (role_id, p["id"]))
+                        if self.is_postgres:
+                            cursor.execute("""
+                                INSERT INTO role_permissions (role_id, permission_id)
+                                VALUES (%s, %s)
+                                ON CONFLICT DO NOTHING;
+                            """, (role_id, p["id"]))
+                        else:
+                            cursor.execute("""
+                                INSERT IGNORE INTO role_permissions (role_id, permission_id)
+                                VALUES (%s, %s);
+                            """, (role_id, p["id"]))
 
             conn.commit()
 

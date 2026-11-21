@@ -348,6 +348,19 @@ def _create_session(member_id: Any) -> str:
     return token
 
 
+def _user_is_member(user: Dict[str, Any], member_id: Any) -> bool:
+    """Safely checks if the authenticated user IS the cooperator member.
+    Handles string admin IDs like 'admin-2' — admins are never the cooperator themselves.
+    """
+    user_id = user.get("id", "")
+    if isinstance(user_id, str) and user_id.startswith("admin-"):
+        return False  # Admin/executive accounts are never the cooperator themselves
+    try:
+        return int(user_id) == int(member_id)
+    except (ValueError, TypeError):
+        return str(user_id) == str(member_id)
+
+
 def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme)) -> Dict[str, Any]:
     if not credentials or credentials.scheme.lower() != "bearer":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication is required.")
@@ -1456,25 +1469,31 @@ def delete_or_reverse_transaction(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """
-    STRICTLY RESTRICTED TO CHAIRMAN (PRESIDENT) & SUPER ADMIN ONLY.
     Reverses cooperator ledger balances, flags transaction as REVERSED, and writes to audit log.
+    Authorized for users with 'delete_remittance' permission, President / Chairman, or Super Admin.
     """
     user_roles = set(user.get("roles", []))
     if user.get("primary_role"):
         user_roles.add(user["primary_role"])
 
-    is_chairman = "PRESIDENT" in user_roles or "SUPER_ADMIN" in user_roles or user.get("is_super_admin")
-    if not is_chairman:
+    has_perm = (
+        "delete_remittance" in user.get("permissions", [])
+        or "PRESIDENT" in user_roles 
+        or "SUPER_ADMIN" in user_roles 
+        or user.get("is_super_admin")
+    )
+    if not has_perm:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access Denied: Only the Chairman / President has authority to reverse or delete transactions."
+            detail="Access Denied: You do not have the 'delete_remittance' permission to reverse or delete transactions."
         )
 
     try:
         officer_name = user.get("full_name") or user.get("first_name", "Chairman")
+        officer_id_clean = db._clean_officer_id(user.get("id"))
         return db.reverse_or_delete_transaction(
             transaction_id=transaction_id,
-            officer_id=user["id"],
+            officer_id=officer_id_clean,
             officer_name=officer_name,
             reason=payload.reason
         )
@@ -1784,7 +1803,7 @@ def verify_squad_payment(reference: str, user: Dict[str, Any] = Depends(get_curr
                 target_member_id = raw_meta.get("member_id")
             
             # Anti-IDOR: Prevent caller from stealing another member's transaction reference
-            if target_member_id is not None and int(target_member_id) != int(user.get("id")):
+            if target_member_id is not None and not _user_is_member(user, target_member_id):
                 if not (user.get("is_executive") or "manage_finances" in user.get("permissions", [])):
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
@@ -2047,12 +2066,13 @@ def get_member_financial_health_endpoint(
     Accessible by the member themselves or authorized executive officers.
     """
     try:
-        is_self = (int(member_id) == int(user.get("id", 0)))
+        is_self = _user_is_member(user, member_id)
         is_privileged = bool(
             user.get("is_executive") 
             or "view_all_members" in user.get("permissions", []) 
             or "manage_members" in user.get("permissions", [])
             or "manage_finances" in user.get("permissions", [])
+            or "view_financial_reports" in user.get("permissions", [])
         )
         if not is_self and not is_privileged:
             raise HTTPException(
@@ -2602,16 +2622,26 @@ def create_custom_role(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Creates a custom operational role and binds selected granular permissions."""
-    if not ({"manage_officers", "configure_system"}.intersection(user.get("permissions", [])) or "SUPER_ADMIN" in user.get("roles", [])):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Super Admin or authorized officer can create roles.")
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+    has_perm = bool(
+        {"create_roles", "manage_officers", "configure_system"}.intersection(user.get("permissions", []))
+        or "SUPER_ADMIN" in user_roles
+        or "PRESIDENT" in user_roles
+        or user.get("is_super_admin")
+    )
+    if not has_perm:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access Denied: You do not have permission to create operational roles.")
     try:
         keys = payload.permission_keys or payload.permission_codes or []
+        officer_id = db._clean_officer_id(user.get("id"))
         role = db.create_custom_role(
             role_code=payload.role_code,
             role_name=payload.role_name,
             description=payload.description or "",
             permission_keys=keys,
-            created_by=user["id"]
+            created_by=officer_id
         )
         return {"status": "success", "data": role}
     except ValueError as ve:
@@ -2625,17 +2655,27 @@ def update_custom_role(
     payload: UpdateRoleRequest,
     user: Dict[str, Any] = Depends(get_current_user)
 ):
-    """Modifies a custom operational role and updates its bound permissions."""
-    if not ({"manage_officers", "configure_system"}.intersection(user.get("permissions", [])) or "SUPER_ADMIN" in user.get("roles", [])):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Super Admin or authorized officer can modify roles.")
+    """Modifies an operational role and updates its bound permissions."""
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+    has_perm = bool(
+        {"modify_roles", "manage_officers", "configure_system"}.intersection(user.get("permissions", []))
+        or "SUPER_ADMIN" in user_roles
+        or "PRESIDENT" in user_roles
+        or user.get("is_super_admin")
+    )
+    if not has_perm:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access Denied: You do not have permission to modify operational roles.")
     try:
         keys = payload.permission_keys if payload.permission_keys is not None else payload.permission_codes
+        officer_id = db._clean_officer_id(user.get("id"))
         res = db.update_custom_role(
             role_id=role_id,
             role_name=payload.role_name,
             description=payload.description,
             permission_keys=keys,
-            updated_by=user["id"]
+            updated_by=officer_id
         )
         return {"status": "success", "data": res}
     except ValueError as ve:
@@ -2649,10 +2689,20 @@ def delete_custom_role(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Permanently deletes a custom operational role (statutory roles protected)."""
-    if not ({"manage_officers", "configure_system"}.intersection(user.get("permissions", [])) or "SUPER_ADMIN" in user.get("roles", [])):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Super Admin or authorized officer can delete roles.")
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+    has_perm = bool(
+        {"delete_roles", "manage_officers", "configure_system"}.intersection(user.get("permissions", []))
+        or "SUPER_ADMIN" in user_roles
+        or "PRESIDENT" in user_roles
+        or user.get("is_super_admin")
+    )
+    if not has_perm:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access Denied: You do not have permission to delete operational roles.")
     try:
-        res = db.delete_custom_role(role_id=role_id, deleted_by=user["id"])
+        officer_id = db._clean_officer_id(user.get("id"))
+        res = db.delete_custom_role(role_id=role_id, deleted_by=officer_id)
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -2666,10 +2716,21 @@ def update_role_permissions(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Updates permissions assigned to a role."""
-    if not ({"manage_officers", "configure_system"}.intersection(user.get("permissions", [])) or "SUPER_ADMIN" in user.get("roles", [])):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Super Admin can edit role permissions.")
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+    has_perm = bool(
+        {"modify_roles", "manage_officers", "configure_system"}.intersection(user.get("permissions", []))
+        or "SUPER_ADMIN" in user_roles
+        or "PRESIDENT" in user_roles
+        or user.get("is_super_admin")
+    )
+    if not has_perm:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access Denied: You do not have permission to edit role permissions.")
     try:
-        res = db.update_role_permissions(role_id=role_id, permission_keys=payload.permission_keys, updated_by=user["id"])
+        officer_id = db._clean_officer_id(user.get("id"))
+        res = db.update_role_permissions(role_id=role_id, permission_keys=payload.permission_keys, updated_by=officer_id)
+        return res
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -2693,7 +2754,7 @@ def get_member_assigned_roles(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Retrieves all roles dynamically granted to a cooperator."""
-    if member_id != user["id"] and not ({"manage_officers", "manage_members"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+    if not _user_is_member(user, member_id) and not ({"manage_officers", "manage_members", "modify_roles"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
     try:
         roles = db.get_member_roles(member_id)
@@ -2708,10 +2769,20 @@ def assign_role_to_member(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Allocates an operational role to an existing cooperator."""
-    if not ({"manage_officers", "manage_members"}.intersection(user.get("permissions", [])) or "SUPER_ADMIN" in user.get("roles", [])):
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+    has_perm = bool(
+        {"manage_officers", "manage_members", "modify_roles"}.intersection(user.get("permissions", []))
+        or "SUPER_ADMIN" in user_roles
+        or "PRESIDENT" in user_roles
+        or user.get("is_super_admin")
+    )
+    if not has_perm:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Super Admin or Executive clearance required.")
     try:
-        res = db.assign_role_to_member(member_id=member_id, role_id=payload.role_id, assigned_by=user["id"])
+        officer_id = db._clean_officer_id(user.get("id"))
+        res = db.assign_role_to_member(member_id=member_id, role_id=payload.role_id, assigned_by=officer_id)
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -2725,10 +2796,20 @@ def revoke_role_from_member(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Revokes a role assignment from a cooperator."""
-    if not ({"manage_officers", "manage_members"}.intersection(user.get("permissions", [])) or "SUPER_ADMIN" in user.get("roles", [])):
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+    has_perm = bool(
+        {"manage_officers", "manage_members", "modify_roles"}.intersection(user.get("permissions", []))
+        or "SUPER_ADMIN" in user_roles
+        or "PRESIDENT" in user_roles
+        or user.get("is_super_admin")
+    )
+    if not has_perm:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Super Admin or Executive clearance required.")
     try:
-        res = db.revoke_role_from_member(member_id=member_id, role_id=role_id, revoked_by=user["id"])
+        officer_id = db._clean_officer_id(user.get("id"))
+        res = db.revoke_role_from_member(member_id=member_id, role_id=role_id, revoked_by=officer_id)
         return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -3060,19 +3141,24 @@ def process_simplified_remittance_endpoint(payload: ProcessSimplifiedRemittanceR
 @app.post("/api/treasury/modify-remittance")
 def modify_simplified_remittance_endpoint(payload: ModifyRemittanceRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """
-    STRICTLY RESTRICTED TO CHAIRMAN (PRESIDENT) & SUPER ADMIN ONLY.
     Full remittance modification via reverse & repost: reverses the original ledger lines and
     re-posts the corrected remittance (date, amount, allocations) under the same reference.
+    Authorized for users with 'modify_remittance' permission, President / Chairman, or Super Admin.
     """
     user_roles = set(user.get("roles", []))
     if user.get("primary_role"):
         user_roles.add(user["primary_role"])
 
-    is_chairman = "PRESIDENT" in user_roles or "SUPER_ADMIN" in user_roles or user.get("is_super_admin")
-    if not is_chairman:
+    has_perm = (
+        "modify_remittance" in user.get("permissions", [])
+        or "PRESIDENT" in user_roles 
+        or "SUPER_ADMIN" in user_roles 
+        or user.get("is_super_admin")
+    )
+    if not has_perm:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access Denied: Only the Chairman / President has authority to modify remittances."
+            detail="Access Denied: You do not have the 'modify_remittance' permission to modify remittances."
         )
 
     try:
