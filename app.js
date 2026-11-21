@@ -10261,7 +10261,9 @@ async function openCreateRoleModal(roleToEdit = null) {
       : `Update access rights and assigned permissions for ${roleToEdit.role_code}.`;
     if (codeInput) {
       codeInput.value = roleToEdit.role_code;
-      codeInput.disabled = true;
+      codeInput.readOnly = true;
+      codeInput.disabled = false;
+      codeInput.classList.add("bg-slate-100", "cursor-not-allowed");
     }
     if (nameInput) nameInput.value = roleToEdit.role_name;
     if (descInput) descInput.value = roleToEdit.description || "";
@@ -10277,6 +10279,8 @@ async function openCreateRoleModal(roleToEdit = null) {
     if (codeInput) {
       codeInput.value = "";
       codeInput.disabled = false;
+      codeInput.readOnly = false;
+      codeInput.classList.remove("bg-slate-100", "cursor-not-allowed");
     }
     if (nameInput) nameInput.value = "";
     if (descInput) descInput.value = "";
@@ -10331,8 +10335,22 @@ async function openCreateRoleModal(roleToEdit = null) {
 }
 window.openCreateRoleModal = openCreateRoleModal;
 
-function openEditRoleModal(roleId) {
-  const role = cachedSystemRoles.find(r => r.id === roleId);
+async function openEditRoleModal(roleId) {
+  let role = cachedSystemRoles.find(r => r.id == roleId);
+  if (!role) {
+    try {
+      const rolesRes = await fetch(`${API_BASE_URL}/admin/roles`, {
+        headers: { ...getAuthHeaders() }
+      });
+      if (rolesRes.ok) {
+        const rolesJson = await rolesRes.json();
+        cachedSystemRoles = Array.isArray(rolesJson) ? rolesJson : (rolesJson.data || []);
+        role = cachedSystemRoles.find(r => r.id == roleId);
+      }
+    } catch (e) {
+      console.warn("Error refetching roles:", e);
+    }
+  }
   if (!role) {
     alert("Role not found in current cache.");
     return;
@@ -10378,7 +10396,11 @@ function closeCreateRoleModal() {
   const editIdInput = document.getElementById("edit-role-id");
   if (editIdInput) editIdInput.value = "";
   const codeInput = document.getElementById("new-role-code") || document.getElementById("create-role-code");
-  if (codeInput) codeInput.disabled = false;
+  if (codeInput) {
+    codeInput.disabled = false;
+    codeInput.readOnly = false;
+    codeInput.classList.remove("bg-slate-100", "cursor-not-allowed");
+  }
 }
 window.closeCreateRoleModal = closeCreateRoleModal;
 
