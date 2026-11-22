@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 from wbmf_db import WealthbridgeDB
 from advice_pdf_service import AdvicePdfService
 from report_pdf_service import ReportPdfService
+from report_portal_service import ReportPortalService
 from id_card_pdf_service import IdCardPdfService
 
 app = FastAPI(
@@ -2491,6 +2492,339 @@ def get_member_loans_statement_pdf(
             headers={"Content-Disposition": f'attachment; filename="{filename}"'}
         )
     except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =============================================================================
+# STATUTORY REPORTING & DATA BACKUP PORTAL ENDPOINTS (13 OFFICIAL REPORTS)
+# =============================================================================
+
+class ReportPreviewRequest(BaseModel):
+    report_type: str
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    as_at_date: Optional[str] = None
+    member_id: Optional[int] = None
+    status: Optional[str] = None
+    loan_product: Optional[str] = None
+    include_zero_balances: Optional[bool] = False
+    include_journal: Optional[bool] = False
+
+
+def _check_report_permission(user: Dict[str, Any], report_type: str, member_id: Optional[int] = None):
+    """Enforces statutory access boundaries across official cooperative reports."""
+    is_exec = bool(
+        user.get("is_executive") or 
+        user.get("role") in ["SUPER_ADMIN", "ADMIN", "CHAIRMAN", "TREASURER", "SECRETARY", "AUDITOR"] or 
+        "view_financial_reports" in user.get("permissions", []) or
+        "view_all_reports" in user.get("permissions", [])
+    )
+    rtype = (report_type or "").strip().upper()
+    if rtype in ["ACCOUNT_STATEMENT", "PAYMENT_ADVICE", "7", "5"]:
+        if not is_exec:
+            if not member_id or int(member_id) != int(user.get("id")):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You may only view your personal account statements.")
+    else:
+        if not is_exec:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. Administrative or Financial Reporting privilege required.")
+
+
+@app.get("/api/reports/catalog")
+def get_report_catalog(user: Dict[str, Any] = Depends(get_current_user)):
+    """Returns the list of 13 official cooperative reports with filter schemas and metadata."""
+    is_exec = bool(
+        user.get("is_executive") or 
+        user.get("role") in ["SUPER_ADMIN", "ADMIN", "CHAIRMAN", "TREASURER", "SECRETARY", "AUDITOR"] or 
+        "view_financial_reports" in user.get("permissions", []) or
+        "view_all_reports" in user.get("permissions", [])
+    )
+    
+    reports = [
+        {
+            "id": "MEMBER_REGISTER",
+            "number": 1,
+            "title": "Comprehensive Membership Register",
+            "category": "Membership & Governance",
+            "description": "Full cooperator roster with KYC, next of kin, employment, and status.",
+            "requires_executive": True,
+            "filters": ["status"]
+        },
+        {
+            "id": "TRANSACTION_JOURNAL",
+            "number": 2,
+            "title": "Transaction Journal & Audit Trail",
+            "category": "Audit & Compliance",
+            "description": "Chronological audit trail of all transactions with bank references and verifier.",
+            "requires_executive": True,
+            "filters": ["date_range", "status"]
+        },
+        {
+            "id": "REMITTANCE_RECORD",
+            "number": 3,
+            "title": "Consolidated Remittance Schedule",
+            "category": "Treasury & Remittances",
+            "description": "Multi-member remittance batch breakdown across monthly savings, share capital, and admin fees.",
+            "requires_executive": True,
+            "filters": ["date_range", "status"]
+        },
+        {
+            "id": "DEDUCTION_SCHEDULE",
+            "number": 4,
+            "title": "Monthly Contribution & Deduction Schedule",
+            "category": "Savings & Payroll",
+            "description": "Cooperator periodic contribution target matrix for payroll reconciliation.",
+            "requires_executive": True,
+            "filters": ["status"]
+        },
+        {
+            "id": "PAYMENT_ADVICE",
+            "number": 5,
+            "title": "Payment Advice Register",
+            "category": "Treasury & Billing",
+            "description": "Issued monthly payment notices with breakdown of savings, shares, dues, and loans.",
+            "requires_executive": False,
+            "filters": ["date_range", "member_id", "status"]
+        },
+        {
+            "id": "DAILY_TRANSACTIONS",
+            "number": 6,
+            "title": "Daily Cash Book & Transaction Audit",
+            "category": "Cash & Treasury",
+            "description": "Granular day-to-day cash receipts and outflows with cashier and counterparty details.",
+            "requires_executive": True,
+            "filters": ["date_range", "status"]
+        },
+        {
+            "id": "ACCOUNT_STATEMENT",
+            "number": 7,
+            "title": "Member Account Statement (Passbook)",
+            "category": "Member Statements",
+            "description": "Official financial statement showing savings, share capital, loan ledger, and running balances.",
+            "requires_executive": False,
+            "filters": ["date_range", "member_id"]
+        },
+        {
+            "id": "LOAN_AGING",
+            "number": 8,
+            "title": "Loan Portfolio & Aging Analysis",
+            "category": "Credit & Risk Management",
+            "description": "Outstanding loan facilities, principal disbursed, repaid amounts, arrears, and aging buckets (0-30, 31-60, 61-90, 90+ days).",
+            "requires_executive": True,
+            "filters": ["as_at_date", "loan_product", "status"]
+        },
+        {
+            "id": "MEMBER_BALANCES",
+            "number": 9,
+            "title": "Member Balances Summary Schedule",
+            "category": "Member Balances",
+            "description": "Cross-sectional snapshot of all members' total savings, shares, active loan liabilities, and net equity.",
+            "requires_executive": True,
+            "filters": ["as_at_date", "include_zero_balances"]
+        },
+        {
+            "id": "MONTHLY_SUMMARY",
+            "number": 10,
+            "title": "Monthly Cash Inflow & Outflow Analysis",
+            "category": "Financial Summaries",
+            "description": "Month-by-month financial summary detailing total collections, loan disbursements, repayments, fees, and net cash flow.",
+            "requires_executive": True,
+            "filters": ["date_range"]
+        },
+        {
+            "id": "TRIAL_BALANCE",
+            "number": 11,
+            "title": "Statutory General Ledger Trial Balance",
+            "category": "Financial Accounting",
+            "description": "Double-entry accounting trial balance verifying debit/credit equality across all Chart of Accounts categories.",
+            "requires_executive": True,
+            "filters": ["as_at_date"]
+        },
+        {
+            "id": "BALANCE_SHEET",
+            "number": 12,
+            "title": "Statement of Financial Position (Balance Sheet)",
+            "category": "Financial Accounting",
+            "description": "Assets, Liabilities, and Members' Equity in full compliance with Lagos State Cooperative Societies Law.",
+            "requires_executive": True,
+            "filters": ["as_at_date"]
+        },
+        {
+            "id": "ACCOUNTING_PACK",
+            "number": 13,
+            "title": "Master Accounting & Audit Pack (10-Tab Excel)",
+            "category": "Master Audit Pack",
+            "description": "Complete cooperative data backup and regulatory audit pack in an all-in-one 10-tab Excel workbook.",
+            "requires_executive": True,
+            "filters": ["as_at_date", "include_journal"]
+        }
+    ]
+    
+    if not is_exec:
+        reports = [r for r in reports if not r["requires_executive"]]
+        
+    return {"status": "success", "reports": reports, "is_executive": is_exec}
+
+
+@app.post("/api/reports/preview")
+def generate_report_preview_post(
+    req: ReportPreviewRequest,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Generates an interactive on-screen JSON preview for any of the 13 statutory reports."""
+    _check_report_permission(user, req.report_type, req.member_id)
+    
+    is_exec = bool(user.get("is_executive") or user.get("role") in ["SUPER_ADMIN", "ADMIN", "CHAIRMAN", "TREASURER", "SECRETARY", "AUDITOR"] or "view_financial_reports" in user.get("permissions", []) or "view_all_reports" in user.get("permissions", []))
+    member_id = req.member_id
+    if not is_exec:
+        member_id = user["id"]
+
+    params = {
+        "start_date": req.start_date,
+        "end_date": req.end_date,
+        "as_at_date": req.as_at_date,
+        "member_id": member_id,
+        "status": req.status,
+        "loan_product": req.loan_product,
+        "include_zero_balances": req.include_zero_balances,
+        "include_journal": req.include_journal
+    }
+    
+    try:
+        report_data = ReportPortalService.get_report_data(db, req.report_type, params)
+        return {"status": "success", "report": report_data}
+    except Exception as e:
+        logger.error(f"[REPORT PREVIEW ERROR] {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/reports/{report_type}/preview")
+def generate_report_preview_get(
+    report_type: str,
+    request: Request,
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    as_at_date: Optional[str] = Query(None),
+    member_id: Optional[int] = Query(None),
+    status: Optional[str] = Query(None),
+    loan_product: Optional[str] = Query(None),
+    include_zero_balances: Optional[bool] = Query(False),
+    include_journal: Optional[bool] = Query(False),
+    token: Optional[str] = Query(None)
+):
+    """GET preview endpoint supporting both Bearer header and ?token= query parameter."""
+    user = _resolve_report_user(request, token)
+    _check_report_permission(user, report_type, member_id)
+    
+    is_exec = bool(user.get("is_executive") or user.get("role") in ["SUPER_ADMIN", "ADMIN", "CHAIRMAN", "TREASURER", "SECRETARY", "AUDITOR"] or "view_financial_reports" in user.get("permissions", []) or "view_all_reports" in user.get("permissions", []))
+    if not is_exec:
+        member_id = user["id"]
+
+    params = {
+        "start_date": start_date,
+        "end_date": end_date,
+        "as_at_date": as_at_date,
+        "member_id": member_id,
+        "status": status,
+        "loan_product": loan_product,
+        "include_zero_balances": include_zero_balances,
+        "include_journal": include_journal
+    }
+    
+    try:
+        report_data = ReportPortalService.get_report_data(db, report_type, params)
+        return {"status": "success", "report": report_data}
+    except Exception as e:
+        logger.error(f"[REPORT PREVIEW ERROR] {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/reports/{report_type}/excel")
+def download_report_excel(
+    report_type: str,
+    request: Request,
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    as_at_date: Optional[str] = Query(None),
+    member_id: Optional[int] = Query(None),
+    status: Optional[str] = Query(None),
+    loan_product: Optional[str] = Query(None),
+    include_zero_balances: Optional[bool] = Query(False),
+    include_journal: Optional[bool] = Query(False),
+    token: Optional[str] = Query(None)
+):
+    """Generates and downloads publication-grade Excel (.xlsx) spreadsheet for any statutory report."""
+    user = _resolve_report_user(request, token)
+    _check_report_permission(user, report_type, member_id)
+    
+    is_exec = bool(user.get("is_executive") or user.get("role") in ["SUPER_ADMIN", "ADMIN", "CHAIRMAN", "TREASURER", "SECRETARY", "AUDITOR"] or "view_financial_reports" in user.get("permissions", []) or "view_all_reports" in user.get("permissions", []))
+    if not is_exec:
+        member_id = user["id"]
+
+    params = {
+        "start_date": start_date,
+        "end_date": end_date,
+        "as_at_date": as_at_date,
+        "member_id": member_id,
+        "status": status,
+        "loan_product": loan_product,
+        "include_zero_balances": include_zero_balances,
+        "include_journal": include_journal
+    }
+
+    try:
+        xlsx_bytes, filename = ReportPortalService.export_excel(db, report_type, params)
+        return Response(
+            content=xlsx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+        )
+    except Exception as e:
+        logger.error(f"[REPORT EXCEL EXPORT ERROR] {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/reports/{report_type}/pdf")
+def download_report_pdf(
+    report_type: str,
+    request: Request,
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    as_at_date: Optional[str] = Query(None),
+    member_id: Optional[int] = Query(None),
+    status: Optional[str] = Query(None),
+    loan_product: Optional[str] = Query(None),
+    include_zero_balances: Optional[bool] = Query(False),
+    include_journal: Optional[bool] = Query(False),
+    token: Optional[str] = Query(None)
+):
+    """Generates and downloads official publication-grade PDF on letterhead for any statutory report."""
+    user = _resolve_report_user(request, token)
+    _check_report_permission(user, report_type, member_id)
+    
+    is_exec = bool(user.get("is_executive") or user.get("role") in ["SUPER_ADMIN", "ADMIN", "CHAIRMAN", "TREASURER", "SECRETARY", "AUDITOR"] or "view_financial_reports" in user.get("permissions", []) or "view_all_reports" in user.get("permissions", []))
+    if not is_exec:
+        member_id = user["id"]
+
+    params = {
+        "start_date": start_date,
+        "end_date": end_date,
+        "as_at_date": as_at_date,
+        "member_id": member_id,
+        "status": status,
+        "loan_product": loan_product,
+        "include_zero_balances": include_zero_balances,
+        "include_journal": include_journal
+    }
+
+    try:
+        pdf_bytes, filename = ReportPortalService.export_pdf(db, report_type, params)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+        )
+    except Exception as e:
+        logger.error(f"[REPORT PDF EXPORT ERROR] {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 

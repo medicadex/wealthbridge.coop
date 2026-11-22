@@ -5223,6 +5223,7 @@ class WealthbridgeDB:
                 """, (member_id,))
                 active_m_ledgers = cursor.fetchall()
                 rem_dist_admin = alloc_admin_levy
+                admin_gl_allocations = {}
                 for aml in active_m_ledgers:
                     if rem_dist_admin <= 0:
                         break
@@ -5231,6 +5232,8 @@ class WealthbridgeDB:
                         due_on_ledger = float(aml["billing_amount"])
                     to_apply = min(rem_dist_admin, due_on_ledger)
                     rem_dist_admin -= to_apply
+                    code_target = str(aml.get("linked_account_code") or "4070").strip()
+                    admin_gl_allocations[code_target] = admin_gl_allocations.get(code_target, Decimal("0.00")) + Decimal(str(to_apply))
 
                     cursor.execute("""
                         UPDATE member_administrative_accounts
@@ -5428,7 +5431,11 @@ class WealthbridgeDB:
             if alloc_welfare > 0:
                 je_lines.append({"account_code": "2030", "line_type": "CREDIT", "amount": Decimal(str(alloc_welfare)), "memo": "Welfare Solidarity Levy"})
             if alloc_admin_levy > 0:
-                je_lines.append({"account_code": "4060", "line_type": "CREDIT", "amount": Decimal(str(alloc_admin_levy)), "memo": "Administrative Dues & Levies Remittance"})
+                if 'admin_gl_allocations' not in locals() or not admin_gl_allocations:
+                    admin_gl_allocations = {"4070": Decimal(str(alloc_admin_levy))}
+                for code_target, amt_target in admin_gl_allocations.items():
+                    memo_label = "Developmental Levy Remittance" if code_target == "4070" else "Administrative Dues & Levies Remittance"
+                    je_lines.append({"account_code": code_target, "line_type": "CREDIT", "amount": amt_target, "memo": memo_label})
             if alloc_shares > 0:
                 je_lines.append({"account_code": "3010", "line_type": "CREDIT", "amount": Decimal(str(alloc_shares)), "memo": "Paid-Up Share Capital Subscription"})
             if (alloc_savings + alloc_surplus) > 0:
@@ -10839,7 +10846,7 @@ class WealthbridgeDB:
         levy_type: str,
         billing_amount: float,
         target_amount: float = 0.0,
-        linked_account_code: str = "4060",
+        linked_account_code: str = "4070",
         is_mandatory: bool = True,
         created_by: int = 1
     ) -> dict:
@@ -10853,7 +10860,7 @@ class WealthbridgeDB:
         l_type = str(levy_type).strip().upper()
         b_amt = Decimal(str(billing_amount))
         t_amt = Decimal(str(target_amount or 0.0))
-        gl_code = str(linked_account_code or "4060").strip()
+        gl_code = str(linked_account_code or "4070").strip()
 
         if not code or len(code) < 3:
             raise ValueError("Ledger code must be at least 3 characters.")
@@ -10875,7 +10882,7 @@ class WealthbridgeDB:
             cursor.execute("SELECT id, account_name FROM chart_of_accounts WHERE account_code = %s;", (gl_code,))
             gl_acc = cursor.fetchone()
             if not gl_acc:
-                gl_code = "4060"
+                gl_code = "4070"
 
             cursor.execute("""
                 INSERT INTO administrative_ledgers (
@@ -14559,8 +14566,8 @@ class WealthbridgeDB:
                 },
                 {
                     "key": "admin_levies",
-                    "label": "Administrative Dues & Levies",
-                    "account_code": "4060",
+                    "label": "Developmental Levy & Administrative Dues",
+                    "account_code": "4070",
                     "expected": float(b.get("admin_levies", {}).get("expected", 0.0) or 0.0),
                     "paid": admin_paid,
                     "due": admin_due,
@@ -14819,6 +14826,7 @@ class WealthbridgeDB:
                             VALUES (%s, %s, 1, %s);
                         """, (member_id, Decimal(str(alloc_welfare)), clean_date))
 
+                admin_treasury_allocations = {}
                 if alloc_admin > 0:
                     cursor.execute("""
                         INSERT INTO transactions (
@@ -14831,6 +14839,46 @@ class WealthbridgeDB:
                         f"TXN-ADM-{member_id}-{ts_batch}", member_id, Decimal(str(alloc_admin)),
                         payment_method, clean_ref, f"Administrative Dues Remittance ({clean_narration})", clean_date
                     ))
+
+                    cursor.execute("""
+                        SELECT al.id, al.linked_account_code, al.billing_amount, maa.outstanding_balance
+                        FROM administrative_ledgers al
+                        JOIN member_administrative_accounts maa ON al.id = maa.ledger_id
+                        WHERE maa.member_id = %s AND al.status = 'ACTIVE'
+                        ORDER BY al.id ASC;
+                    """, (member_id,))
+                    active_adms = cursor.fetchall()
+                    rem_a = float(alloc_admin)
+                    for aml in active_adms:
+                        if rem_a <= 0:
+                            break
+                        due_on_ledger = float(aml["outstanding_balance"])
+                        if due_on_ledger <= 0:
+                            due_on_ledger = float(aml["billing_amount"])
+                        to_apply = min(rem_a, due_on_ledger)
+                        rem_a -= to_apply
+                        code_target = str(aml.get("linked_account_code") or "4070").strip()
+                        admin_treasury_allocations[code_target] = admin_treasury_allocations.get(code_target, Decimal("0.00")) + Decimal(str(to_apply))
+
+                        cursor.execute("""
+                            UPDATE member_administrative_accounts
+                            SET total_paid = total_paid + %s,
+                                outstanding_balance = GREATEST(0.00, outstanding_balance - %s),
+                                updated_at = NOW()
+                            WHERE member_id = %s AND ledger_id = %s;
+                        """, (Decimal(str(to_apply)), Decimal(str(to_apply)), member_id, aml["id"]))
+
+                        cursor.execute("""
+                            INSERT INTO administrative_ledger_transactions (
+                                member_id, ledger_id, transaction_ref, amount,
+                                payment_method, channel_reference, narration
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s);
+                        """, (member_id, aml["id"], f"TXN-ADM-{member_id}-{ts_batch}", Decimal(str(to_apply)), payment_method, clean_ref, f"Remittance Distribution ({clean_narration})"))
+
+                    if rem_a > 0:
+                        admin_treasury_allocations["4070"] = admin_treasury_allocations.get("4070", Decimal("0.00")) + Decimal(str(rem_a))
+                    if not admin_treasury_allocations:
+                        admin_treasury_allocations["4070"] = Decimal(str(alloc_admin))
 
                 if alloc_shares > 0:
                     cursor.execute("SELECT id, units_held, paid_up_amount FROM share_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
@@ -14983,7 +15031,11 @@ class WealthbridgeDB:
                 if alloc_welfare > 0:
                     je_lines.append({"account_code": "2030", "line_type": "CREDIT", "amount": Decimal(str(alloc_welfare)), "memo": f"Welfare Solidarity Pool ({member['member_code']})"})
                 if alloc_admin > 0:
-                    je_lines.append({"account_code": "4060", "line_type": "CREDIT", "amount": Decimal(str(alloc_admin)), "memo": f"Administrative Levies ({member['member_code']})"})
+                    if 'admin_treasury_allocations' not in locals() or not admin_treasury_allocations:
+                        admin_treasury_allocations = {"4070": Decimal(str(alloc_admin))}
+                    for code_target, amt_target in admin_treasury_allocations.items():
+                        memo_label = f"Developmental Levy ({member['member_code']})" if code_target == "4070" else f"Administrative Levies ({member['member_code']})"
+                        je_lines.append({"account_code": code_target, "line_type": "CREDIT", "amount": amt_target, "memo": memo_label})
                 if alloc_shares > 0:
                     je_lines.append({"account_code": "3010", "line_type": "CREDIT", "amount": Decimal(str(alloc_shares)), "memo": f"Paid-Up Share Capital ({member['member_code']})"})
                 if alloc_savings > 0:

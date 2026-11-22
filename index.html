@@ -2086,7 +2086,7 @@
       <div class="flex-1 flex flex-col min-w-0 min-h-screen overflow-x-hidden">
         
         <!-- Top Application Header -->
-        <header id="app-workspace-header" class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-8 py-3.5 flex items-center justify-between shadow-sm">
+        <header id="app-workspace-header" class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-3 sm:px-8 py-2.5 sm:py-3.5 flex items-center justify-between shadow-sm">
           <div class="flex items-center gap-3">
             <button type="button" onclick="toggleMobileSidebar(true)" class="lg:hidden p-2 rounded-xl text-slate-700 hover:bg-slate-100 border border-slate-200" title="Toggle Navigation Menu">
               <span class="text-xl">☰</span>
@@ -2198,12 +2198,12 @@
         </header>
 
         <!-- Main Workspace Body with 7 Paginated Containers -->
-        <main id="workspace-main" class="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto space-y-8">
+        <main id="workspace-main" class="flex-1 p-3 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
           
           <!-- =================================================================
                PAGE 1: MEMBER DASHBOARD
                ================================================================= -->
-          <div id="page-dashboard" class="workspace-page space-y-8">
+          <div id="page-dashboard" class="workspace-page hidden space-y-8" hidden>
             
             <!-- Top Member Status Bar -->
             <div class="glass-panel p-6 rounded-2xl border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
@@ -2947,10 +2947,8 @@
           </div>
 
           <!-- Cooperator Administrative Levies & Special Purpose Ledgers -->
-          
-          </div>
         </div>
-          </div>
+      </div>
 
           <!-- =================================================================
                PAGE 4: LOANS & WELFARE
@@ -5666,9 +5664,6 @@
           </div>
         </div>
 
-      </div>
-          </div>
-
         </main>
 
       </div>
@@ -7721,6 +7716,7 @@
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1">Linked General Ledger Account</label>
             <select id="new-adm-gl-code" class="w-full p-2.5 text-xs border border-slate-300 rounded-xl bg-white font-mono font-bold text-slate-700">
+              <option value="4070" selected>4070 - Developmental Levy</option>
               <option value="4060">4060 - Sundry &amp; Incidental Income</option>
               <option value="4020">4020 - Entrance &amp; Registration Fees</option>
               <option value="3030">3030 - Education &amp; Development Reserve</option>
@@ -9632,7 +9628,7 @@
   </div>
 
 
-  <script src="app.js?v=20261122-pref-savings-v1"></script>
+  <script src="app.js?v=20261122-mobile-opt-v2"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER

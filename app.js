@@ -1663,8 +1663,10 @@ function handleRoute() {
     if (el) {
       if (p === route) {
         el.classList.remove("hidden");
+        el.removeAttribute("hidden");
       } else {
         el.classList.add("hidden");
+        el.setAttribute("hidden", "");
       }
     }
   });
