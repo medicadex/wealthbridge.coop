@@ -409,3 +409,79 @@ and qualification statuses have been harmonized throughout the database layer:
   * Expanded ledger category matching to include both SHARE_CAPITAL and SHARES,
     as well as WELFARE_FUND and WELFARE, preventing any contribution undercounting.
 ================================================================================
+
+================================================================================
+SECTION 20: STATUTORY REPORTING, PERMANENT REMITTANCE REPLACEMENT & 10-TAB MASTER AUDIT PACK PORTAL
+================================================================================
+
+1. PERMANENT REPLACEMENT ARCHITECTURE FOR REMITTANCE MODIFICATION
+--------------------------------------------------------------------------------
+- Remediation of Exponential Compounding Bug:
+  * Previously, repeated modifications to grouped treasury remittances in wbmf_db.py
+    triggered unbounded compounding of reversed and posted journal entries (e.g.,
+    ₦150k -> ₦310k -> ₦630k).
+  * In accordance with executive governance direction ("permanently replace old record,
+    clean the record"), modify_grouped_remittance() now permanently purges stale
+    transactions, journal entries, and journal lines for the target reference.
+  * Audit Immutability: Prior to deletion, a complete cryptographic JSON snapshot of
+    the pre-modification state is immutably committed into audit_logs.
+  * A single, clean, balanced double-entry journal entry and set of verified transactions
+    are written with the exact revised values.
+  * Database Sanitization: 66 stale REVERSED transaction records and 7 duplicate
+    backfill journal entries were purged. The ledger baseline is strictly balanced at
+    ₦83,000.00 Polaris Bank cash across 10 registered members (Members 1-8: ₦10,000;
+    Member 9: ₦3,000; Member 10: ₦0 pending KYC). Net Trial Balance variance is exactly ₦0.00.
+
+2. STATUTORY REPORTING & COOPERATIVE DATA BACKUP PORTAL
+--------------------------------------------------------------------------------
+- Statutory Jurisdiction: Lagos State Cooperative Societies Law (Cap C15).
+- Official Secretariat Correspondence: wealthbridge.coopsociety@gmail.com
+- Coverage of All 13 Official Cooperative Schedules:
+  1.  Comprehensive Membership Register (KYC, employment, next of kin, shares)
+  2.  Transaction Journal & Audit Trail (Chronological double-entry cash flow)
+  3.  Consolidated Remittance Schedule (Multi-member periodic remittance breakdown)
+  4.  Monthly Contribution & Deduction Schedule (Payroll target matrix)
+  5.  Payment Advice Register (Issued billing advices and settlement standing)
+  6.  Daily Cash Book & Transaction Audit (Granular receipts and disbursement log)
+  7.  Member Account Statement (Passbook) (Comprehensive member ledger and balances)
+  8.  Loan Portfolio & Aging Analysis (Disbursements, principal repaid, arrears, risk buckets)
+  9.  Member Balances Summary Schedule (Savings, equity, loan balances, and net position)
+  10. Monthly Cash Inflow & Outflow Analysis (Month-by-month financial summary)
+  11. Statutory General Ledger Trial Balance (Debit/Credit equality across Chart of Accounts)
+  12. Statement of Financial Position (Balance Sheet) (Assets, Liabilities, and Reserves)
+  13. Master Accounting & Audit Pack (All-in-one 10-tab Excel database backup)
+
+3. INTERACTIVE PREVIEW & REPORTING ENGINE
+--------------------------------------------------------------------------------
+- Dynamic UI Control Console:
+  * Filter controls adapt contextually per report (Date ranges, As At snapshot date,
+    cooperator selector, status filter, loan facility type, zero-balance toggle, journal toggle).
+  * Real-Time Global Column Search: Filters tabular preview in real time across any
+    column (name, code, reference, amount, status) with live match counter.
+  * Executive Summary KPI Cards: Renders dynamic headline figures (Total Enrolled,
+    Active Cooperators, Total Inflows, Total Debits, Total Credits, Net Cash, Loan Assets).
+  * Publication-Grade Table: Sticky navy header (#0A192F), zebra stripes, right-aligned
+    monospaced currency amounts (₦#,##0.00), and color-coded status badges.
+
+4. EXCEL (.XLSX) & REPORTLAB PDF EXPORT ENGINE
+--------------------------------------------------------------------------------
+- Excel Spreadsheets (openpyxl):
+  * Official society banner, dark navy headers, bold totals rows, formatted numeric columns,
+    and auto-fitted column widths for publication readability.
+- Master Accounting & Audit Pack (10-Tab Excel Backup):
+  * Tab 1: Cover & Society Summary (Executive sign-offs, regulatory citations)
+  * Tab 2: Comprehensive Member Register
+  * Tab 3: Statutory Chart of Accounts (Asset, Liability, Equity, Revenue, Expense)
+  * Tab 4: General Ledger (Balanced double-entry journal lines)
+  * Tab 5: Member Balances & Equity Schedule
+  * Tab 6: General Ledger Trial Balance
+  * Tab 7: Statement of Financial Position (Balance Sheet)
+  * Tab 8: Statement of Comprehensive Income (Surplus & Deficit)
+  * Tab 9: Loan Portfolio & Credit Aging
+  * Tab 10: Daily Cash Book & Forensic Audit Trail
+- Statutory PDF Generation (ReportLab):
+  * Official Wealthbridge letterhead, contact email, and Cap C15 regulatory citations.
+  * Contextual landscape orientation for wide audit schedules; portrait for statements.
+  * Metric summary cards, auto-wrapping table cells, alternating row fills, and official
+    executive sign-off endorsement blocks (President, Secretary, Treasurer).
+================================================================================

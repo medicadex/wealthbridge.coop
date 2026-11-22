@@ -2049,6 +2049,14 @@
               </div>
             </button>
 
+            <button type="button" onclick="navigateTo('executive'); switchExecutiveDesk('accounting', 'reports')" id="sidebar-exec-desk-reports" class="w-full sidebar-nav-item flex items-center justify-between px-3.5 py-3 rounded-xl transition text-slate-300 hover:text-white hover:bg-white/5 text-left">
+              <div class="flex items-center gap-3">
+                <span class="text-base">📑</span>
+                <span>Statutory Reports &amp; Pack</span>
+              </div>
+              <span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold">13</span>
+            </button>
+
             <button type="button" onclick="navigateTo('executive'); switchExecutiveDesk('governance')" id="sidebar-exec-desk-governance" class="w-full sidebar-nav-item flex items-center justify-between px-3.5 py-3 rounded-xl transition text-slate-300 hover:text-white hover:bg-white/5 text-left">
               <div class="flex items-center gap-3">
                 <span class="text-base">⚙️</span>
@@ -5661,6 +5669,259 @@
                 </table>
               </div>
             </div>
+          </div>
+
+          <!-- =================================================================
+               DESK: STATUTORY REPORTING & DATA BACKUP PORTAL (13 OFFICIAL REPORTS)
+               ================================================================= -->
+          <div id="desk-reports" class="hidden space-y-6">
+            
+            <!-- Header Banner -->
+            <div class="bg-gradient-to-r from-slate-900 via-wmcNavy-950 to-slate-900 text-white p-6 rounded-2xl shadow-md border border-slate-800">
+              <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                  <div class="flex items-center gap-2 mb-1">
+                    <span class="px-2 py-0.5 rounded bg-emerald-500 text-white text-[10px] font-extrabold uppercase tracking-wider">Statutory Reporting</span>
+                    <span class="px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 text-[10px] font-bold font-mono">CAP C15 COMPLIANT</span>
+                    <h3 class="text-xl font-bold font-serif-title text-white">Statutory Reports &amp; Cooperative Data Backup Portal</h3>
+                  </div>
+                  <p class="text-xs text-slate-300 max-w-3xl">
+                    Official financial statements, registers, and audit schedules in accordance with the Lagos State Cooperative Societies Law (Cap C15). Interactive on-screen preview, global column search, context-sensitive filtering, publication-grade PDF generation, and Excel (.xlsx) exports.
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" onclick="downloadMasterAccountingPack()" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white text-xs font-black shadow-lg transition flex items-center gap-2 active:scale-95" title="Generate Complete 10-Tab Master Accounting Pack in Excel">
+                    <span>📑</span>
+                    <span>Download 10-Tab Master Pack (.xlsx)</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Report Configuration & Filter Console -->
+            <div class="glass-panel p-5 rounded-2xl border border-slate-200 bg-white shadow-sm space-y-4">
+              <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                <div class="flex items-center gap-3">
+                  <div class="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-indigo-700 text-xl font-bold">
+                    📋
+                  </div>
+                  <div>
+                    <h4 class="text-sm font-black text-slate-900">Select Statutory Report &amp; Filter Parameters</h4>
+                    <p class="text-xs text-slate-500">Choose from the 13 statutory cooperative schedules to generate interactive preview or download official files.</p>
+                  </div>
+                </div>
+                
+                <!-- Quick Export Buttons -->
+                <div class="flex items-center gap-2">
+                  <button type="button" onclick="generateReportPreview()" class="px-4 py-2 rounded-xl bg-wmcNavy-950 hover:bg-slate-800 text-white text-xs font-black shadow-sm transition flex items-center gap-1.5 active:scale-95">
+                    <span>👁️</span>
+                    <span>Generate Preview</span>
+                  </button>
+                  <button type="button" onclick="downloadCurrentReportPdf()" class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-sm transition flex items-center gap-1.5 active:scale-95" title="Download publication-grade statutory PDF on official letterhead">
+                    <span>📄</span>
+                    <span>Download PDF</span>
+                  </button>
+                  <button type="button" onclick="downloadCurrentReportExcel()" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold shadow-sm transition flex items-center gap-1.5 active:scale-95" title="Download publication-styled Excel workbook (.xlsx)">
+                    <span>📊</span>
+                    <span>Download Excel</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Main Filter Grid -->
+              <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 pt-1">
+                
+                <!-- 1. Report Selector -->
+                <div class="space-y-1.5 md:col-span-2">
+                  <label for="report-select-type" class="block text-xs font-bold text-slate-700">
+                    Statutory Report Schedule <span class="text-rose-500">*</span>
+                  </label>
+                  <select id="report-select-type" onchange="onReportTypeChanged()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold text-xs bg-white text-slate-900 shadow-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                    <optgroup label="Membership &amp; Governance">
+                      <option value="MEMBER_REGISTER">Report 1: Comprehensive Membership Register</option>
+                    </optgroup>
+                    <optgroup label="Audit &amp; Compliance">
+                      <option value="TRANSACTION_JOURNAL">Report 2: Transaction Journal &amp; Audit Trail</option>
+                    </optgroup>
+                    <optgroup label="Treasury &amp; Remittances">
+                      <option value="REMITTANCE_RECORD">Report 3: Consolidated Remittance Schedule</option>
+                    </optgroup>
+                    <optgroup label="Savings &amp; Payroll">
+                      <option value="DEDUCTION_SCHEDULE">Report 4: Monthly Contribution &amp; Deduction Schedule</option>
+                    </optgroup>
+                    <optgroup label="Treasury &amp; Billing">
+                      <option value="PAYMENT_ADVICE">Report 5: Payment Advice Register</option>
+                    </optgroup>
+                    <optgroup label="Cash &amp; Treasury">
+                      <option value="DAILY_TRANSACTIONS">Report 6: Daily Cash Book &amp; Transaction Audit</option>
+                    </optgroup>
+                    <optgroup label="Member Statements">
+                      <option value="ACCOUNT_STATEMENT">Report 7: Member Account Statement (Passbook)</option>
+                    </optgroup>
+                    <optgroup label="Credit &amp; Risk Management">
+                      <option value="LOAN_AGING">Report 8: Loan Portfolio &amp; Aging Analysis</option>
+                    </optgroup>
+                    <optgroup label="Member Balances">
+                      <option value="MEMBER_BALANCES" selected>Report 9: Member Balances Summary Schedule</option>
+                    </optgroup>
+                    <optgroup label="Financial Summaries">
+                      <option value="MONTHLY_SUMMARY">Report 10: Monthly Cash Inflow &amp; Outflow Analysis</option>
+                    </optgroup>
+                    <optgroup label="Financial Accounting (Statutory General Ledger)">
+                      <option value="TRIAL_BALANCE">Report 11: Statutory General Ledger Trial Balance</option>
+                      <option value="BALANCE_SHEET">Report 12: Statement of Financial Position (Balance Sheet)</option>
+                    </optgroup>
+                    <optgroup label="Master Data Backup">
+                      <option value="ACCOUNTING_PACK">Report 13: Master Accounting &amp; Audit Pack (10-Tab Excel)</option>
+                    </optgroup>
+                  </select>
+                </div>
+
+                <!-- 2. Dynamic Date Range: Start Date -->
+                <div id="filter-group-start-date" class="space-y-1.5 hidden">
+                  <label for="report-filter-start-date" class="block text-xs font-bold text-slate-700">From Date</label>
+                  <input type="date" id="report-filter-start-date" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white text-slate-800 shadow-sm">
+                </div>
+
+                <!-- 3. Dynamic Date Range: End Date -->
+                <div id="filter-group-end-date" class="space-y-1.5 hidden">
+                  <label for="report-filter-end-date" class="block text-xs font-bold text-slate-700">To Date</label>
+                  <input type="date" id="report-filter-end-date" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white text-slate-800 shadow-sm">
+                </div>
+
+                <!-- 4. Dynamic Snapshot Date: As At Date -->
+                <div id="filter-group-as-at-date" class="space-y-1.5">
+                  <label for="report-filter-as-at-date" class="block text-xs font-bold text-slate-700">As At Cut-Off Date</label>
+                  <input type="date" id="report-filter-as-at-date" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white text-slate-800 shadow-sm">
+                </div>
+
+                <!-- 5. Dynamic Member Filter -->
+                <div id="filter-group-member" class="space-y-1.5 hidden">
+                  <label for="report-filter-member" class="block text-xs font-bold text-slate-700">Cooperator / Member</label>
+                  <select id="report-filter-member" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white text-slate-800 shadow-sm">
+                    <option value="">All Cooperators</option>
+                  </select>
+                </div>
+
+                <!-- 6. Dynamic Status Filter -->
+                <div id="filter-group-status" class="space-y-1.5 hidden">
+                  <label for="report-filter-status" class="block text-xs font-bold text-slate-700">Status Filter</label>
+                  <select id="report-filter-status" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white text-slate-800 shadow-sm">
+                    <option value="">All Statuses</option>
+                    <option value="ACTIVE">ACTIVE</option>
+                    <option value="VERIFIED">VERIFIED</option>
+                    <option value="PENDING">PENDING</option>
+                    <option value="POSTED">POSTED</option>
+                    <option value="DRAFT">DRAFT</option>
+                  </select>
+                </div>
+
+                <!-- 7. Dynamic Loan Product Filter -->
+                <div id="filter-group-loan-product" class="space-y-1.5 hidden">
+                  <label for="report-filter-loan-product" class="block text-xs font-bold text-slate-700">Loan Facility Type</label>
+                  <select id="report-filter-loan-product" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white text-slate-800 shadow-sm">
+                    <option value="">All Loan Products</option>
+                    <option value="SHORT_TERM">Short Term Loan</option>
+                    <option value="STANDARD">Standard Micro-Credit</option>
+                    <option value="EMERGENCY">Emergency Facility</option>
+                    <option value="EQUIPMENT">Asset / Equipment Financing</option>
+                  </select>
+                </div>
+
+                <!-- 8. Dynamic Toggles -->
+                <div id="filter-group-toggles" class="space-y-1.5 flex flex-col justify-end">
+                  <label id="toggle-zero-balances-wrap" class="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer pb-2">
+                    <input type="checkbox" id="report-filter-zero-balances" class="rounded text-indigo-600 focus:ring-indigo-500">
+                    <span>Include Zero Balances</span>
+                  </label>
+                  <label id="toggle-journal-wrap" class="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer pb-2 hidden">
+                    <input type="checkbox" id="report-filter-journal" class="rounded text-indigo-600 focus:ring-indigo-500" checked>
+                    <span>Include General Ledger Journal in Excel</span>
+                  </label>
+                </div>
+
+              </div>
+
+              <!-- Context Description Strip -->
+              <div id="report-description-strip" class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span id="report-description-text">Cross-sectional snapshot of all members' total savings, shares, active loan liabilities, and net equity.</span>
+                <span id="report-category-badge" class="px-2 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-extrabold uppercase shrink-0">Member Balances</span>
+              </div>
+            </div>
+
+            <!-- Interactive On-Screen Report Preview Section -->
+            <div class="glass-panel p-5 rounded-2xl border border-slate-200 bg-white shadow-sm space-y-5">
+              
+              <!-- Report Title & Metadata Banner -->
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span id="report-preview-number-pill" class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-black font-mono">REPORT 9</span>
+                    <h4 id="report-preview-title" class="text-base font-black text-slate-900 font-serif-title">Member Balances Summary Schedule</h4>
+                  </div>
+                  <p id="report-preview-subtitle" class="text-xs text-slate-500 mt-0.5">As At Today &bull; All Active &amp; Verified Balances</p>
+                </div>
+                <div class="flex items-center gap-3">
+                  <span id="report-preview-timestamp" class="text-[11px] text-slate-400 font-mono">Generated: --</span>
+                  <span id="report-preview-count-badge" class="px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700">0 Records</span>
+                </div>
+              </div>
+
+              <!-- Summary KPI Metrics Cards -->
+              <div id="report-preview-kpi-container" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <!-- Dynamically populated KPI cards -->
+              </div>
+
+              <!-- Global Column Search & Filter Toolbar -->
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/80 p-3 rounded-xl border border-slate-200">
+                <div class="relative flex-1 max-w-md">
+                  <span class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400 text-xs">🔍</span>
+                  <input type="text" id="report-global-search" oninput="filterReportTableGlobally()" placeholder="Search any column (name, code, ref, amount, status)..." class="w-full pl-8 pr-8 py-2 rounded-lg border border-slate-300 text-xs font-medium bg-white text-slate-800 focus:ring-2 focus:ring-indigo-500">
+                  <button type="button" onclick="clearReportGlobalSearch()" id="report-clear-search-btn" class="hidden absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600 text-sm font-bold">&times;</button>
+                </div>
+                <div class="flex items-center gap-2 text-xs font-bold text-slate-600">
+                  <span id="report-filter-match-count">Showing all records</span>
+                </div>
+              </div>
+
+              <!-- Publication-Grade Table Container -->
+              <div class="overflow-x-auto rounded-xl border border-slate-200 shadow-sm max-h-[550px] overflow-y-auto">
+                <table id="report-preview-table" class="w-full text-left border-collapse text-xs">
+                  <thead id="report-preview-thead" class="sticky top-0 z-10 bg-wmcNavy-950 text-white shadow-sm">
+                    <tr>
+                      <th class="p-3 text-slate-400 text-center">Select a report and click "Generate Preview"</th>
+                    </tr>
+                  </thead>
+                  <tbody id="report-preview-tbody" class="divide-y divide-slate-100 bg-white">
+                    <tr>
+                      <td class="p-8 text-center text-slate-400">
+                        <div class="flex flex-col items-center justify-center gap-2">
+                          <span class="text-3xl">📊</span>
+                          <span class="font-bold">No report loaded yet.</span>
+                          <span class="text-xs text-slate-500">Select a report above and click "Generate Preview" to inspect live cooperative data.</span>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                  <tfoot id="report-preview-tfoot" class="sticky bottom-0 bg-slate-100 font-bold border-t-2 border-slate-300">
+                    <!-- Populated dynamically if totals exist -->
+                  </tfoot>
+                </table>
+              </div>
+
+              <!-- Endorsement & Legal Notice Footer -->
+              <div class="p-4 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs text-slate-500">
+                <div class="flex items-center gap-2">
+                  <span class="text-base">⚖️</span>
+                  <span><b>Statutory Standard:</b> Wealthbridge Multipurpose Cooperative Society Limited &bull; In accordance with Lagos State Cooperative Societies Law (Cap C15).</span>
+                </div>
+                <div class="text-[11px] font-mono text-slate-400">
+                  Official Secretariat: <a href="mailto:wealthbridge.coopsociety@gmail.com" class="underline text-indigo-600">wealthbridge.coopsociety@gmail.com</a>
+                </div>
+              </div>
+
+            </div>
+
           </div>
         </div>
 
@@ -9628,7 +9889,7 @@
   </div>
 
 
-  <script src="app.js?v=20261122-mobile-opt-v2"></script>
+  <script src="app.js?v=20261122-report-portal-v1"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER

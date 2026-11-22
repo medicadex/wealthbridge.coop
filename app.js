@@ -35,7 +35,8 @@ var EXECUTIVE_DESKS = {
     subtabs: [
       { key: "accounting", label: "📊 General Ledger & Accounts" },
       { key: "audit", label: "📜 Forensic Audit Trail" },
-      { key: "dividends", label: "💎 Dividends & Annual Surplus" }
+      { key: "dividends", label: "💎 Dividends & Annual Surplus" },
+      { key: "reports", label: "📑 Statutory Reports & Backups", badgeId: "tab-reports-badge" }
     ]
   },
   governance: {
@@ -1923,7 +1924,7 @@ async function loadLoansPageData() {
 window.loadLoansPageData = loadLoansPageData;
 
 function switchExecutiveTab(tabKey) {
-  const tabs = ["members", "regpayments", "sec", "fin", "targets", "pres", "admin", "loans", "polaris", "reconciliation", "rbac", "audit", "exits", "accounting", "dividends"];
+  const tabs = ["members", "regpayments", "sec", "fin", "targets", "pres", "admin", "loans", "polaris", "reconciliation", "rbac", "audit", "exits", "accounting", "dividends", "reports"];
   tabs.forEach(t => {
     const desk = document.getElementById(`desk-${t}`);
     const btn = document.getElementById(`tab-btn-${t}`);
@@ -1977,6 +1978,8 @@ function switchExecutiveTab(tabKey) {
     loadAccountingDesk();
   } else if (tabKey === "dividends") {
     loadDividendsDesk();
+  } else if (tabKey === "reports") {
+    initReportPortal();
   }
   setTimeout(() => { if (window.wmcInitAllTables) window.wmcInitAllTables(); }, 350);
 }
@@ -16039,3 +16042,529 @@ async function handleUpdatePreferredSavingsSubmit(e) {
     }
   }
 }
+
+
+// =============================================================================
+// STATUTORY REPORTING & COOPERATIVE DATA BACKUP PORTAL (13 OFFICIAL REPORTS)
+// =============================================================================
+
+var REPORT_SCHEMAS = {
+  "MEMBER_REGISTER": {
+    number: 1,
+    title: "Comprehensive Membership Register",
+    category: "Membership & Governance",
+    description: "Full cooperator roster with KYC, next of kin, employment, and status.",
+    filters: ["status"]
+  },
+  "TRANSACTION_JOURNAL": {
+    number: 2,
+    title: "Transaction Journal & Audit Trail",
+    category: "Audit & Compliance",
+    description: "Chronological audit trail of all transactions with bank references and verifier.",
+    filters: ["date_range", "status"]
+  },
+  "REMITTANCE_RECORD": {
+    number: 3,
+    title: "Consolidated Remittance Schedule",
+    category: "Treasury & Remittances",
+    description: "Multi-member remittance batch breakdown across monthly savings, share capital, and admin fees.",
+    filters: ["date_range", "status"]
+  },
+  "DEDUCTION_SCHEDULE": {
+    number: 4,
+    title: "Monthly Contribution & Deduction Schedule",
+    category: "Savings & Payroll",
+    description: "Cooperator periodic contribution target matrix for payroll reconciliation.",
+    filters: ["status"]
+  },
+  "PAYMENT_ADVICE": {
+    number: 5,
+    title: "Payment Advice Register",
+    category: "Treasury & Billing",
+    description: "Issued monthly payment notices with breakdown of savings, shares, dues, and loans.",
+    filters: ["date_range", "member_id", "status"]
+  },
+  "DAILY_TRANSACTIONS": {
+    number: 6,
+    title: "Daily Cash Book & Transaction Audit",
+    category: "Cash & Treasury",
+    description: "Granular day-to-day cash receipts and outflows with cashier and counterparty details.",
+    filters: ["date_range", "status"]
+  },
+  "ACCOUNT_STATEMENT": {
+    number: 7,
+    title: "Member Account Statement (Passbook)",
+    category: "Member Statements",
+    description: "Official financial statement showing savings, share capital, loan ledger, and running balances.",
+    filters: ["date_range", "member_id"]
+  },
+  "LOAN_AGING": {
+    number: 8,
+    title: "Loan Portfolio & Aging Analysis",
+    category: "Credit & Risk Management",
+    description: "Outstanding loan facilities, principal disbursed, repaid amounts, arrears, and aging buckets (0-30, 31-60, 61-90, 90+ days).",
+    filters: ["as_at_date", "loan_product", "status"]
+  },
+  "MEMBER_BALANCES": {
+    number: 9,
+    title: "Member Balances Summary Schedule",
+    category: "Member Balances",
+    description: "Cross-sectional snapshot of all members' total savings, shares, active loan liabilities, and net equity.",
+    filters: ["as_at_date", "zero_balances"]
+  },
+  "MONTHLY_SUMMARY": {
+    number: 10,
+    title: "Monthly Cash Inflow & Outflow Analysis",
+    category: "Financial Summaries",
+    description: "Month-by-month financial summary detailing total collections, loan disbursements, repayments, fees, and net cash flow.",
+    filters: ["date_range"]
+  },
+  "TRIAL_BALANCE": {
+    number: 11,
+    title: "Statutory General Ledger Trial Balance",
+    category: "Financial Accounting",
+    description: "Double-entry accounting trial balance verifying debit/credit equality across all Chart of Accounts categories.",
+    filters: ["as_at_date"]
+  },
+  "BALANCE_SHEET": {
+    number: 12,
+    title: "Statement of Financial Position (Balance Sheet)",
+    category: "Financial Accounting",
+    description: "Assets, Liabilities, and Members' Equity in full compliance with Lagos State Cooperative Societies Law.",
+    filters: ["as_at_date"]
+  },
+  "ACCOUNTING_PACK": {
+    number: 13,
+    title: "Master Accounting & Audit Pack (10-Tab Excel)",
+    category: "Master Audit Pack",
+    description: "Complete cooperative data backup and regulatory audit pack in an all-in-one 10-tab Excel workbook.",
+    filters: ["as_at_date", "include_journal"]
+  }
+};
+
+var currentReportData = null;
+var activeReportRows = [];
+var isReportPortalInitialized = false;
+
+function getCoopToken() {
+  return localStorage.getItem("wmc_token") || localStorage.getItem("token") || localStorage.getItem("wbmf_session_token") || "";
+}
+
+function formatReportCurrency(val) {
+  if (val === null || val === undefined || val === "") return "₦0.00";
+  var num = typeof val === "number" ? val : parseFloat(String(val).replace(/[^0-9.-]/g, ""));
+  if (isNaN(num)) return "₦0.00";
+  return "₦" + num.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function initReportPortal() {
+  if (!isReportPortalInitialized) {
+    var today = new Date().toISOString().split("T")[0];
+    var asAtInput = document.getElementById("report-filter-as-at-date");
+    if (asAtInput && !asAtInput.value) {
+      asAtInput.value = today;
+    }
+    
+    var startInput = document.getElementById("report-filter-start-date");
+    if (startInput && !startInput.value) {
+      startInput.value = "2026-01-01";
+    }
+    
+    var endInput = document.getElementById("report-filter-end-date");
+    if (endInput && !endInput.value) {
+      endInput.value = today;
+    }
+
+    populateReportMemberDropdown();
+    isReportPortalInitialized = true;
+  }
+
+  onReportTypeChanged();
+  generateReportPreview();
+}
+window.initReportPortal = initReportPortal;
+
+async function populateReportMemberDropdown() {
+  var sel = document.getElementById("report-filter-member");
+  if (!sel) return;
+  try {
+    var res = await apiFetch("/admin/members");
+    if (res && res.members && Array.isArray(res.members)) {
+      var currentVal = sel.value;
+      sel.innerHTML = '<option value="">All Cooperators</option>' + res.members.map(function(m) {
+        var name = (m.first_name || "") + " " + (m.last_name || "");
+        var code = m.member_code || ("WMC-" + m.id);
+        return '<option value="' + m.id + '">' + code + ' — ' + name.trim() + '</option>';
+      }).join("");
+      if (currentVal) sel.value = currentVal;
+    }
+  } catch (err) {
+    console.warn("[REPORT PORTAL] Member dropdown notice:", err);
+  }
+}
+
+function onReportTypeChanged() {
+  var sel = document.getElementById("report-select-type");
+  if (!sel) return;
+  var rtype = sel.value;
+  var schema = REPORT_SCHEMAS[rtype] || REPORT_SCHEMAS["MEMBER_BALANCES"];
+
+  // Update Description Strip
+  var descEl = document.getElementById("report-description-text");
+  if (descEl) descEl.textContent = schema.description;
+  var catBadge = document.getElementById("report-category-badge");
+  if (catBadge) catBadge.textContent = schema.category;
+
+  var filters = schema.filters || [];
+
+  // Toggle Date Range
+  var hasDateRange = filters.indexOf("date_range") !== -1;
+  var grpStart = document.getElementById("filter-group-start-date");
+  var grpEnd = document.getElementById("filter-group-end-date");
+  if (grpStart) grpStart.classList.toggle("hidden", !hasDateRange);
+  if (grpEnd) grpEnd.classList.toggle("hidden", !hasDateRange);
+
+  // Toggle As At Date
+  var hasAsAt = filters.indexOf("as_at_date") !== -1;
+  var grpAsAt = document.getElementById("filter-group-as-at-date");
+  if (grpAsAt) grpAsAt.classList.toggle("hidden", !hasAsAt);
+
+  // Toggle Member Selector
+  var hasMember = filters.indexOf("member_id") !== -1;
+  var grpMember = document.getElementById("filter-group-member");
+  if (grpMember) grpMember.classList.toggle("hidden", !hasMember);
+
+  // Toggle Status Filter
+  var hasStatus = filters.indexOf("status") !== -1;
+  var grpStatus = document.getElementById("filter-group-status");
+  if (grpStatus) grpStatus.classList.toggle("hidden", !hasStatus);
+
+  // Toggle Loan Product Filter
+  var hasLoanProduct = filters.indexOf("loan_product") !== -1;
+  var grpLoan = document.getElementById("filter-group-loan-product");
+  if (grpLoan) grpLoan.classList.toggle("hidden", !hasLoanProduct);
+
+  // Toggle Zero Balances
+  var hasZeroBal = filters.indexOf("zero_balances") !== -1;
+  var wrapZero = document.getElementById("toggle-zero-balances-wrap");
+  if (wrapZero) wrapZero.classList.toggle("hidden", !hasZeroBal);
+
+  // Toggle Journal In Backup
+  var hasJournal = filters.indexOf("include_journal") !== -1;
+  var wrapJournal = document.getElementById("toggle-journal-wrap");
+  if (wrapJournal) wrapJournal.classList.toggle("hidden", !hasJournal);
+}
+window.onReportTypeChanged = onReportTypeChanged;
+
+function buildReportFilterParams() {
+  var sel = document.getElementById("report-select-type");
+  var rtype = sel ? sel.value : "MEMBER_BALANCES";
+  var schema = REPORT_SCHEMAS[rtype] || {};
+  var filters = schema.filters || [];
+
+  var params = {
+    report_type: rtype
+  };
+
+  if (filters.indexOf("date_range") !== -1) {
+    var s = document.getElementById("report-filter-start-date");
+    var e = document.getElementById("report-filter-end-date");
+    if (s && s.value) params.start_date = s.value;
+    if (e && e.value) params.end_date = e.value;
+  }
+
+  if (filters.indexOf("as_at_date") !== -1) {
+    var a = document.getElementById("report-filter-as-at-date");
+    if (a && a.value) params.as_at_date = a.value;
+  }
+
+  if (filters.indexOf("member_id") !== -1) {
+    var m = document.getElementById("report-filter-member");
+    if (m && m.value) params.member_id = parseInt(m.value, 10);
+  }
+
+  if (filters.indexOf("status") !== -1) {
+    var st = document.getElementById("report-filter-status");
+    if (st && st.value) params.status = st.value;
+  }
+
+  if (filters.indexOf("loan_product") !== -1) {
+    var lp = document.getElementById("report-filter-loan-product");
+    if (lp && lp.value) params.loan_product = lp.value;
+  }
+
+  if (filters.indexOf("zero_balances") !== -1) {
+    var zb = document.getElementById("report-filter-zero-balances");
+    params.include_zero_balances = zb ? zb.checked : false;
+  }
+
+  if (filters.indexOf("include_journal") !== -1) {
+    var ij = document.getElementById("report-filter-journal");
+    params.include_journal = ij ? ij.checked : true;
+  }
+
+  return params;
+}
+
+async function generateReportPreview() {
+  var tbody = document.getElementById("report-preview-tbody");
+  var thead = document.getElementById("report-preview-thead");
+  var tfoot = document.getElementById("report-preview-tfoot");
+  var kpiContainer = document.getElementById("report-preview-kpi-container");
+  var countBadge = document.getElementById("report-preview-count-badge");
+
+  if (tbody) {
+    tbody.innerHTML = '<tr><td colspan="12" class="p-8 text-center text-slate-500">' +
+      '<div class="flex flex-col items-center justify-center gap-2">' +
+      '<span class="inline-block animate-spin text-2xl">⏳</span>' +
+      '<span class="font-bold text-xs">Extracting and compiling statutory report data...</span>' +
+      '</div></td></tr>';
+  }
+
+  var params = buildReportFilterParams();
+
+  try {
+    var res = await apiFetch("/reports/preview", {
+      method: "POST",
+      body: JSON.stringify(params)
+    });
+
+    if (!res || !res.report) {
+      throw new Error(res && res.detail ? res.detail : "Failed to load report data.");
+    }
+
+    var report = res.report;
+    currentReportData = report;
+    activeReportRows = report.rows || [];
+
+    renderReportPreview(report);
+  } catch (err) {
+    console.error("[REPORT PREVIEW ERROR]", err);
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="12" class="p-8 text-center text-rose-600">' +
+        '<div class="flex flex-col items-center justify-center gap-2">' +
+        '<span class="text-2xl">⚠️</span>' +
+        '<span class="font-bold text-xs">Report Generation Error</span>' +
+        '<span class="text-xs text-slate-500">' + (err.message || String(err)) + '</span>' +
+        '</div></td></tr>';
+    }
+  }
+}
+window.generateReportPreview = generateReportPreview;
+
+function renderReportPreview(report) {
+  // 1. Update Title and Metadata
+  var numPill = document.getElementById("report-preview-number-pill");
+  if (numPill) numPill.textContent = "REPORT " + (report.number || "");
+  var titleEl = document.getElementById("report-preview-title");
+  if (titleEl) titleEl.textContent = report.title || "Statutory Report";
+  var subEl = document.getElementById("report-preview-subtitle");
+  if (subEl) subEl.textContent = report.subtitle || "";
+  var timeEl = document.getElementById("report-preview-timestamp");
+  if (timeEl) timeEl.textContent = "Generated: " + (report.generated_at ? new Date(report.generated_at).toLocaleString() : new Date().toLocaleString());
+  var countBadge = document.getElementById("report-preview-count-badge");
+  var rowCount = (report.rows || []).length;
+  if (countBadge) countBadge.textContent = rowCount + " Record" + (rowCount === 1 ? "" : "s");
+
+  // 2. Render KPI Summary Cards
+  var kpiContainer = document.getElementById("report-preview-kpi-container");
+  if (kpiContainer) {
+    var kpis = report.kpis || [];
+    if (!Array.isArray(kpis) || kpis.length === 0) {
+      kpiContainer.innerHTML = "";
+      kpiContainer.classList.add("hidden");
+    } else {
+      kpiContainer.classList.remove("hidden");
+      kpiContainer.innerHTML = kpis.map(function(item) {
+        var label = item.label || "";
+        var val = item.value || "";
+        return '<div class="p-3 rounded-xl bg-slate-50 border border-slate-200/90 flex flex-col justify-between shadow-2xs">' +
+          '<span class="text-[10px] font-bold uppercase text-slate-500 tracking-wider truncate" title="' + label + '">' + label + '</span>' +
+          '<span class="text-sm font-black text-slate-900 mt-1 truncate" title="' + val + '">' + val + '</span>' +
+          '</div>';
+      }).join("");
+    }
+  }
+
+  // 3. Render Table Thead
+  var thead = document.getElementById("report-preview-thead");
+  var columns = report.columns || [];
+  if (thead) {
+    thead.innerHTML = '<tr>' + columns.map(function(col, idx) {
+      var isAmount = col.toLowerCase().includes("amount") || col.toLowerCase().includes("balance") || col.toLowerCase().includes("debit") || col.toLowerCase().includes("credit") || col.toLowerCase().includes("fee") || col.toLowerCase().includes("savings") || col.toLowerCase().includes("shares") || col.toLowerCase().includes("equity") || col.toLowerCase().includes("disbursed") || col.toLowerCase().includes("repaid") || col.toLowerCase().includes("arrears") || col.toLowerCase().includes("total");
+      var alignClass = isAmount ? "text-right" : (col.toLowerCase().includes("date") || col.toLowerCase().includes("status") || col.toLowerCase().includes("code") ? "text-center" : "text-left");
+      return '<th class="px-3.5 py-3 text-white font-extrabold text-[11px] uppercase tracking-wider ' + alignClass + '">' + col + '</th>';
+    }).join("") + '</tr>';
+  }
+
+  // 4. Render Table Rows
+  renderReportRows(report.rows || [], columns);
+
+  // 5. Render Table Tfoot Totals
+  var tfoot = document.getElementById("report-preview-tfoot");
+  if (tfoot) {
+    var totals = report.totals;
+    if (totals && Array.isArray(totals) && totals.length > 0) {
+      tfoot.classList.remove("hidden");
+      tfoot.innerHTML = '<tr>' + totals.map(function(tot, idx) {
+        var colName = columns[idx] || "";
+        var isAmount = typeof tot === "number" || (tot && (String(tot).includes("₦") || !isNaN(parseFloat(String(tot).replace(/,/g, "")))));
+        var alignClass = isAmount ? "text-right font-mono" : "text-left";
+        var displayTot = (typeof tot === "number") ? formatReportCurrency(tot) : (tot || "");
+        return '<td class="px-3.5 py-3 text-slate-900 font-black text-xs ' + alignClass + '">' + displayTot + '</td>';
+      }).join("") + '</tr>';
+    } else {
+      tfoot.innerHTML = "";
+      tfoot.classList.add("hidden");
+    }
+  }
+
+  // Reset search box and match count
+  var searchInput = document.getElementById("report-global-search");
+  if (searchInput) searchInput.value = "";
+  var clearBtn = document.getElementById("report-clear-search-btn");
+  if (clearBtn) clearBtn.classList.add("hidden");
+  var matchCount = document.getElementById("report-filter-match-count");
+  if (matchCount) matchCount.textContent = "Showing all " + rowCount + " records";
+}
+
+function renderReportRows(rows, columns) {
+  var tbody = document.getElementById("report-preview-tbody");
+  if (!tbody) return;
+
+  if (!rows || rows.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="' + Math.max(columns.length, 1) + '" class="p-8 text-center text-slate-400 font-bold">No records match the current filter criteria.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = rows.map(function(row, rIdx) {
+    var zebra = rIdx % 2 === 0 ? "bg-white" : "bg-slate-50/60";
+    return '<tr class="' + zebra + ' hover:bg-amber-50/50 transition border-b border-slate-100">' +
+      columns.map(function(col, cIdx) {
+        var val = Array.isArray(row) ? row[cIdx] : row[col];
+        var isAmount = col.toLowerCase().includes("amount") || col.toLowerCase().includes("balance") || col.toLowerCase().includes("debit") || col.toLowerCase().includes("credit") || col.toLowerCase().includes("fee") || col.toLowerCase().includes("savings") || col.toLowerCase().includes("shares") || col.toLowerCase().includes("equity") || col.toLowerCase().includes("disbursed") || col.toLowerCase().includes("repaid") || col.toLowerCase().includes("arrears") || col.toLowerCase().includes("total");
+        var isStatus = col.toLowerCase().includes("status");
+        var isDate = col.toLowerCase().includes("date");
+        var isCode = col.toLowerCase().includes("code") || col.toLowerCase().includes("reference") || col.toLowerCase().includes("number") || col.toLowerCase().includes("batch");
+
+        var cellContent = "";
+        var alignClass = isAmount ? "text-right font-mono font-medium" : (isStatus || isDate || isCode ? "text-center" : "text-left");
+
+        if (val === null || val === undefined || val === "") {
+          cellContent = '<span class="text-slate-300">-</span>';
+        } else if (isStatus) {
+          var sStr = String(val).toUpperCase();
+          var badgeColor = "bg-slate-100 text-slate-700";
+          if (sStr === "ACTIVE" || sStr === "VERIFIED" || sStr === "POSTED" || sStr === "APPROVED") {
+            badgeColor = "bg-emerald-100 text-emerald-800";
+          } else if (sStr === "PENDING" || sStr === "PENDING_KYC" || sStr === "DRAFT") {
+            badgeColor = "bg-amber-100 text-amber-800";
+          } else if (sStr === "REVERSED" || sStr === "REJECTED" || sStr === "DEFAULTED") {
+            badgeColor = "bg-rose-100 text-rose-800";
+          }
+          cellContent = '<span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase ' + badgeColor + '">' + sStr + '</span>';
+        } else if (isAmount && typeof val === "number") {
+          cellContent = formatReportCurrency(val);
+        } else if (isDate && String(val).length === 10) {
+          cellContent = '<span class="font-mono text-slate-600">' + String(val) + '</span>';
+        } else if (isCode) {
+          cellContent = '<span class="font-mono font-bold text-slate-800 text-[11px]">' + String(val) + '</span>';
+        } else {
+          cellContent = String(val);
+        }
+
+        return '<td class="px-3.5 py-2.5 ' + alignClass + '">' + cellContent + '</td>';
+      }).join("") +
+    '</tr>';
+  }).join("");
+}
+
+function filterReportTableGlobally() {
+  var searchInput = document.getElementById("report-global-search");
+  var clearBtn = document.getElementById("report-clear-search-btn");
+  var matchCount = document.getElementById("report-filter-match-count");
+  if (!searchInput || !currentReportData) return;
+
+  var query = searchInput.value.trim().toLowerCase();
+  if (clearBtn) {
+    clearBtn.classList.toggle("hidden", query.length === 0);
+  }
+
+  var columns = currentReportData.columns || [];
+  if (!query) {
+    renderReportRows(activeReportRows, columns);
+    if (matchCount) matchCount.textContent = "Showing all " + activeReportRows.length + " records";
+    return;
+  }
+
+  var filtered = activeReportRows.filter(function(row) {
+    if (Array.isArray(row)) {
+      return row.some(function(cell) {
+        return cell !== null && cell !== undefined && String(cell).toLowerCase().includes(query);
+      });
+    }
+    return Object.values(row).some(function(cell) {
+      return cell !== null && cell !== undefined && String(cell).toLowerCase().includes(query);
+    });
+  });
+
+  renderReportRows(filtered, columns);
+  if (matchCount) {
+    matchCount.textContent = "Found " + filtered.length + " of " + activeReportRows.length + " matching records";
+  }
+}
+window.filterReportTableGlobally = filterReportTableGlobally;
+
+function clearReportGlobalSearch() {
+  var searchInput = document.getElementById("report-global-search");
+  if (searchInput) searchInput.value = "";
+  filterReportTableGlobally();
+}
+window.clearReportGlobalSearch = clearReportGlobalSearch;
+
+function buildReportDownloadUrl(format) {
+  var params = buildReportFilterParams();
+  var rtype = params.report_type;
+  var token = getCoopToken();
+
+  var queryParts = [];
+  if (token) queryParts.push("token=" + encodeURIComponent(token));
+  if (params.start_date) queryParts.push("start_date=" + encodeURIComponent(params.start_date));
+  if (params.end_date) queryParts.push("end_date=" + encodeURIComponent(params.end_date));
+  if (params.as_at_date) queryParts.push("as_at_date=" + encodeURIComponent(params.as_at_date));
+  if (params.member_id) queryParts.push("member_id=" + encodeURIComponent(params.member_id));
+  if (params.status) queryParts.push("status=" + encodeURIComponent(params.status));
+  if (params.loan_product) queryParts.push("loan_product=" + encodeURIComponent(params.loan_product));
+  if (params.include_zero_balances) queryParts.push("include_zero_balances=true");
+  if (params.include_journal !== undefined) queryParts.push("include_journal=" + (params.include_journal ? "true" : "false"));
+
+  var qStr = queryParts.length > 0 ? "?" + queryParts.join("&") : "";
+  return API_BASE_URL + "/reports/" + encodeURIComponent(rtype) + "/" + format + qStr;
+}
+
+async function downloadCurrentReportPdf() {
+  var sel = document.getElementById("report-select-type");
+  var rtype = sel ? sel.value : "";
+  if (rtype === "ACCOUNTING_PACK") {
+    alert("Notice: The Master Accounting & Audit Pack is exclusively exported as a 10-Tab publication-styled Excel workbook (.xlsx). Please use the 'Download Excel' or 'Download 10-Tab Master Pack' button.");
+    return;
+  }
+  var url = buildReportDownloadUrl("pdf");
+  await downloadAuthenticatedFile(url);
+}
+window.downloadCurrentReportPdf = downloadCurrentReportPdf;
+
+async function downloadCurrentReportExcel() {
+  var url = buildReportDownloadUrl("excel");
+  await downloadAuthenticatedFile(url);
+}
+window.downloadCurrentReportExcel = downloadCurrentReportExcel;
+
+async function downloadMasterAccountingPack() {
+  var today = new Date().toISOString().split("T")[0];
+  var token = getCoopToken();
+  var url = API_BASE_URL + "/reports/ACCOUNTING_PACK/excel?as_at_date=" + encodeURIComponent(today) + "&include_journal=true" + (token ? "&token=" + encodeURIComponent(token) : "");
+  await downloadAuthenticatedFile(url, "Wealthbridge_Master_Accounting_Pack_" + today.replace(/-/g, "") + ".xlsx");
+}
+window.downloadMasterAccountingPack = downloadMasterAccountingPack;
+
