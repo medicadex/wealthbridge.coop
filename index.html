@@ -3694,52 +3694,13 @@
 
           <!-- DESK 1: GENERAL SECRETARY (Member Admissions & KYC Queue) -->
           
-          <!-- DESK 1B: GENERAL SECRETARY & FINANCIAL SECRETARY (Registration Fee Audit & Payment Verification Queue) -->
-          <div id="desk-regpayments" class="hidden space-y-6">
-            <div>
-              <div class="flex justify-between items-center mb-3">
-                <div>
-                  <div class="flex items-center gap-2">
-                    <h4 class="text-base font-bold text-wmcNavy-950">Registration Onboarding Fees &amp; Receipt Verification</h4>
-                    <span id="tab-regpayments-badge" class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white">0</span>
-                  </div>
-                  <p class="text-xs text-slate-500">Statutory entrance &amp; passbook fees awaiting Secretariat payment confirmation before full portal activation</p>
-                </div>
-                <button onclick="loadPendingRegistrationPayments()" class="text-xs text-amber-600 font-bold hover:underline">
-                  ↻ Refresh Queue
-                </button>
-              </div>
-
-              <div class="overflow-x-auto rounded-xl border border-slate-200">
-                <table class="w-full text-left text-xs">
-                  <thead class="bg-slate-50 text-slate-500 uppercase font-semibold">
-                    <tr>
-                      <th class="p-3">Member Code</th>
-                      <th class="p-3">Cooperator Name</th>
-                      <th class="p-3">Contact</th>
-                      <th class="p-3">Method</th>
-                      <th class="p-3">Reference / Teller</th>
-                      <th class="p-3">Status</th>
-                      <th class="p-3">Receipt Document</th>
-                      <th class="p-3 text-right">Secretariat Action</th>
-                    </tr>
-                  </thead>
-                  <tbody id="table-regpayments-tbody" class="divide-y divide-slate-100">
-                    <tr>
-                      <td colspan="8" class="p-4 text-center text-slate-400">Loading pending registration payments...</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-
+          <!-- DESK 2: GENERAL SECRETARY ADMISSIONS & STATUTORY DESK -->
           <div id="desk-sec" class="hidden space-y-6">
             <div>
               <div class="flex justify-between items-center mb-3">
                 <div>
                   <h4 class="text-base font-bold text-wmcNavy-950">Pending KYC Admissions Queue</h4>
-                  <p class="text-xs text-slate-500">Applications submitted via the registration portal awaiting Secretariat verification</p>
+                  <p class="text-xs text-slate-500">Applications submitted via the registration portal awaiting Secretariat vetting and admission</p>
                 </div>
                 <button onclick="loadPendingMembers()" class="text-xs text-amber-600 font-bold hover:underline">
                   ↻ Refresh Queue
@@ -3753,15 +3714,16 @@
                       <th class="p-3">Member ID</th>
                       <th class="p-3">Full Name</th>
                       <th class="p-3">Email &amp; Phone</th>
-                      <th class="p-3">Tier</th>
+                      <th class="p-3">Tier &amp; KYC</th>
                       <th class="p-3">Address</th>
-                      <th class="p-3">Status</th>
+                      <th class="p-3">KYC Status</th>
+                      <th class="p-3">Onboarding Fees</th>
                       <th class="p-3 text-right">Secretariat Action</th>
                     </tr>
                   </thead>
                   <tbody id="pending-members-tbody" class="divide-y divide-slate-100">
                     <tr>
-                      <td colspan="7" class="p-4 text-center text-slate-400">Loading pending KYC queue...</td>
+                      <td colspan="8" class="p-4 text-center text-slate-400">Loading pending KYC admissions queue...</td>
                     </tr>
                   </tbody>
                 </table>
@@ -6641,7 +6603,7 @@
           </div>
           <div class="p-2.5 bg-white rounded-xl border border-indigo-100">
             <span class="text-[10px] text-slate-400 uppercase block font-bold">Custody Bank (Polaris Bank):</span>
-            <span class="font-mono font-bold text-sm text-slate-800 block">4091807498</span>
+            <span class="font-mono font-bold text-sm text-slate-800 block" id="slip-coop-account">1140591312</span>
             <span class="text-[11px] text-slate-600 block">Wealthbridge Multipurpose Coop</span>
           </div>
         </div>
@@ -6988,7 +6950,7 @@
       <div class="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-xs flex items-center justify-between">
         <div>
           <span class="text-[10px] font-bold text-indigo-900 uppercase block">Polaris Bank Co-op Account</span>
-          <span class="font-mono font-black text-base text-slate-900">4091807498</span>
+          <span class="font-mono font-black text-base text-slate-900" id="manual-pmt-coop-acc">1140591312</span>
         </div>
         <span class="text-[10px] text-slate-500 font-semibold text-right">Wealthbridge Multipurpose<br/>Cooperative Society</span>
       </div>
@@ -9889,7 +9851,7 @@
   </div>
 
 
-  <script src="app.js?v=20261122-report-portal-v1"></script>
+  <script src="app.js?v=20261122-admissions-v1"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER

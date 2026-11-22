@@ -12,7 +12,6 @@ Document Reference: WMC-ADV-PDF-V1
 """
 
 import io
-import os
 from datetime import datetime
 from typing import Dict, Any, Optional
 from reportlab.lib.pagesizes import letter
@@ -22,54 +21,6 @@ from reportlab.platypus import (
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.lib.fonts import addMapping
-
-_FONTS_INITIALIZED = False
-_PDF_FONT_REGULAR = "Helvetica"
-_PDF_FONT_BOLD = "Helvetica-Bold"
-
-def _ensure_advice_fonts():
-    global _FONTS_INITIALIZED, _PDF_FONT_REGULAR, _PDF_FONT_BOLD
-    if _FONTS_INITIALIZED:
-        return _PDF_FONT_REGULAR, _PDF_FONT_BOLD
-
-    curr_dir = os.path.dirname(os.path.abspath(__file__))
-    fonts_dir = os.path.join(curr_dir, "fonts")
-    reg_candidates = [
-        os.path.join(fonts_dir, "arial.ttf"),
-        "C:/Windows/Fonts/arial.ttf",
-        "C:/Windows/Fonts/segoeui.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
-    ]
-    bold_candidates = [
-        os.path.join(fonts_dir, "arialbd.ttf"),
-        "C:/Windows/Fonts/arialbd.ttf",
-        "C:/Windows/Fonts/segoeuib.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
-    ]
-    reg_path = next((p for p in reg_candidates if os.path.exists(p)), None)
-    bold_path = next((p for p in bold_candidates if os.path.exists(p)), None)
-    if reg_path:
-        try:
-            reg_name = "WB-Arial"
-            bold_name = "WB-Arial-Bold" if bold_path else reg_name
-            if reg_name not in pdfmetrics.getRegisteredFontNames():
-                pdfmetrics.registerFont(TTFont(reg_name, reg_path))
-            if bold_path and bold_name not in pdfmetrics.getRegisteredFontNames():
-                pdfmetrics.registerFont(TTFont(bold_name, bold_path))
-            addMapping(reg_name, 0, 0, reg_name)
-            addMapping(reg_name, 1, 0, bold_name)
-            _PDF_FONT_REGULAR = reg_name
-            _PDF_FONT_BOLD = bold_name
-        except Exception:
-            _PDF_FONT_REGULAR = "Helvetica"
-            _PDF_FONT_BOLD = "Helvetica-Bold"
-    _FONTS_INITIALIZED = True
-    return _PDF_FONT_REGULAR, _PDF_FONT_BOLD
 
 
 class AdvicePdfService:
@@ -86,7 +37,8 @@ class AdvicePdfService:
         cls,
         advice: Dict[str, Any],
         member: Dict[str, Any],
-        dva_account: Optional[Dict[str, Any]] = None
+        dva_account: Optional[Dict[str, Any]] = None,
+        primary_bank: Optional[Dict[str, Any]] = None
     ) -> bytes:
         """
         Builds a comprehensive, single-page official remittance PDF slip.
@@ -102,7 +54,6 @@ class AdvicePdfService:
         )
 
         styles = getSampleStyleSheet()
-        fn, bn = _ensure_advice_fonts()
 
         # Custom Typography Styles
         c_navy = colors.HexColor("#0A192F")
@@ -115,7 +66,7 @@ class AdvicePdfService:
         style_title = ParagraphStyle(
             "OrgTitle",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=13,
             leading=16,
             textColor=c_navy,
@@ -124,7 +75,7 @@ class AdvicePdfService:
         style_sub = ParagraphStyle(
             "OrgSub",
             parent=styles["Normal"],
-            fontName=fn,
+            fontName="Helvetica",
             fontSize=8,
             leading=11,
             textColor=c_slate,
@@ -133,7 +84,7 @@ class AdvicePdfService:
         style_email = ParagraphStyle(
             "OrgEmail",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=8,
             leading=11,
             textColor=c_gold,
@@ -142,7 +93,7 @@ class AdvicePdfService:
         style_banner = ParagraphStyle(
             "DocBanner",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=10,
             leading=13,
             textColor=colors.white,
@@ -151,7 +102,7 @@ class AdvicePdfService:
         style_cell_label = ParagraphStyle(
             "CellLabel",
             parent=styles["Normal"],
-            fontName=fn,
+            fontName="Helvetica",
             fontSize=8,
             leading=10,
             textColor=colors.HexColor("#64748B")
@@ -159,7 +110,7 @@ class AdvicePdfService:
         style_cell_value = ParagraphStyle(
             "CellValue",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=8.5,
             leading=11,
             textColor=c_navy
@@ -167,7 +118,7 @@ class AdvicePdfService:
         style_tbl_hdr = ParagraphStyle(
             "TableHdr",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=8,
             leading=10,
             textColor=colors.white
@@ -175,7 +126,7 @@ class AdvicePdfService:
         style_tbl_hdr_right = ParagraphStyle(
             "TableHdrRight",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=8,
             leading=10,
             textColor=colors.white,
@@ -184,7 +135,7 @@ class AdvicePdfService:
         style_tbl_cell = ParagraphStyle(
             "TableCell",
             parent=styles["Normal"],
-            fontName=fn,
+            fontName="Helvetica",
             fontSize=8,
             leading=10,
             textColor=c_navy
@@ -192,7 +143,7 @@ class AdvicePdfService:
         style_tbl_cell_bold = ParagraphStyle(
             "TableCellBold",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=8,
             leading=10,
             textColor=c_navy
@@ -200,7 +151,7 @@ class AdvicePdfService:
         style_tbl_cell_right = ParagraphStyle(
             "TableCellRight",
             parent=styles["Normal"],
-            fontName=fn,
+            fontName="Helvetica",
             fontSize=8,
             leading=10,
             textColor=c_navy,
@@ -209,7 +160,7 @@ class AdvicePdfService:
         style_tbl_cell_green = ParagraphStyle(
             "TableCellGreen",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=8,
             leading=10,
             textColor=c_emerald,
@@ -218,7 +169,7 @@ class AdvicePdfService:
         style_tbl_cell_due = ParagraphStyle(
             "TableCellDue",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=8,
             leading=10,
             textColor=colors.HexColor("#B91C1C"),
@@ -227,7 +178,7 @@ class AdvicePdfService:
         style_tbl_foot = ParagraphStyle(
             "TableFoot",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=8.5,
             leading=11,
             textColor=colors.white
@@ -235,7 +186,7 @@ class AdvicePdfService:
         style_tbl_foot_right = ParagraphStyle(
             "TableFootRight",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=8.5,
             leading=11,
             textColor=colors.HexColor("#FEF08A"),
@@ -244,7 +195,7 @@ class AdvicePdfService:
         style_note_bold = ParagraphStyle(
             "NoteBold",
             parent=styles["Normal"],
-            fontName=bn,
+            fontName="Helvetica-Bold",
             fontSize=7.5,
             leading=9.5,
             textColor=c_navy
@@ -252,7 +203,7 @@ class AdvicePdfService:
         style_note_text = ParagraphStyle(
             "NoteText",
             parent=styles["Normal"],
-            fontName=fn,
+            fontName="Helvetica",
             fontSize=7,
             leading=9,
             textColor=c_slate
@@ -263,9 +214,9 @@ class AdvicePdfService:
         # 1. Organization Header & Letterhead
         story.append(Paragraph("WEALTHBRIDGE MULTIPURPOSE COOPERATIVE SOCIETY LIMITED", style_title))
         story.append(Spacer(1, 2))
-        story.append(Paragraph("Operating under Lagos State Cooperative Societies Law (Cap C15) • Registered Secretariat: Odogunyan, Ikorodu, Lagos State", style_sub))
+        story.append(Paragraph("Operating under Lagos State Cooperative Societies Law (Cap C15) &bull; Registered Secretariat: Odogunyan, Ikorodu, Lagos State", style_sub))
         story.append(Spacer(1, 1))
-        story.append(Paragraph("Official Secretariat Contact: wealthbridge.coopsociety@gmail.com • Custody Banker: Polaris Bank Limited", style_email))
+        story.append(Paragraph("Official Secretariat Contact: wealthbridge.coopsociety@gmail.com &bull; Custody Banker: Polaris Bank Limited", style_email))
         story.append(Spacer(1, 4))
 
         # Banner Box
@@ -458,6 +409,10 @@ class AdvicePdfService:
         # 4. Bank Transfer Settlement Channels Box
         dva_num = (dva_account and dva_account.get("account_number")) or member.get("paystack_dva_account_number") or "9926000001"
         dva_bank = (dva_account and dva_account.get("bank_name")) or "Guaranty Trust Bank (Squad DVA)"
+        coop_bank_acc = (primary_bank and primary_bank.get("account_number")) or "1140591312"
+        coop_bank_name = (primary_bank and primary_bank.get("bank_name")) or "Polaris Bank Limited"
+        coop_bank_beneficiary = (primary_bank and primary_bank.get("account_name")) or "Wealthbridge Multipurpose Coop"
+
         bank_box_data = [
             [
                 Paragraph("<b>INSTANT DEDICATED VIRTUAL ACCOUNT (SQUAD DVA)</b>", style_note_bold),
@@ -465,7 +420,7 @@ class AdvicePdfService:
             ],
             [
                 Paragraph(f"Account Number: <b><font size='10' color='#0A192F'>{dva_num}</font></b><br/>Bank: <b>{dva_bank}</b><br/>Beneficiary: <b>Wealthbridge / {member_name}</b>", style_note_text),
-                Paragraph("Account Number: <b><font size='10' color='#0A192F'>4091807498</font></b><br/>Bank: <b>Polaris Bank Limited</b><br/>Beneficiary: <b>Wealthbridge Multipurpose Coop</b>", style_note_text),
+                Paragraph(f"Account Number: <b><font size='10' color='#0A192F'>{coop_bank_acc}</font></b><br/>Bank: <b>{coop_bank_name}</b><br/>Beneficiary: <b>{coop_bank_beneficiary}</b>", style_note_text),
             ],
             [
                 Paragraph(

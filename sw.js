@@ -3,7 +3,7 @@
 // Version: 2.0.0
 // =============================================================================
 
-const CACHE_NAME = 'wealthbridge-v3';
+const CACHE_NAME = 'wealthbridge-v4';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -76,12 +76,6 @@ self.addEventListener('fetch', (event) => {
       return caches.match(event.request).then((cached) => {
         if (cached) return cached;
         if (event.request.headers.get('accept') && event.request.headers.get('accept').includes('text/html')) {
-          return caches.match('/index.html');
-        }
-      });
-    })
-  );
-});
           return caches.match('/index.html');
         }
       });

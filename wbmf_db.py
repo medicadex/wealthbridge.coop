@@ -2566,7 +2566,12 @@ class WealthbridgeDB:
                     id, member_code, first_name, last_name, email, phone, 
                     gender, employment_status, contribution_tier, residential_address, 
                     identification_type, identification_number, created_at, status,
-                    kyc_completion_percent
+                    kyc_completion_percent,
+                    COALESCE(registration_fee_paid, FALSE) AS registration_fee_paid,
+                    COALESCE(registration_verification_status, 'UNPAID') AS registration_verification_status,
+                    registration_payment_reference,
+                    registration_receipt_url,
+                    registration_receipt_filename
                 FROM members
                 WHERE status IN ('PENDING_KYC', 'PENDING_APPROVAL')
                 ORDER BY id ASC;
@@ -2648,8 +2653,17 @@ class WealthbridgeDB:
 
             gate_2_satisfied = (len(missing_identity) == 0)
 
-            # Gate 3: Treasury Registration Fee Confirmation
-            gate_3_satisfied = bool(member.get("registration_fee_paid"))
+            # Gate 3: Treasury Registration Fee Confirmation (Checks flag or verified transaction)
+            cursor.execute("""
+                SELECT COUNT(*) AS cnt FROM transactions 
+                WHERE member_id = %s AND ledger_category = 'REGISTRATION_FEE' AND status = 'VERIFIED';
+            """, (member_id,))
+            tx_reg_row = cursor.fetchone()
+            tx_has_reg = (tx_reg_row["cnt"] > 0) if tx_reg_row else False
+
+            gate_3_satisfied = bool(member.get("registration_fee_paid")) or tx_has_reg
+            if tx_has_reg and not member.get("registration_fee_paid"):
+                cursor.execute("UPDATE members SET registration_fee_paid = TRUE, registration_verification_status = 'CONFIRMED' WHERE id = %s;", (member_id,))
             reg_status_label = "CONFIRMED" if gate_3_satisfied else (member.get("registration_verification_status") or "UNPAID")
             reg_details = {
                 "paid": gate_3_satisfied,
@@ -5133,6 +5147,12 @@ class WealthbridgeDB:
                     f"TXN-REG-{member_id}-{ts_batch}", member_id, Decimal(str(alloc_reg)),
                     clean_method, ref, f"Entrance / Registration Fee - Article 7 (Adv #{adv_row['advice_reference']})"
                 ))
+                cursor.execute("""
+                    UPDATE members
+                    SET registration_fee_paid = TRUE,
+                        registration_verification_status = 'CONFIRMED'
+                    WHERE id = %s;
+                """, (member_id,))
 
             # 3. Post Loan Repayment if allocated (Priority 3)
             if alloc_loan > 0:
@@ -11111,6 +11131,32 @@ class WealthbridgeDB:
                 if "updated_at" in r and r["updated_at"]:
                     r["updated_at"] = str(r["updated_at"])
             return rows
+        finally:
+            cursor.close()
+            conn.close()
+
+    def get_primary_cooperative_bank_account(self) -> Dict[str, Any]:
+        """Returns the primary active commercial bank account for the cooperative."""
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("""
+                SELECT bank_name, account_name, account_number, sort_code_or_branch
+                FROM cooperative_bank_accounts
+                WHERE is_active = TRUE
+                ORDER BY is_primary DESC, id ASC
+                LIMIT 1;
+            """)
+            row = cursor.fetchone()
+            if row:
+                return row
+            cfg = self.get_system_config()
+            return {
+                "bank_name": cfg.get("BANK_NAME", "Polaris Bank Limited"),
+                "account_name": "Wealthbridge Multipurpose Cooperative Society Limited",
+                "account_number": cfg.get("COOPERATIVE_BANK_ACCOUNT_NO", "1140591312"),
+                "sort_code_or_branch": ""
+            }
         finally:
             cursor.close()
             conn.close()

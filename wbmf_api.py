@@ -2210,7 +2210,13 @@ def get_current_payment_advice_pdf(
     except Exception:
         pass
 
-    pdf_bytes = AdvicePdfService.generate_pdf(adv, member_rec, dva_info)
+    primary_bank = None
+    try:
+        primary_bank = db.get_primary_cooperative_bank_account()
+    except Exception:
+        pass
+
+    pdf_bytes = AdvicePdfService.generate_pdf(adv, member_rec, dva_info, primary_bank=primary_bank)
     adv_ref = adv.get("advice_reference") or f"WMC-ADV-{member_id}"
     filename = f"Wealthbridge_Payment_Advice_{adv_ref}.pdf"
 

@@ -7,8 +7,7 @@ var EXECUTIVE_DESKS = {
     icon: "👥",
     subtabs: [
       { key: "members", label: "👥 Member Registry" },
-      { key: "regpayments", label: "💳 Registration Fees", badgeId: "tab-regpayments-badge" },
-      { key: "sec", label: "📝 Admissions & KYC", badgeId: "tab-sec-badge" },
+      { key: "sec", label: "📝 Admissions & KYC Queue", badgeId: "tab-sec-badge" },
       { key: "exits", label: "🚪 Exits & Settlement", badgeId: "tab-exits-badge" }
     ]
   },
@@ -1388,13 +1387,19 @@ function updateAuthNavUI() {
 // -----------------------------------------------------------------------------
 function openLoginModal() {
   const modal = document.getElementById("modal-login");
-  if (modal) modal.classList.remove("hidden");
-  hideLoginAlert();
+  if (modal) {
+    modal.classList.remove("hidden");
+    modal.style.display = "flex";
+  }
+  if (typeof hideLoginAlert === "function") hideLoginAlert();
 }
 
 function closeLoginModal() {
   const modal = document.getElementById("modal-login");
-  if (modal) modal.classList.add("hidden");
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.style.display = "none";
+  }
 }
 
 function togglePasswordVisibility(inputId) {
@@ -1924,7 +1929,7 @@ async function loadLoansPageData() {
 window.loadLoansPageData = loadLoansPageData;
 
 function switchExecutiveTab(tabKey) {
-  const tabs = ["members", "regpayments", "sec", "fin", "targets", "pres", "admin", "loans", "polaris", "reconciliation", "rbac", "audit", "exits", "accounting", "dividends", "reports"];
+  const tabs = ["members", "sec", "fin", "targets", "pres", "admin", "loans", "polaris", "reconciliation", "rbac", "audit", "exits", "accounting", "dividends", "reports"];
   tabs.forEach(t => {
     const desk = document.getElementById(`desk-${t}`);
     const btn = document.getElementById(`tab-btn-${t}`);
@@ -2154,37 +2159,54 @@ async function loadPendingMembers() {
     }
 
     if (!pending || pending.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="p-4 text-center text-slate-400">✅ No pending KYC applications in queue. All members vetted!</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="p-4 text-center text-slate-400">✅ No pending KYC applications in queue. All members vetted!</td></tr>`;
       return;
     }
 
-    tbody.innerHTML = pending.map(m => `
-      <tr class="hover:bg-slate-50 transition border-b border-slate-100">
-        <td class="p-3 font-mono font-bold text-slate-800">${m.member_code}</td>
-        <td class="p-3 font-bold text-wmcNavy-950">${m.first_name} ${m.last_name}</td>
-        <td class="p-3 text-slate-600">
-          <div>${m.email}</div>
-          <div class="text-[10px] text-slate-400">${m.phone}</div>
-        </td>
-        <td class="p-3">
-          <span class="px-2 py-0.5 rounded font-bold text-[10px] bg-slate-100 text-slate-700">${m.contribution_tier}</span>
-          <div class="mt-1"><span class="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">${m.kyc_completion_percent || 0}% KYC</span></div>
-        </td>
-        <td class="p-3 text-slate-500 max-w-xs truncate">${m.residential_address}</td>
-        <td class="p-3"><span class="px-2 py-0.5 rounded-full font-bold text-[10px] bg-amber-100 text-amber-800">${m.status || 'PENDING_KYC'}</span></td>
-        <td class="p-3 text-right space-x-1">
-          <button onclick="openApplicantDossier(${m.id})" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] transition shadow-sm">
-            🔍 Inspect Dossier
-          </button>
-          <button onclick="openAdmissionChecklistModal(${m.id})" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] transition shadow-sm">
-            📋 Inspect &amp; Approve
-          </button>
-          <button onclick="rejectKYC(${m.id})" class="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-red-100 hover:text-red-700 text-slate-700 font-bold text-[10px] transition">
-            ❌ Reject
-          </button>
-        </td>
-      </tr>
-    `).join("");
+    tbody.innerHTML = pending.map(m => {
+      const isFeePaid = Boolean(m.registration_fee_paid);
+      let feeBadge = "";
+      if (isFeePaid) {
+        feeBadge = `<span class="px-2 py-0.5 rounded-full font-bold text-[10px] bg-emerald-100 text-emerald-800">✅ Confirmed (Treasurer)</span>`;
+      } else if (m.registration_verification_status === "RECEIPT_UPLOADED") {
+        feeBadge = `
+          <div class="flex flex-col gap-0.5">
+            <span class="px-2 py-0.5 rounded-full font-bold text-[10px] bg-blue-100 text-blue-800">📄 Receipt Uploaded</span>
+            ${m.registration_receipt_url ? `<button type="button" onclick="openViewReceiptModal('${m.registration_receipt_url}', '${m.registration_receipt_filename || 'Receipt'}', '${m.registration_payment_reference || ''}')" class="text-[9px] text-indigo-600 hover:underline font-bold text-left">View Proof</button>` : '<span class="text-[9px] text-slate-400">Awaiting Treasurer</span>'}
+          </div>`;
+      } else {
+        feeBadge = `<span class="px-2 py-0.5 rounded-full font-bold text-[10px] bg-amber-100 text-amber-800">⏳ Awaiting Payment</span>`;
+      }
+
+      return `
+        <tr class="hover:bg-slate-50 transition border-b border-slate-100">
+          <td class="p-3 font-mono font-bold text-slate-800">${m.member_code}</td>
+          <td class="p-3 font-bold text-wmcNavy-950">${m.first_name} ${m.last_name}</td>
+          <td class="p-3 text-slate-600">
+            <div>${m.email}</div>
+            <div class="text-[10px] text-slate-400">${m.phone}</div>
+          </td>
+          <td class="p-3">
+            <span class="px-2 py-0.5 rounded font-bold text-[10px] bg-slate-100 text-slate-700">${m.contribution_tier}</span>
+            <div class="mt-1"><span class="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">${m.kyc_completion_percent || 0}% KYC</span></div>
+          </td>
+          <td class="p-3 text-slate-500 max-w-xs truncate">${m.residential_address}</td>
+          <td class="p-3"><span class="px-2 py-0.5 rounded-full font-bold text-[10px] bg-amber-100 text-amber-800">${m.status || 'PENDING_KYC'}</span></td>
+          <td class="p-3">${feeBadge}</td>
+          <td class="p-3 text-right space-x-1">
+            <button onclick="openApplicantDossier(${m.id})" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] transition shadow-sm">
+              🔍 Inspect Dossier
+            </button>
+            <button onclick="openAdmissionChecklistModal(${m.id})" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] transition shadow-sm">
+              📋 Inspect &amp; Admit
+            </button>
+            <button onclick="rejectKYC(${m.id})" class="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-red-100 hover:text-red-700 text-slate-700 font-bold text-[10px] transition">
+              ❌ Reject
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join("");
 
   } catch (err) {
     console.warn("Pending members queue error:", err);
@@ -4445,12 +4467,18 @@ window.handleLoanSubmit = handleLoanSubmit;
 // -----------------------------------------------------------------------------
 function openRegistrationModal() {
   const modal = document.getElementById("modal-registration");
-  if (modal) modal.classList.remove("hidden");
+  if (modal) {
+    modal.classList.remove("hidden");
+    modal.style.display = "flex";
+  }
 }
 
 function closeRegistrationModal() {
   const modal = document.getElementById("modal-registration");
-  if (modal) modal.classList.add("hidden");
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.style.display = "none";
+  }
 }
 
 function openContributionModal() {
@@ -7166,6 +7194,9 @@ async function openPaymentAdviceSlipModal() {
   const elDvaBank = document.getElementById("slip-dva-bank");
   if (elDvaBank) elDvaBank.textContent = dvaBank;
 
+  const elCoopAcc = document.getElementById("slip-coop-account");
+  if (elCoopAcc) elCoopAcc.textContent = "1140591312";
+
   const elGenDate = document.getElementById("slip-gen-date");
   if (elGenDate) elGenDate.textContent = new Date().toISOString().split("T")[0];
 
@@ -8882,11 +8913,18 @@ window.resolveLoanAppeal = resolveLoanAppeal;
 function openLogManualBankPaymentModal() {
   const modal = document.getElementById("modal-log-bank-payment");
   if (!modal) return;
-  const memberCodeInput = document.getElementById("manual-pay-member-code");
-  const dateInput = document.getElementById("manual-pay-date");
+  const memberCodeInput = document.getElementById("manual-pay-member-code") || document.getElementById("manual-pmt-member-code");
+  const dateInput = document.getElementById("manual-pmt-date") || document.getElementById("manual-pay-date");
 
   if (memberCodeInput && currentUser) memberCodeInput.value = currentUser.member_code || "";
-  if (dateInput) dateInput.value = new Date().toISOString().substring(0, 10);
+  if (dateInput) {
+    const todayStr = new Date().toISOString().substring(0, 10);
+    dateInput.max = todayStr;
+    if (!dateInput.value) dateInput.value = todayStr;
+  }
+
+  const coopAccEl = document.getElementById("manual-pmt-coop-acc");
+  if (coopAccEl) coopAccEl.textContent = "1140591312";
 
   modal.classList.remove("hidden");
 }
@@ -15908,6 +15946,10 @@ window.confirmResetDatabase = typeof confirmResetDatabase !== "undefined" ? conf
 window.confirmSeedDatabase = typeof confirmSeedDatabase !== "undefined" ? confirmSeedDatabase : () => {};
 window.openLoginModal = typeof openLoginModal !== "undefined" ? openLoginModal : () => {};
 window.closeLoginModal = typeof closeLoginModal !== "undefined" ? closeLoginModal : () => {};
+window.openRegistrationModal = typeof openRegistrationModal !== "undefined" ? openRegistrationModal : () => {};
+window.closeRegistrationModal = typeof closeRegistrationModal !== "undefined" ? closeRegistrationModal : () => {};
+window.openContributionModal = typeof openContributionModal !== "undefined" ? openContributionModal : () => {};
+window.closeContributionModal = typeof closeContributionModal !== "undefined" ? closeContributionModal : () => {};
 window.handleLogout = typeof handleLogout !== "undefined" ? handleLogout : () => {};
 window.navigateTo = typeof navigateTo !== "undefined" ? navigateTo : () => {};
 window.navigateToPage = typeof navigateTo !== "undefined" ? navigateTo : () => {};
@@ -16142,7 +16184,7 @@ var REPORT_SCHEMAS = {
   }
 };
 
-var currentReportData = null;
+var currentStatutoryReportData = null;
 var activeReportRows = [];
 var isReportPortalInitialized = false;
 
@@ -16334,7 +16376,7 @@ async function generateReportPreview() {
     }
 
     var report = res.report;
-    currentReportData = report;
+    currentStatutoryReportData = report;
     activeReportRows = report.rows || [];
 
     renderReportPreview(report);
@@ -16483,14 +16525,14 @@ function filterReportTableGlobally() {
   var searchInput = document.getElementById("report-global-search");
   var clearBtn = document.getElementById("report-clear-search-btn");
   var matchCount = document.getElementById("report-filter-match-count");
-  if (!searchInput || !currentReportData) return;
+  if (!searchInput || !currentStatutoryReportData) return;
 
   var query = searchInput.value.trim().toLowerCase();
   if (clearBtn) {
     clearBtn.classList.toggle("hidden", query.length === 0);
   }
 
-  var columns = currentReportData.columns || [];
+  var columns = currentStatutoryReportData.columns || [];
   if (!query) {
     renderReportRows(activeReportRows, columns);
     if (matchCount) matchCount.textContent = "Showing all " + activeReportRows.length + " records";
