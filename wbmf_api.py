@@ -441,6 +441,7 @@ class ContributionRequest(BaseModel):
     total_amount: float = Field(..., ge=10000.0, description="Monthly remittance amount (Min NGN 10,000)")
     payment_method: str = Field(default="POLARIS_BANK_TRANSFER", description="Payment channel")
     channel_reference: str = Field(..., description="Bank transaction ref / teller number")
+    payment_date: Optional[str] = Field(default=None, description="Date of payment / transfer (YYYY-MM-DD)")
 
 class OnboardingRequest(BaseModel):
     member_id: int = Field(..., description="Target Member ID in PENDING_KYC")
@@ -692,10 +693,13 @@ class ResolveLoanAppealRequest(BaseModel):
 
 class ManualBankPaymentRequest(BaseModel):
     amount: float = Field(..., gt=0, description="Amount paid in NGN")
-    payment_date: str = Field(..., description="Date of payment (YYYY-MM-DD)")
-    payment_reference: str = Field(..., min_length=3, description="Bank reference or teller number")
+    payment_date: Optional[str] = Field(default=None, description="Date of payment (YYYY-MM-DD)")
+    payment_reference: Optional[str] = Field(default=None, description="Bank reference or teller number")
+    bank_reference: Optional[str] = Field(default=None, description="Alias for payment_reference")
     narration: Optional[str] = Field(default=None, description="Remittance narration")
+    teller_narration: Optional[str] = Field(default=None, description="Alias for narration")
     receipt_file_path: Optional[str] = Field(default=None, description="Path or URL to uploaded payment receipt")
+    receipt_document_url: Optional[str] = Field(default=None, description="Alias for receipt_file_path")
     receipt_mime_type: Optional[str] = Field(default=None, description="Receipt MIME type")
 
 class VerifyManualPaymentRequest(BaseModel):
@@ -790,6 +794,7 @@ class UploadRegistrationReceiptRequest(BaseModel):
     receipt_filename: Optional[str] = Field(default=None, description="Original filename")
     payment_method: Optional[str] = Field(default="BANK_TRANSFER", description="Payment method used")
     amount: Optional[float] = Field(default=None, description="Amount transferred")
+    payment_date: Optional[str] = Field(default=None, description="Date of payment / transfer (YYYY-MM-DD)")
 
 class SquadRegistrationSuccessRequest(BaseModel):
     transaction_ref: str = Field(..., min_length=3, description="Squad transaction reference")
@@ -1381,7 +1386,8 @@ def record_contribution(payload: ContributionRequest, user: Dict[str, Any] = Dep
             member_id=user["id"],
             total_amount=payload.total_amount,
             payment_method=payload.payment_method,
-            channel_ref=payload.channel_reference
+            channel_ref=payload.channel_reference,
+            payment_date=payload.payment_date
         )
         return res
     except ValueError as ve:
@@ -1997,7 +2003,8 @@ def upload_registration_receipt_endpoint(
             receipt_url=payload.receipt_url,
             receipt_filename=payload.receipt_filename,
             payment_method=payload.payment_method or "BANK_TRANSFER",
-            amount_paid=payload.amount
+            amount_paid=payload.amount,
+            payment_date=payload.payment_date
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -3104,13 +3111,17 @@ def log_manual_bank_payment(
     if member_id != user["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only log payments for your own account.")
     try:
+        ref = (payload.payment_reference or payload.bank_reference or "").strip()
+        if not ref or len(ref) < 3:
+            raise HTTPException(status_code=400, detail="A valid bank reference or teller number is required.")
+
         res = db.log_manual_bank_payment(
             member_id=member_id,
             amount=payload.amount,
-            payment_date=payload.payment_date,
-            payment_reference=payload.payment_reference,
-            narration=payload.narration,
-            receipt_file_path=payload.receipt_file_path,
+            payment_date=payload.payment_date or date.today().strftime("%Y-%m-%d"),
+            payment_reference=ref,
+            narration=payload.narration or payload.teller_narration,
+            receipt_file_path=payload.receipt_file_path or payload.receipt_document_url,
             receipt_mime_type=payload.receipt_mime_type
         )
         return res

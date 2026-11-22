@@ -2655,6 +2655,7 @@ class WealthbridgeDB:
                 "paid": gate_3_satisfied,
                 "status": reg_status_label,
                 "payment_reference": member.get("registration_payment_reference"),
+                "payment_date": str(member.get("registration_paid_at") or "")[:10] if member.get("registration_paid_at") else None,
                 "receipt_url": member.get("registration_receipt_url"),
                 "payment_method": member.get("registration_payment_method") or "BANK_TRANSFER"
             }
@@ -3540,25 +3541,23 @@ class WealthbridgeDB:
 
             clean_officer_id = self._clean_officer_id(officer_id)
 
-            # 3) Post balanced reversing General Ledger entry
-            rev_entry = self._reverse_journal_entry_with_cursor(
-                cursor=cursor,
-                source_reference=group_reference,
-                entry_date=(str(payment_date)[:10] if payment_date else datetime.now().strftime("%Y-%m-%d")),
-                narration=f"Chairman Reversal — modifying remittance {group_reference}. Reason: {reason}",
-                created_by=clean_officer_id
-            )
+            # 3) Permanently remove old journal entry lines and journal entries for this reference
+            cursor.execute("""
+                DELETE FROM journal_entry_lines
+                WHERE journal_entry_id IN (
+                    SELECT id FROM journal_entries WHERE source_reference = %s
+                );
+            """, (group_reference,))
+            cursor.execute("DELETE FROM journal_entries WHERE source_reference = %s;", (group_reference,))
 
-            # 4) Mark original lines REVERSED
-            for ln in lines:
-                cursor.execute("""
-                    UPDATE transactions
-                    SET status = 'REVERSED',
-                        narration = CONCAT(narration, ' [MODIFIED-REVERSED: ', %s::text, ']')
-                    WHERE id = %s;
-                """, (reason, ln["id"]))
+            # 4) Permanently delete old transaction rows for this reference (forensic trail captured in audit_logs)
+            cursor.execute("""
+                DELETE FROM transactions
+                WHERE member_id = %s
+                  AND COALESCE(NULLIF(channel_reference, ''), transaction_ref) = %s;
+            """, (member_id, group_reference))
 
-            # 5) Repost the corrected remittance under the same reference (shares this transaction)
+            # 5) Repost the corrected remittance under the same reference (clean fresh single record)
             repost = self.process_simplified_remittance(
                 member_id=member_id,
                 source=source,
@@ -8403,6 +8402,18 @@ class WealthbridgeDB:
         if not payment_reference or len(payment_reference.strip()) < 3:
             raise ValueError("Valid bank transaction reference or teller number is required.")
 
+        clean_date = None
+        if payment_date:
+            try:
+                if isinstance(payment_date, str):
+                    clean_date = datetime.strptime(payment_date.strip()[:10], "%Y-%m-%d").date()
+                elif isinstance(payment_date, (date, datetime)):
+                    clean_date = payment_date if isinstance(payment_date, date) else payment_date.date()
+            except Exception:
+                clean_date = None
+        if not clean_date:
+            clean_date = date.today()
+
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -8422,7 +8433,7 @@ class WealthbridgeDB:
                     %s, 'PENDING_RECONCILIATION'
                 );
             """, (
-                member_id, Decimal(str(amount)), payment_date,
+                member_id, Decimal(str(amount)), clean_date,
                 payment_reference.strip(), narration, receipt_file_path,
                 receipt_mime_type
             ))
@@ -8440,10 +8451,10 @@ class WealthbridgeDB:
                 details_after={
                     "amount": float(amount),
                     "reference": payment_reference,
-                    "date": payment_date,
+                    "date": str(clean_date),
                     "receipt": receipt_file_path
                 },
-                summary=f"Logged Polaris Bank transfer of NGN {amount:,.2f} (Ref: {payment_reference})."
+                summary=f"Logged Polaris Bank transfer of NGN {amount:,.2f} on {clean_date} (Ref: {payment_reference})."
             )
 
             return {
@@ -8451,6 +8462,7 @@ class WealthbridgeDB:
                 "member_id": member_id,
                 "amount": float(amount),
                 "payment_reference": payment_reference,
+                "payment_date": str(clean_date),
                 "status": "PENDING_RECONCILIATION",
                 "message": "Payment logged successfully. Treasury team will verify and reconcile against Polaris statement."
             }
@@ -8467,7 +8479,8 @@ class WealthbridgeDB:
         total_amount: float,
         payment_method: str = "POLARIS_BANK_TRANSFER",
         channel_ref: str = None,
-        narration: Optional[str] = None
+        narration: Optional[str] = None,
+        payment_date: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Safely logs a member's self-reported monthly remittance claim as PENDING_RECONCILIATION.
@@ -8476,6 +8489,18 @@ class WealthbridgeDB:
         """
         if total_amount is None or float(total_amount) <= 0:
             raise ValueError("Remittance amount must be greater than zero.")
+
+        clean_date = None
+        if payment_date:
+            try:
+                if isinstance(payment_date, str):
+                    clean_date = datetime.strptime(payment_date.strip()[:10], "%Y-%m-%d").date()
+                elif isinstance(payment_date, (date, datetime)):
+                    clean_date = payment_date if isinstance(payment_date, date) else payment_date.date()
+            except Exception:
+                clean_date = None
+        if not clean_date:
+            clean_date = date.today()
 
         dec_amt = Decimal(str(total_amount))
         conn = self.get_connection()
@@ -8503,7 +8528,7 @@ class WealthbridgeDB:
                     %s, %s, %s, 'Polaris Bank Limited',
                     %s, %s, 'PENDING_RECONCILIATION'
                 );
-            """, (member_id, dec_amt, date.today(), ref, memo[:255]))
+            """, (member_id, dec_amt, clean_date, ref, memo[:255]))
             pmt_id = cursor.lastrowid
             conn.commit()
 
@@ -8518,10 +8543,11 @@ class WealthbridgeDB:
                 details_after={
                     "amount": float(dec_amt),
                     "payment_reference": ref,
+                    "payment_date": str(clean_date),
                     "payment_method": payment_method,
                     "status": "PENDING_RECONCILIATION"
                 },
-                summary=f"Submitted remittance of NGN {dec_amt:,.2f} (Ref: {ref}) pending Treasury verification."
+                summary=f"Submitted remittance of NGN {dec_amt:,.2f} on {clean_date} (Ref: {ref}) pending Treasury verification."
             )
 
             return {
@@ -8531,6 +8557,7 @@ class WealthbridgeDB:
                 "member_code": member["member_code"],
                 "amount": float(dec_amt),
                 "payment_reference": ref,
+                "payment_date": str(clean_date),
                 "message": f"Remittance of NGN {dec_amt:,.2f} (Ref: {ref}) logged successfully with status PENDING_VERIFICATION. In accordance with cooperative financial safety rules, your payment is queued for Treasury verification & bank statement reconciliation before crediting member ledgers."
             }
         except Exception:
@@ -10626,7 +10653,7 @@ class WealthbridgeDB:
         Returns None when no matching posted entry exists.
         """
         cursor.execute("""
-            SELECT l.account_id, l.line_type, l.amount, l.memo
+            SELECT j.id as jid, l.account_id, l.line_type, l.amount, l.memo
             FROM journal_entries j
             JOIN journal_entry_lines l ON l.journal_entry_id = j.id
             WHERE j.source_module = %s AND j.source_reference = %s AND j.status = 'POSTED'
@@ -10635,6 +10662,11 @@ class WealthbridgeDB:
         rows = cursor.fetchall() or []
         if not rows:
             return None
+
+        # Mark source entries as REVERSED so they are never compounded again
+        source_jids = list({r["jid"] for r in rows})
+        for jid in source_jids:
+            cursor.execute("UPDATE journal_entries SET status = 'REVERSED' WHERE id = %s;", (jid,))
 
         rev_lines = []
         for r in rows:
@@ -14037,13 +14069,26 @@ class WealthbridgeDB:
         receipt_url: str,
         receipt_filename: str = None,
         payment_method: str = "BANK_TRANSFER",
-        amount_paid: Optional[float] = None
+        amount_paid: Optional[float] = None,
+        payment_date: Optional[str] = None
     ) -> Dict[str, Any]:
         """Uploads proof of registration payment and sets verification status to RECEIPT_UPLOADED."""
         if not payment_reference or len(payment_reference.strip()) < 3:
             raise ValueError("A valid transaction reference / teller number is required.")
         if not receipt_url:
             raise ValueError("Receipt document or image is required.")
+
+        clean_date = None
+        if payment_date:
+            try:
+                if isinstance(payment_date, str):
+                    clean_date = datetime.strptime(payment_date.strip()[:10], "%Y-%m-%d").date()
+                elif isinstance(payment_date, (date, datetime)):
+                    clean_date = payment_date if isinstance(payment_date, date) else payment_date.date()
+            except Exception:
+                clean_date = None
+        if not clean_date:
+            clean_date = date.today()
 
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
@@ -14062,9 +14107,9 @@ class WealthbridgeDB:
                     registration_payment_reference = %s,
                     registration_receipt_url = %s,
                     registration_receipt_filename = %s,
-                    registration_paid_at = NOW()
+                    registration_paid_at = %s
                 WHERE id = %s;
-            """, (payment_method, clean_ref, receipt_url, receipt_filename or "registration_receipt", member_id))
+            """, (payment_method, clean_ref, receipt_url, receipt_filename or "registration_receipt", clean_date, member_id))
 
             cfg = self.get_system_config()
             total_fee = float(cfg.get("REGISTRATION_FEE", 2000.00)) + float(cfg.get("PASSBOOK_FEE", 1000.00))
@@ -14078,14 +14123,14 @@ class WealthbridgeDB:
                     payment_reference, narration, receipt_file_path,
                     receipt_mime_type, status
                 ) VALUES (
-                    %s, %s, CURRENT_DATE, 'Polaris Bank Limited',
+                    %s, %s, %s, 'Polaris Bank Limited',
                     %s, %s, %s,
                     'application/octet-stream', 'PENDING_RECONCILIATION'
                 );
             """, (
-                member_id, Decimal(str(amount_paid)), clean_ref,
+                member_id, Decimal(str(amount_paid)), clean_date, clean_ref,
                 f"Statutory Registration & Passbook Onboarding Fee ({member['member_code']})",
-                receipt_filename or "receipt"
+                receipt_url or receipt_filename or "receipt"
             ))
 
             conn.commit()
@@ -14100,16 +14145,18 @@ class WealthbridgeDB:
                 details_before=None,
                 details_after={
                     "payment_reference": clean_ref,
+                    "payment_date": str(clean_date),
                     "method": payment_method,
                     "receipt_filename": receipt_filename
                 },
-                summary=f"Uploaded registration payment receipt (Ref: {clean_ref})."
+                summary=f"Uploaded registration payment receipt for transfer on {clean_date} (Ref: {clean_ref})."
             )
 
             return {
                 "status": "SUCCESS",
                 "member_id": member_id,
                 "payment_reference": clean_ref,
+                "payment_date": str(clean_date),
                 "verification_status": "RECEIPT_UPLOADED",
                 "message": "Payment receipt uploaded successfully! Secretariat verification is in progress."
             }
