@@ -3,7 +3,7 @@
 // Version: 2.0.0
 // =============================================================================
 
-const CACHE_NAME = 'wealthbridge-v2';
+const CACHE_NAME = 'wealthbridge-v3';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

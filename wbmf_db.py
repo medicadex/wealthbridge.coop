@@ -1027,6 +1027,7 @@ class WealthbridgeDB:
                     "bank_account_number": member.get("bank_account_number"),
                     "bank_account_name": member.get("bank_account_name"),
                     "contribution_tier": member["contribution_tier"],
+                    "preferred_monthly_savings": float(member["preferred_monthly_savings"]) if member.get("preferred_monthly_savings") is not None else None,
                     "membership_status": member["membership_status"],
                     "registration_fee_paid": bool(member.get("registration_fee_paid", False)),
                     "registration_verification_status": member.get("registration_verification_status") or ("CONFIRMED" if member.get("registration_fee_paid") else "UNPAID"),
@@ -1340,6 +1341,9 @@ class WealthbridgeDB:
 
             if "monthly_income_verified" in member and member["monthly_income_verified"] is not None:
                 member["monthly_income_verified"] = float(member["monthly_income_verified"])
+
+            if "preferred_monthly_savings" in member and member["preferred_monthly_savings"] is not None:
+                member["preferred_monthly_savings"] = float(member["preferred_monthly_savings"])
 
             # Convenience aliases for frontend
             member["full_name"] = f"{member.get('first_name', '')} {member.get('last_name', '')}".strip()
@@ -2437,6 +2441,17 @@ class WealthbridgeDB:
             is_custom_pw = bool(plain_pass and plain_pass not in ("Wealthbridge@2026", "Pass123*", DEFAULT_INITIAL_PASSWORD))
             must_change = not is_custom_pw
 
+            # Optional Preferred Monthly Savings
+            pref_savings_raw = member_data.get("preferred_monthly_savings")
+            pref_savings_val = None
+            if pref_savings_raw is not None and str(pref_savings_raw).strip() != "":
+                try:
+                    p_val = Decimal(str(pref_savings_raw))
+                    if p_val > Decimal("0"):
+                        pref_savings_val = p_val
+                except Exception:
+                    pref_savings_val = None
+
             # 5. Insert New Member
             insert_query = """
                 INSERT INTO members (
@@ -2444,13 +2459,13 @@ class WealthbridgeDB:
                     gender, residential_address, identification_type, identification_number, 
                     employment_status, employer_or_business_name, monthly_income_verified, 
                     contribution_tier, status, admission_date, must_change_password,
-                    registration_fee_paid, registration_verification_status
+                    registration_fee_paid, registration_verification_status, preferred_monthly_savings
                 ) VALUES (
                     %s, %s, %s, %s, %s, %s, %s,
                     %s, %s, %s, %s,
                     %s, %s, %s,
                     %s, 'PENDING_KYC', CURDATE(), %s,
-                    FALSE, 'UNPAID'
+                    FALSE, 'UNPAID', %s
                 );
             """
             cursor.execute(insert_query, (
@@ -2470,6 +2485,7 @@ class WealthbridgeDB:
                 Decimal(str(member_data.get("monthly_income_verified") or 0.00)),
                 member_data.get("contribution_tier") or "STANDARD",
                 must_change,
+                pref_savings_val,
             ))
             new_id = cursor.lastrowid
 
@@ -2518,6 +2534,7 @@ class WealthbridgeDB:
                 "email": email,
                 "phone": phone,
                 "status": "PENDING_KYC",
+                "preferred_monthly_savings": float(pref_savings_val) if pref_savings_val is not None else None,
                 "registration_fee_paid": False,
                 "registration_verification_status": "UNPAID",
                 "registration_fee_amount": total_fee,
@@ -4583,7 +4600,9 @@ class WealthbridgeDB:
         try:
             # 1. Fetch member profile
             cursor.execute("""
-                SELECT id, member_code, first_name, last_name, contribution_tier, status, COALESCE(registration_fee_paid, FALSE) AS registration_fee_paid
+                SELECT id, member_code, first_name, last_name, contribution_tier, status, 
+                       COALESCE(registration_fee_paid, FALSE) AS registration_fee_paid,
+                       preferred_monthly_savings
                 FROM members
                 WHERE id = %s
                 LIMIT 1;
@@ -4636,6 +4655,13 @@ class WealthbridgeDB:
 
             amount_shares = tier_plan["shares"]
             amount_savings = tier_plan["savings"]
+            if member.get("preferred_monthly_savings") is not None:
+                try:
+                    pref_sav = float(member["preferred_monthly_savings"])
+                    if pref_sav > 0:
+                        amount_savings = pref_sav
+                except (ValueError, TypeError):
+                    pass
 
             # Support voluntary member welfare increase if a permanent commitment was recorded
             cursor.execute("""
@@ -9456,6 +9482,117 @@ class WealthbridgeDB:
                 "total_expected": float(total_exp),
                 "outstanding_balance": float(out_bal),
                 "message": f"Payment Advice #{advice_id} revised successfully."
+            }
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cursor.close()
+            conn.close()
+
+    def update_member_preferred_savings(
+        self,
+        member_id: int,
+        preferred_amount: Optional[float],
+        updated_by: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Allows a member to set or adjust their voluntary preferred monthly regular savings.
+        - If preferred_amount is None or <= 0, resets to NULL (falling back to standard tier baseline).
+        - Recalculates any active unpaid/partially-paid payment advice for the current billing period.
+        - Strictly preserves all statutory invariants (welfare levy, compulsory shares, loan repayments, fines).
+        - Records an immutable audit log entry.
+        """
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT * FROM members WHERE id = %s;", (member_id,))
+            member = cursor.fetchone()
+            if not member:
+                raise ValueError(f"Member ID {member_id} not found.")
+
+            tier = (member.get("contribution_tier") or "STANDARD").upper()
+            tier_plan = self.TIER_CONTRIBUTIONS.get(tier, self.TIER_CONTRIBUTIONS["STANDARD"])
+            baseline_savings = float(tier_plan["savings"])
+
+            val_decimal = None
+            if preferred_amount is not None:
+                try:
+                    p = float(preferred_amount)
+                    if p > 0:
+                        val_decimal = Decimal(str(round(p, 2)))
+                except (ValueError, TypeError):
+                    val_decimal = None
+
+            old_preferred = float(member["preferred_monthly_savings"]) if member.get("preferred_monthly_savings") is not None else None
+
+            # 1. Update members table
+            cursor.execute("""
+                UPDATE members
+                SET preferred_monthly_savings = %s
+                WHERE id = %s;
+            """, (val_decimal, member_id))
+
+            # 2. Update active current billing advice if exists and not fully settled
+            current_period = datetime.now().strftime("%Y-%m")
+            cursor.execute("""
+                SELECT * FROM payment_advices
+                WHERE member_id = %s AND billing_period = %s
+                LIMIT 1;
+            """, (member_id, current_period))
+            advice = cursor.fetchone()
+
+            updated_advice = None
+            if advice and advice.get("status") != "FULLY_SETTLED":
+                old_reg = Decimal(str(advice.get("amount_regular_savings") or 0.0))
+                new_reg = val_decimal if val_decimal is not None else Decimal(str(baseline_savings))
+                savings_diff = new_reg - old_reg
+
+                new_total = Decimal(str(advice["total_expected_amount"])) + savings_diff
+                new_outstanding = Decimal(str(advice["outstanding_balance"])) + savings_diff
+                if new_outstanding < Decimal("0.00"):
+                    new_outstanding = Decimal("0.00")
+
+                cursor.execute("""
+                    UPDATE payment_advices
+                    SET amount_regular_savings = %s,
+                        total_expected_amount = %s,
+                        outstanding_balance = %s
+                    WHERE id = %s;
+                """, (new_reg, new_total, new_outstanding, advice["id"]))
+                conn.commit()
+
+                cursor.execute("SELECT * FROM payment_advices WHERE id = %s;", (advice["id"],))
+                updated_advice = self._format_advice_record(cursor.fetchone())
+            else:
+                conn.commit()
+
+            # 3. Audit trail
+            savings_label = f"₦{float(val_decimal):,.2f}" if val_decimal is not None else f"Tier Baseline (₦{baseline_savings:,.2f})"
+            actor = updated_by or member.get("member_code") or f"Member {member_id}"
+            try:
+                self.log_audit_event(
+                    user_id=member_id,
+                    actor_name=actor,
+                    actor_role="MEMBER",
+                    action="PREFERRED_SAVINGS_UPDATED",
+                    resource_type="MEMBERS",
+                    resource_id=str(member_id),
+                    details_before={"preferred_monthly_savings": old_preferred},
+                    details_after={"preferred_monthly_savings": float(val_decimal) if val_decimal is not None else None},
+                    summary=f"Voluntary regular savings updated to {savings_label} by {actor}"
+                )
+            except Exception:
+                pass
+
+            return {
+                "success": True,
+                "status": "SUCCESS",
+                "member_id": member_id,
+                "preferred_monthly_savings": float(val_decimal) if val_decimal is not None else None,
+                "baseline_savings": baseline_savings,
+                "effective_monthly_savings": float(val_decimal) if val_decimal is not None else baseline_savings,
+                "updated_advice": updated_advice
             }
         except Exception:
             conn.rollback()

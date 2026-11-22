@@ -432,6 +432,10 @@ class RegistrationRequest(BaseModel):
     contribution_tier: Optional[str] = Field(default="STANDARD", description="Contribution Tier (STANDARD, PLUS, PREMIUM)")
     identification_type: Optional[str] = Field(default="NIN", description="Identification Document Type")
     identification_number: Optional[str] = Field(default=None, description="NIN or ID Number")
+    preferred_monthly_savings: Optional[float] = Field(default=None, ge=0, description="Optional voluntary preferred monthly savings in NGN")
+
+class UpdatePreferredSavingsRequest(BaseModel):
+    preferred_monthly_savings: Optional[float] = Field(default=None, ge=0, description="Voluntary preferred monthly savings in NGN (null or 0 resets to tier baseline)")
 
 class ContributionRequest(BaseModel):
     total_amount: float = Field(..., ge=10000.0, description="Monthly remittance amount (Min NGN 10,000)")
@@ -2110,7 +2114,7 @@ def get_current_payment_advice(
     including the itemized breakdown, amounts paid, progress percentage, and outstanding balance.
     """
     try:
-        if member_id != user["id"] and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
+        if not _user_is_member(user, member_id) and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You may only view your own payment advice.")
         adv = db.generate_or_get_monthly_advice(member_id=member_id, billing_period=period)
         return {"status": "success", "data": adv}
@@ -2118,6 +2122,43 @@ def get_current_payment_advice(
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.put("/api/members/{member_id}/preferred-savings", tags=["Membership"])
+def update_member_preferred_savings(
+    member_id: int,
+    req: UpdatePreferredSavingsRequest,
+    current_user: Dict = Depends(get_current_user)
+):
+    """
+    Allows a member to set or adjust their voluntary preferred monthly savings,
+    or an executive officer to adjust on their behalf.
+    Statutory invariant dues (welfare levy, 10% compulsory shares, active loans, fines)
+    remain strictly non-modifiable.
+    """
+    user_role = current_user.get("role", "MEMBER")
+    is_self = _user_is_member(current_user, member_id)
+    is_exec = user_role in ("PRESIDENT", "FINANCIAL_SECRETARY", "TREASURER", "SUPER_ADMIN")
+
+    if not is_self and not is_exec:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: You can only adjust your own voluntary preferred savings."
+        )
+
+    try:
+        actor_name = current_user.get("full_name") or current_user.get("username") or f"Member {member_id}"
+        result = db.update_member_preferred_savings(
+            member_id=member_id,
+            preferred_amount=req.preferred_monthly_savings,
+            updated_by=actor_name
+        )
+        return result
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    except Exception as exc:
+        logger.error(f"Error updating preferred savings for member {member_id}: {exc}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update preferred monthly savings.")
 
 
 @app.get("/api/members/{member_id}/payment-advice/current/pdf")

@@ -2674,6 +2674,10 @@
                 <span>💳</span>
                 <span id="btn-pay-advice-text">Pay Advice (₦0.00)</span>
               </button>
+              <button type="button" onclick="openUpdateSavingsModal()" class="px-3.5 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-sm active:scale-95" title="Configure Voluntary Monthly Savings">
+                <span>⚙️</span>
+                <span>Adjust Savings Advice</span>
+              </button>
               <button type="button" onclick="openLogManualBankPaymentModal()" class="px-3.5 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-600 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-sm active:scale-95" title="Log Direct Polaris Bank Remittance">
                 <span>🏦</span>
                 <span>Log Bank Transfer</span>
@@ -5730,6 +5734,18 @@
         <div>
           <label class="block font-bold text-slate-700 mb-1">Residential Address (Lagos State) *</label>
           <input type="text" id="reg-address" required placeholder="Street address, City" class="w-full p-2.5 rounded-lg border border-slate-300">
+        </div>
+
+        <div>
+          <div class="flex justify-between items-center mb-1">
+            <label class="block font-bold text-slate-700">Preferred Monthly Savings (₦) <span class="text-slate-400 font-normal">(Optional)</span></label>
+            <span class="text-[10px] text-emerald-600 font-bold">Tier baseline: ₦20,000</span>
+          </div>
+          <div class="relative">
+            <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 font-bold text-xs pointer-events-none">₦</span>
+            <input type="number" id="reg-preferred-savings" step="1000" min="0" placeholder="e.g. 25000 (leave blank for standard ₦20,000)" class="w-full p-2.5 pl-8 rounded-lg border border-slate-300">
+          </div>
+          <span class="text-[10px] text-slate-400 block mt-1">Specify your voluntary monthly regular savings commitment. You can adjust this anytime in your Dues &amp; Payments portal.</span>
         </div>
 
         <div>
@@ -9548,7 +9564,75 @@
 
 
 
-  <script src="app.js?v=20261121-rbac-statutory-modify-v5"></script>
+  
+  <!-- =========================================================================
+       MODAL: UPDATE PREFERRED MONTHLY SAVINGS ADVICE
+       ========================================================================= -->
+  <div id="modal-update-preferred-savings" onclick="if(event.target === this) closeUpdateSavingsModal()"
+    class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden animate-scale-up">
+      <div class="flex items-center justify-between p-6 border-b border-slate-200 bg-gradient-to-r from-purple-50 to-indigo-50/50">
+        <div class="flex items-center gap-3">
+          <span class="text-2xl">⚙️</span>
+          <div>
+            <span class="px-2 py-0.5 rounded text-[10px] font-extrabold bg-purple-100 text-purple-900 uppercase">Voluntary Commitment</span>
+            <h3 class="font-black text-base text-slate-900 mt-0.5">Configure Monthly Savings Advice</h3>
+          </div>
+        </div>
+        <button type="button" onclick="closeUpdateSavingsModal()" class="w-8 h-8 rounded-full hover:bg-slate-200 text-slate-400 hover:text-slate-700 flex items-center justify-center font-bold text-lg transition">
+          &times;
+        </button>
+      </div>
+
+      <form id="form-update-preferred-savings" onsubmit="handleUpdatePreferredSavingsSubmit(event)" class="p-6 space-y-4 text-xs">
+        <div class="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 text-amber-900 space-y-1">
+          <div class="font-bold flex items-center gap-1.5">
+            <span>🛡️</span><span>Cooperative Rule &amp; Statutory Protection:</span>
+          </div>
+          <p class="text-[11px] leading-relaxed text-amber-800">
+            Statutory dues (Welfare levy ₦1,000, 10% compulsory share capital, active loan repayments, and fines) are statutory invariants and cannot be altered. You may freely configure your voluntary regular savings advice at or above your tier baseline.
+          </p>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+          <div>
+            <span class="text-[10px] uppercase font-bold text-slate-400 block">Tier Minimum Baseline</span>
+            <span id="pref-savings-baseline-display" class="font-bold text-sm text-slate-700 mt-0.5 block">₦20,000.00</span>
+          </div>
+          <div>
+            <span class="text-[10px] uppercase font-bold text-purple-600 block">Active Preferred Savings</span>
+            <span id="pref-savings-current-display" class="font-bold text-sm text-purple-900 mt-0.5 block">Tier Baseline</span>
+          </div>
+        </div>
+
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">New Preferred Monthly Regular Savings (₦)</label>
+          <div class="relative">
+            <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 font-bold text-xs pointer-events-none">₦</span>
+            <input type="number" id="input-preferred-savings" step="1000" min="0" required placeholder="e.g. 30000" class="w-full p-2.5 pl-8 rounded-lg border border-slate-300 font-bold text-slate-900">
+          </div>
+          <span class="text-[10px] text-slate-400 block mt-1">Enter your desired monthly regular savings commitment. Leaving it at ₦0 or clicking "Reset to Tier Baseline" restores the standard tier minimum.</span>
+        </div>
+
+        <div class="flex items-center gap-2 pt-1">
+          <input type="checkbox" id="check-reset-savings-baseline" onchange="toggleResetSavingsBaseline(this.checked)" class="rounded border-slate-300 text-purple-600 focus:ring-purple-500">
+          <label for="check-reset-savings-baseline" class="font-semibold text-slate-600 cursor-pointer">Reset to standard tier baseline (₦20,000.00)</label>
+        </div>
+
+        <div class="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+          <button type="button" onclick="closeUpdateSavingsModal()" class="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 font-bold transition">
+            Cancel
+          </button>
+          <button type="submit" id="btn-submit-preferred-savings" class="px-5 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-600 text-white font-bold transition shadow-sm flex items-center gap-1.5 active:scale-95">
+            <span>💾</span><span>Update Savings Advice</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+
+  <script src="app.js?v=20261122-pref-savings-v1"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER

@@ -4470,6 +4470,9 @@ async function handleRegistrationSubmit(e) {
   // Tier is auto-assigned by backend from 4-month average remittance; new members start as STANDARD
   const tier = "STANDARD";
   const address = document.getElementById("reg-address").value.trim();
+  const prefSavingsEl = document.getElementById("reg-preferred-savings");
+  const rawPrefSavings = prefSavingsEl ? prefSavingsEl.value.trim() : "";
+  const preferredSavings = rawPrefSavings ? parseFloat(rawPrefSavings) : null;
   const passEl = document.getElementById("reg-password");
   const rawPass = passEl ? passEl.value.trim() : "";
   const password = rawPass || "Wealthbridge@2026";
@@ -4496,7 +4499,8 @@ async function handleRegistrationSubmit(e) {
         contribution_tier: tier,
         residential_address: address,
         identification_type: "NIN",
-        password: password
+        password: password,
+        preferred_monthly_savings: (preferredSavings && preferredSavings > 0) ? preferredSavings : null
       })
     });
 
@@ -6966,7 +6970,8 @@ function renderMemberPaymentAdvice(adv) {
         cat: "Liquid Collateral Savings",
         expected: adv.breakdown.regular_savings ? adv.breakdown.regular_savings.expected : 0,
         paid: adv.breakdown.regular_savings ? adv.breakdown.regular_savings.paid : 0,
-        remaining: adv.breakdown.regular_savings ? adv.breakdown.regular_savings.remaining : 0
+        remaining: adv.breakdown.regular_savings ? adv.breakdown.regular_savings.remaining : 0,
+        isSavings: true
       },
       {
         priority: `P${pIdx++}`,
@@ -15901,3 +15906,134 @@ window.closeLoginModal = typeof closeLoginModal !== "undefined" ? closeLoginModa
 window.handleLogout = typeof handleLogout !== "undefined" ? handleLogout : () => {};
 window.navigateTo = typeof navigateTo !== "undefined" ? navigateTo : () => {};
 window.navigateToPage = typeof navigateTo !== "undefined" ? navigateTo : () => {};
+
+
+// =============================================================================
+// PREFERRED MONTHLY SAVINGS MODAL & HANDLERS
+// =============================================================================
+
+function openUpdateSavingsModal() {
+  const modal = document.getElementById("modal-update-preferred-savings");
+  if (!modal) return;
+  
+  const currentPref = (currentUser && currentUser.preferred_monthly_savings != null && currentUser.preferred_monthly_savings > 0)
+    ? currentUser.preferred_monthly_savings
+    : (cachedCurrentAdvice && cachedCurrentAdvice.breakdown && cachedCurrentAdvice.breakdown.regular_savings ? cachedCurrentAdvice.breakdown.regular_savings.expected : 20000);
+
+  const baseline = 20000;
+  const baseEl = document.getElementById("pref-savings-baseline-display");
+  if (baseEl) baseEl.textContent = formatAdviceNaira(baseline);
+
+  const curEl = document.getElementById("pref-savings-current-display");
+  if (curEl) {
+    if (currentUser && currentUser.preferred_monthly_savings && currentUser.preferred_monthly_savings > 0) {
+      curEl.textContent = formatAdviceNaira(currentUser.preferred_monthly_savings);
+    } else {
+      curEl.textContent = `Tier Baseline (${formatAdviceNaira(baseline)})`;
+    }
+  }
+
+  const input = document.getElementById("input-preferred-savings");
+  if (input) {
+    input.value = currentPref;
+    input.disabled = false;
+  }
+
+  const check = document.getElementById("check-reset-savings-baseline");
+  if (check) check.checked = false;
+
+  modal.classList.remove("hidden");
+  modal.style.display = "flex";
+}
+
+function closeUpdateSavingsModal() {
+  const modal = document.getElementById("modal-update-preferred-savings");
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.style.display = "none";
+  }
+}
+
+function toggleResetSavingsBaseline(isReset) {
+  const input = document.getElementById("input-preferred-savings");
+  if (!input) return;
+  if (isReset) {
+    input.value = 20000;
+    input.disabled = true;
+  } else {
+    input.disabled = false;
+  }
+}
+
+async function handleUpdatePreferredSavingsSubmit(e) {
+  if (e) e.preventDefault();
+  if (!currentUser || !currentUser.id) {
+    showToast("Please sign in to update your savings advice.", "warning");
+    return;
+  }
+
+  const isReset = document.getElementById("check-reset-savings-baseline")?.checked;
+  const inputVal = document.getElementById("input-preferred-savings")?.value;
+  let newAmount = isReset ? null : parseFloat(inputVal);
+
+  if (!isReset && (isNaN(newAmount) || newAmount < 0)) {
+    showToast("Please enter a valid savings amount.", "error");
+    return;
+  }
+
+  const btn = document.getElementById("btn-submit-preferred-savings");
+  const origText = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<span>⏳</span><span>Updating...</span>`;
+  }
+
+  try {
+    const res = await fetch(`${API_BASE_URL}/members/${currentUser.id}/preferred-savings`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${sessionStorage.getItem("wmc_token") || localStorage.getItem("wmc_token") || ""}`
+      },
+      body: JSON.stringify({
+        preferred_monthly_savings: isReset ? null : newAmount
+      })
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || data.error || "Failed to update savings advice.");
+    }
+
+    // Update currentUser in memory & localStorage
+    currentUser.preferred_monthly_savings = data.preferred_monthly_savings;
+    try {
+      const stored = localStorage.getItem("wmc_user");
+      if (stored) {
+        const u = JSON.parse(stored);
+        u.preferred_monthly_savings = data.preferred_monthly_savings;
+        localStorage.setItem("wmc_user", JSON.stringify(u));
+      }
+    } catch (_) {}
+
+    closeUpdateSavingsModal();
+    showToast(
+      data.preferred_monthly_savings 
+        ? `Monthly regular savings updated to ${formatAdviceNaira(data.preferred_monthly_savings)}.`
+        : "Monthly savings reset to standard tier baseline.",
+      "success"
+    );
+
+    // Refresh payment advice immediately
+    await loadMemberCurrentPaymentAdvice(currentUser.id);
+
+  } catch (err) {
+    console.error("Error updating preferred savings:", err);
+    showToast(err.message || "Failed to update savings advice.", "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origText;
+    }
+  }
+}
