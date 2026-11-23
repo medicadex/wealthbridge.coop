@@ -16441,9 +16441,11 @@ function renderReportPreview(report) {
   var columns = report.columns || [];
   if (thead) {
     thead.innerHTML = '<tr>' + columns.map(function(col, idx) {
-      var isAmount = col.toLowerCase().includes("amount") || col.toLowerCase().includes("balance") || col.toLowerCase().includes("debit") || col.toLowerCase().includes("credit") || col.toLowerCase().includes("fee") || col.toLowerCase().includes("savings") || col.toLowerCase().includes("shares") || col.toLowerCase().includes("equity") || col.toLowerCase().includes("disbursed") || col.toLowerCase().includes("repaid") || col.toLowerCase().includes("arrears") || col.toLowerCase().includes("total");
-      var alignClass = isAmount ? "text-right" : (col.toLowerCase().includes("date") || col.toLowerCase().includes("status") || col.toLowerCase().includes("code") ? "text-center" : "text-left");
-      return '<th class="px-3.5 py-3 text-white font-extrabold text-[11px] uppercase tracking-wider ' + alignClass + '">' + col + '</th>';
+      var colLabel = (typeof col === "object" && col.label) ? col.label : String(col);
+      var colLower = colLabel.toLowerCase();
+      var isAmount = (typeof col === "object" && col.is_numeric) || colLower.includes("amount") || colLower.includes("balance") || colLower.includes("debit") || colLower.includes("credit") || colLower.includes("fee") || colLower.includes("savings") || colLower.includes("shares") || colLower.includes("equity") || colLower.includes("disbursed") || colLower.includes("repaid") || colLower.includes("arrears") || colLower.includes("total");
+      var alignClass = (typeof col === "object" && col.align) ? ("text-" + col.align) : (isAmount ? "text-right" : (colLower.includes("date") || colLower.includes("status") || colLower.includes("code") ? "text-center" : "text-left"));
+      return '<th class="px-3.5 py-3 text-white font-extrabold text-[11px] uppercase tracking-wider ' + alignClass + '">' + colLabel + '</th>';
     }).join("") + '</tr>';
   }
 
@@ -16457,7 +16459,8 @@ function renderReportPreview(report) {
     if (totals && Array.isArray(totals) && totals.length > 0) {
       tfoot.classList.remove("hidden");
       tfoot.innerHTML = '<tr>' + totals.map(function(tot, idx) {
-        var colName = columns[idx] || "";
+        var colObj = columns[idx] || "";
+        var colLabel = (typeof colObj === "object" && colObj.label) ? colObj.label : String(colObj);
         var isAmount = typeof tot === "number" || (tot && (String(tot).includes("₦") || !isNaN(parseFloat(String(tot).replace(/,/g, "")))));
         var alignClass = isAmount ? "text-right font-mono" : "text-left";
         var displayTot = (typeof tot === "number") ? formatReportCurrency(tot) : (tot || "");
@@ -16491,11 +16494,14 @@ function renderReportRows(rows, columns) {
     var zebra = rIdx % 2 === 0 ? "bg-white" : "bg-slate-50/60";
     return '<tr class="' + zebra + ' hover:bg-amber-50/50 transition border-b border-slate-100">' +
       columns.map(function(col, cIdx) {
-        var val = Array.isArray(row) ? row[cIdx] : row[col];
-        var isAmount = col.toLowerCase().includes("amount") || col.toLowerCase().includes("balance") || col.toLowerCase().includes("debit") || col.toLowerCase().includes("credit") || col.toLowerCase().includes("fee") || col.toLowerCase().includes("savings") || col.toLowerCase().includes("shares") || col.toLowerCase().includes("equity") || col.toLowerCase().includes("disbursed") || col.toLowerCase().includes("repaid") || col.toLowerCase().includes("arrears") || col.toLowerCase().includes("total");
-        var isStatus = col.toLowerCase().includes("status");
-        var isDate = col.toLowerCase().includes("date");
-        var isCode = col.toLowerCase().includes("code") || col.toLowerCase().includes("reference") || col.toLowerCase().includes("number") || col.toLowerCase().includes("batch");
+        var colKey = (typeof col === "object" && col.key) ? col.key : String(col);
+        var colLabel = (typeof col === "object" && col.label) ? col.label : String(col);
+        var colLower = colLabel.toLowerCase();
+        var val = Array.isArray(row) ? row[cIdx] : row[colKey];
+        var isAmount = (typeof col === "object" && col.is_numeric) || colLower.includes("amount") || colLower.includes("balance") || colLower.includes("debit") || colLower.includes("credit") || colLower.includes("fee") || colLower.includes("savings") || colLower.includes("shares") || colLower.includes("equity") || colLower.includes("disbursed") || colLower.includes("repaid") || colLower.includes("arrears") || colLower.includes("total");
+        var isStatus = colLower.includes("status");
+        var isDate = colLower.includes("date");
+        var isCode = colLower.includes("code") || colLower.includes("reference") || colLower.includes("number") || colLower.includes("batch");
 
         var cellContent = "";
         var alignClass = isAmount ? "text-right font-mono font-medium" : (isStatus || isDate || isCode ? "text-center" : "text-left");
