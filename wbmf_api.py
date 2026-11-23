@@ -2515,6 +2515,9 @@ class ReportPreviewRequest(BaseModel):
     loan_product: Optional[str] = None
     include_zero_balances: Optional[bool] = False
     include_journal: Optional[bool] = False
+    month: Optional[int] = None
+    year: Optional[int] = None
+    hide_zero_cols: Optional[bool] = False
 
 
 def _check_report_permission(user: Dict[str, Any], report_type: str, member_id: Optional[int] = None):
@@ -2692,7 +2695,10 @@ def generate_report_preview_post(
         "status": req.status,
         "loan_product": req.loan_product,
         "include_zero_balances": req.include_zero_balances,
-        "include_journal": req.include_journal
+        "include_journal": req.include_journal,
+        "month": req.month,
+        "year": req.year,
+        "hide_zero_cols": req.hide_zero_cols
     }
     
     try:
@@ -2715,6 +2721,9 @@ def generate_report_preview_get(
     loan_product: Optional[str] = Query(None),
     include_zero_balances: Optional[bool] = Query(False),
     include_journal: Optional[bool] = Query(False),
+    month: Optional[int] = Query(None),
+    year: Optional[int] = Query(None),
+    hide_zero_cols: Optional[bool] = Query(False),
     token: Optional[str] = Query(None)
 ):
     """GET preview endpoint supporting both Bearer header and ?token= query parameter."""
@@ -2733,7 +2742,10 @@ def generate_report_preview_get(
         "status": status,
         "loan_product": loan_product,
         "include_zero_balances": include_zero_balances,
-        "include_journal": include_journal
+        "include_journal": include_journal,
+        "month": month,
+        "year": year,
+        "hide_zero_cols": hide_zero_cols
     }
     
     try:
@@ -2756,6 +2768,9 @@ def download_report_excel(
     loan_product: Optional[str] = Query(None),
     include_zero_balances: Optional[bool] = Query(False),
     include_journal: Optional[bool] = Query(False),
+    month: Optional[int] = Query(None),
+    year: Optional[int] = Query(None),
+    hide_zero_cols: Optional[bool] = Query(False),
     token: Optional[str] = Query(None)
 ):
     """Generates and downloads publication-grade Excel (.xlsx) spreadsheet for any statutory report."""
@@ -2774,7 +2789,10 @@ def download_report_excel(
         "status": status,
         "loan_product": loan_product,
         "include_zero_balances": include_zero_balances,
-        "include_journal": include_journal
+        "include_journal": include_journal,
+        "month": month,
+        "year": year,
+        "hide_zero_cols": hide_zero_cols
     }
 
     try:
@@ -2801,6 +2819,9 @@ def download_report_pdf(
     loan_product: Optional[str] = Query(None),
     include_zero_balances: Optional[bool] = Query(False),
     include_journal: Optional[bool] = Query(False),
+    month: Optional[int] = Query(None),
+    year: Optional[int] = Query(None),
+    hide_zero_cols: Optional[bool] = Query(False),
     token: Optional[str] = Query(None)
 ):
     """Generates and downloads official publication-grade PDF on letterhead for any statutory report."""
@@ -2819,7 +2840,10 @@ def download_report_pdf(
         "status": status,
         "loan_product": loan_product,
         "include_zero_balances": include_zero_balances,
-        "include_journal": include_journal
+        "include_journal": include_journal,
+        "month": month,
+        "year": year,
+        "hide_zero_cols": hide_zero_cols
     }
 
     try:

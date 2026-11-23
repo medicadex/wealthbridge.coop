@@ -16116,8 +16116,8 @@ var REPORT_SCHEMAS = {
     number: 4,
     title: "Monthly Contribution & Deduction Schedule",
     category: "Savings & Payroll",
-    description: "Cooperator periodic contribution target matrix for payroll reconciliation.",
-    filters: ["status"]
+    description: "Actual monthly cooperator remittance and deduction breakdown across all operational and equity ledgers.",
+    filters: ["month_year", "status", "hide_zero_cols", "zero_balances"]
   },
   "PAYMENT_ADVICE": {
     number: 5,
@@ -16217,6 +16217,12 @@ function initReportPortal() {
       endInput.value = today;
     }
 
+    var now = new Date();
+    var moSel = document.getElementById("report-filter-month");
+    if (moSel && !moSel.value) moSel.value = String(now.getMonth() + 1);
+    var yrSel = document.getElementById("report-filter-year");
+    if (yrSel && !yrSel.value) yrSel.value = String(now.getFullYear());
+
     populateReportMemberDropdown();
     isReportPortalInitialized = true;
   }
@@ -16288,10 +16294,22 @@ function onReportTypeChanged() {
   var grpLoan = document.getElementById("filter-group-loan-product");
   if (grpLoan) grpLoan.classList.toggle("hidden", !hasLoanProduct);
 
+  // Toggle Month & Year Filters
+  var hasMonthYear = filters.indexOf("month_year") !== -1;
+  var grpMonth = document.getElementById("filter-group-month");
+  var grpYear = document.getElementById("filter-group-year");
+  if (grpMonth) grpMonth.classList.toggle("hidden", !hasMonthYear);
+  if (grpYear) grpYear.classList.toggle("hidden", !hasMonthYear);
+
   // Toggle Zero Balances
   var hasZeroBal = filters.indexOf("zero_balances") !== -1;
   var wrapZero = document.getElementById("toggle-zero-balances-wrap");
   if (wrapZero) wrapZero.classList.toggle("hidden", !hasZeroBal);
+
+  // Toggle Hide Zero Columns
+  var hasHideZeroCols = filters.indexOf("hide_zero_cols") !== -1;
+  var wrapHideZeroCols = document.getElementById("toggle-hide-zero-cols-wrap");
+  if (wrapHideZeroCols) wrapHideZeroCols.classList.toggle("hidden", !hasHideZeroCols);
 
   // Toggle Journal In Backup
   var hasJournal = filters.indexOf("include_journal") !== -1;
@@ -16337,9 +16355,21 @@ function buildReportFilterParams() {
     if (lp && lp.value) params.loan_product = lp.value;
   }
 
+  if (filters.indexOf("month_year") !== -1) {
+    var mo = document.getElementById("report-filter-month");
+    var yr = document.getElementById("report-filter-year");
+    if (mo && mo.value) params.month = parseInt(mo.value, 10);
+    if (yr && yr.value) params.year = parseInt(yr.value, 10);
+  }
+
   if (filters.indexOf("zero_balances") !== -1) {
     var zb = document.getElementById("report-filter-zero-balances");
     params.include_zero_balances = zb ? zb.checked : false;
+  }
+
+  if (filters.indexOf("hide_zero_cols") !== -1) {
+    var hzc = document.getElementById("report-filter-hide-zero-cols");
+    params.hide_zero_cols = hzc ? hzc.checked : false;
   }
 
   if (filters.indexOf("include_journal") !== -1) {
@@ -16593,6 +16623,9 @@ function buildReportDownloadUrl(format) {
   if (params.loan_product) queryParts.push("loan_product=" + encodeURIComponent(params.loan_product));
   if (params.include_zero_balances) queryParts.push("include_zero_balances=true");
   if (params.include_journal !== undefined) queryParts.push("include_journal=" + (params.include_journal ? "true" : "false"));
+  if (params.month) queryParts.push("month=" + encodeURIComponent(params.month));
+  if (params.year) queryParts.push("year=" + encodeURIComponent(params.year));
+  if (params.hide_zero_cols) queryParts.push("hide_zero_cols=true");
 
   var qStr = queryParts.length > 0 ? "?" + queryParts.join("&") : "";
   return API_BASE_URL + "/reports/" + encodeURIComponent(rtype) + "/" + format + qStr;

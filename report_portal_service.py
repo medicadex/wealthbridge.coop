@@ -474,74 +474,123 @@ class ReportPortalService:
     # -------------------------------------------------------------------------
     @classmethod
     def _data_deduction_schedule(cls, db: WealthbridgeDB, params: Dict[str, Any]) -> Dict[str, Any]:
-        sel_month = int(params.get("month") or datetime.now().month)
-        sel_year = int(params.get("year") or datetime.now().year)
-        sched_type = (params.get("type") or "CREDIT").upper()
-        status_filter = (params.get("status") or "ACTIVE").upper()
+        # Determine target month & year
+        sel_month = params.get("month")
+        sel_year = params.get("year")
+        if not sel_month or not sel_year:
+            # Fall back to start_date, as_at_date, or end_date if provided
+            ref_date = params.get("start_date") or params.get("as_at_date") or params.get("end_date")
+            if ref_date and len(str(ref_date)) >= 7:
+                parts = str(ref_date)[:10].split("-")
+                sel_year = int(parts[0])
+                sel_month = int(parts[1])
+            else:
+                sel_month = datetime.now().month
+                sel_year = datetime.now().year
+        sel_month = int(sel_month)
+        sel_year = int(sel_year)
+
+        sched_type = (params.get("transaction_type") or params.get("type") or "CREDIT").upper()
+        status_filter = (params.get("status") or "ALL").upper()
         hide_zero_cols = params.get("hide_zero_cols", False)
-        
+        include_zero_balances = params.get("include_zero_balances", True)
+        if isinstance(include_zero_balances, str):
+            include_zero_balances = include_zero_balances.lower() in ("true", "1", "yes")
+
         period_str = f"{sel_year}-{sel_month:02d}"
-        
+
         conn = db.get_connection()
         cur = conn.cursor(dictionary=True)
         try:
             q = """
                 SELECT 
-                    m.id, m.member_code, m.first_name, m.last_name, m.contribution_tier,
-                    COALESCE(pa.amount_regular_savings, 0.00) as amt_savings,
-                    COALESCE(pa.amount_share_capital, 0.00) as amt_shares,
-                    COALESCE(pa.amount_welfare, 0.00) as amt_welfare,
-                    COALESCE(pa.amount_admin_levy, 0.00) as amt_admin,
-                    COALESCE(pa.amount_loan_repayment, 0.00) as amt_loan,
-                    COALESCE(pa.amount_target_savings, 0.00) as amt_targets,
-                    COALESCE(pa.total_expected_amount, 0.00) as total_due
+                    m.id, m.member_code, m.first_name, m.last_name, m.contribution_tier, m.status,
+                    COALESCE(SUM(CASE WHEN t.ledger_category = 'SAVINGS' THEN t.amount ELSE 0.00 END), 0.00) as amt_savings,
+                    COALESCE(SUM(CASE WHEN t.ledger_category = 'SHARE_CAPITAL' THEN t.amount ELSE 0.00 END), 0.00) as amt_shares,
+                    COALESCE(SUM(CASE WHEN t.ledger_category = 'WELFARE_FUND' THEN t.amount ELSE 0.00 END), 0.00) as amt_welfare,
+                    COALESCE(SUM(CASE WHEN t.ledger_category = 'ADMINISTRATIVE_LEVY' THEN t.amount ELSE 0.00 END), 0.00) as amt_admin,
+                    COALESCE(SUM(CASE WHEN t.ledger_category = 'REGISTRATION_FEE' THEN t.amount ELSE 0.00 END), 0.00) as amt_reg_fee,
+                    COALESCE(SUM(CASE WHEN t.ledger_category IN ('LOAN_REPAYMENT', 'LOAN_PRINCIPAL', 'LOAN_INTEREST') THEN t.amount ELSE 0.00 END), 0.00) as amt_loan,
+                    COALESCE(SUM(CASE WHEN t.ledger_category = 'TARGET_SAVINGS' THEN t.amount ELSE 0.00 END), 0.00) as amt_targets,
+                    COALESCE(SUM(t.amount), 0.00) as total_deducted
                 FROM members m
-                LEFT JOIN payment_advices pa ON pa.member_id = m.id AND pa.billing_period = %s
+                LEFT JOIN transactions t ON t.member_id = m.id 
+                    AND t.status = 'VERIFIED'
+                    AND t.transaction_type = %s
+                    AND TO_CHAR(t.transaction_date, 'YYYY-MM') = %s
             """
             where = []
-            q_params = [period_str]
+            q_params = [sched_type, period_str]
             if status_filter != "ALL":
                 where.append("m.status = %s")
                 q_params.append(status_filter)
+            else:
+                where.append("m.status IN ('ACTIVE', 'PENDING_KYC')")
+
             if where:
                 q += " WHERE " + " AND ".join(where)
+
+            q += " GROUP BY m.id, m.member_code, m.first_name, m.last_name, m.contribution_tier, m.status"
+
+            if not include_zero_balances:
+                q += " HAVING COALESCE(SUM(t.amount), 0.00) > 0"
+
             q += " ORDER BY m.id ASC;"
-            
+
             cur.execute(q, tuple(q_params))
             records = cur.fetchall() or []
         finally:
             cur.close()
             conn.close()
 
-        cols = [
-            {"key": "member_code", "label": "Member Code", "align": "center", "is_numeric": False},
+        all_cols = [
+            {"key": "sn", "label": "S/N", "align": "center", "is_numeric": False},
+            {"key": "member_code", "label": "Reg No", "align": "center", "is_numeric": False},
             {"key": "full_name", "label": "Member Name", "align": "left", "is_numeric": False},
             {"key": "tier", "label": "Tier", "align": "center", "is_numeric": False},
             {"key": "savings", "label": "Regular Savings (₦)", "align": "right", "is_numeric": True},
             {"key": "shares", "label": "Share Capital (₦)", "align": "right", "is_numeric": True},
             {"key": "welfare", "label": "Welfare Pool (₦)", "align": "right", "is_numeric": True},
             {"key": "admin", "label": "Admin Levy (₦)", "align": "right", "is_numeric": True},
+            {"key": "reg_fee", "label": "Registration Fee (₦)", "align": "right", "is_numeric": True},
             {"key": "loan", "label": "Loan Repay (₦)", "align": "right", "is_numeric": True},
             {"key": "targets", "label": "Target Vaults (₦)", "align": "right", "is_numeric": True},
-            {"key": "total_due", "label": "Total Deductible (₦)", "align": "right", "is_numeric": True},
+            {"key": "total_deducted", "label": "Total Deducted (₦)", "align": "right", "is_numeric": True},
         ]
 
+        tot_savings = Decimal("0.00")
+        tot_shares = Decimal("0.00")
+        tot_welfare = Decimal("0.00")
+        tot_admin = Decimal("0.00")
+        tot_reg_fee = Decimal("0.00")
+        tot_loan = Decimal("0.00")
+        tot_targets = Decimal("0.00")
+        grand_total = Decimal("0.00")
+
         rows = []
-        tot_sched = Decimal("0.00")
-        for r in records:
-            tot = cls._clean_dec(r["total_due"])
-            # If no advice exists yet for that month, provide baseline tier calculation
-            sav = cls._clean_dec(r["amt_savings"]) or Decimal("5500.00")
-            shr = cls._clean_dec(r["amt_shares"]) or Decimal("1000.00")
-            wlf = cls._clean_dec(r["amt_welfare"]) or Decimal("200.00")
-            adm = cls._clean_dec(r["amt_admin"]) or Decimal("300.00")
+        for idx, r in enumerate(records, start=1):
+            sav = cls._clean_dec(r["amt_savings"])
+            shr = cls._clean_dec(r["amt_shares"])
+            wlf = cls._clean_dec(r["amt_welfare"])
+            adm = cls._clean_dec(r["amt_admin"])
+            reg = cls._clean_dec(r["amt_reg_fee"])
             lon = cls._clean_dec(r["amt_loan"])
             tgt = cls._clean_dec(r["amt_targets"])
-            
-            calc_tot = tot if tot > Decimal("0.00") else (sav + shr + wlf + adm + lon + tgt)
-            tot_sched += calc_tot
+
+            # Row total is the exact sum of all deductions
+            row_total = sav + shr + wlf + adm + reg + lon + tgt
+
+            tot_savings += sav
+            tot_shares += shr
+            tot_welfare += wlf
+            tot_admin += adm
+            tot_reg_fee += reg
+            tot_loan += lon
+            tot_targets += tgt
+            grand_total += row_total
 
             rows.append({
+                "sn": idx,
                 "member_code": r["member_code"],
                 "full_name": f"{r['first_name']} {r['last_name']}".strip(),
                 "tier": r.get("contribution_tier") or "STANDARD",
@@ -549,26 +598,61 @@ class ReportPortalService:
                 "shares": float(shr),
                 "welfare": float(wlf),
                 "admin": float(adm),
+                "reg_fee": float(reg),
                 "loan": float(lon),
                 "targets": float(tgt),
-                "total_due": float(calc_tot)
+                "total_deducted": float(row_total)
             })
+
+        col_sums = {
+            "savings": tot_savings,
+            "shares": tot_shares,
+            "welfare": tot_welfare,
+            "admin": tot_admin,
+            "reg_fee": tot_reg_fee,
+            "loan": tot_loan,
+            "targets": tot_targets,
+            "total_deducted": grand_total,
+        }
+
+        if hide_zero_cols:
+            cols = [c for c in all_cols if not c["is_numeric"] or c["key"] == "total_deducted" or col_sums.get(c["key"], Decimal("0.00")) > Decimal("0.00")]
+        else:
+            cols = all_cols
+
+        totals = []
+        for c in cols:
+            k = c["key"]
+            if k == "sn":
+                totals.append("TOTAL")
+            elif not c["is_numeric"]:
+                totals.append("")
+            elif k in col_sums:
+                totals.append(float(col_sums[k]))
+            else:
+                totals.append("")
 
         month_name = datetime(sel_year, sel_month, 1).strftime("%B %Y")
         return {
             "report_type": "DEDUCTION_SCHEDULE",
             "title": "MONTHLY PAYROLL & REMITTANCE DEDUCTION SCHEDULE",
-            "subtitle": f"Billing Cycle: {month_name} • Type: {sched_type} • Status: {status_filter}",
+            "subtitle": f"Billing Cycle: {month_name} • Remittance Type: {sched_type} • Status: {status_filter}",
             "period_label": month_name,
             "columns": cols,
             "rows": rows,
+            "totals": totals,
             "kpis": [
                 {"label": "Cooperators Scheduled", "value": str(len(rows))},
-                {"label": "Total Deductible Volume", "value": f"₦{float(tot_sched):,.2f}"},
-                {"label": "Statutory Due Date", "value": f"28-{month_name}"},
-                {"label": "Settlement Target Bank", "value": "Polaris Bank Escrow"}
+                {"label": "Total Deductions (Bank Inward)", "value": f"₦{float(grand_total):,.2f}"},
+                {"label": "Savings & Shares Allocated", "value": f"₦{float(tot_savings + tot_shares):,.2f}"},
+                {"label": "Deductions Billing Cycle", "value": month_name}
             ],
-            "meta": {"month": sel_month, "year": sel_year, "total_scheduled": float(tot_sched)}
+            "meta": {
+                "month": sel_month,
+                "year": sel_year,
+                "total_deducted": float(grand_total),
+                "grand_total": float(grand_total)
+            }
         }
 
     # -------------------------------------------------------------------------
