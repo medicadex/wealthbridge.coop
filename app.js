@@ -16230,7 +16230,9 @@ async function populateReportMemberDropdown() {
   var sel = document.getElementById("report-filter-member");
   if (!sel) return;
   try {
-    var res = await apiFetch("/admin/members");
+    var rawRes = await authenticatedFetch(API_BASE_URL + "/admin/members");
+    if (!rawRes.ok) return;
+    var res = await rawRes.json();
     if (res && res.members && Array.isArray(res.members)) {
       var currentVal = sel.value;
       sel.innerHTML = '<option value="">All Cooperators</option>' + res.members.map(function(m) {
@@ -16366,10 +16368,16 @@ async function generateReportPreview() {
   var params = buildReportFilterParams();
 
   try {
-    var res = await apiFetch("/reports/preview", {
+    var rawRes = await authenticatedFetch(API_BASE_URL + "/reports/preview", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(params)
     });
+    if (!rawRes.ok) {
+      var errData = await rawRes.json().catch(function() { return {}; });
+      throw new Error(errData.detail || "Failed to load report data.");
+    }
+    var res = await rawRes.json();
 
     if (!res || !res.report) {
       throw new Error(res && res.detail ? res.detail : "Failed to load report data.");
