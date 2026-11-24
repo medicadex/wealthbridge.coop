@@ -54,28 +54,28 @@ def run_tests():
         # Assertions for Test 1
         assert "registration_fee" in adv1["breakdown"], "registration_fee missing from breakdown"
         reg_expected = adv1["breakdown"]["registration_fee"]["expected"]
-        assert reg_expected == 5000.0, f"Expected registration fee to be 5000.0, got {reg_expected}"
+        assert reg_expected == 3000.0, f"Expected registration fee to be 3000.0, got {reg_expected}"
         
-        # STANDARD tier: savings=8k, shares=1k, welfare=1k (flat), reg=5k -> Total = 15,000
-        expected_total = 8000.0 + 1000.0 + 1000.0 + 5000.0
+        # STANDARD tier: savings=8k, shares=1k, welfare=200, admin_levies=300, reg=3k -> Total = 12,500
+        expected_total = 8000.0 + 1000.0 + 200.0 + 300.0 + 3000.0
         assert adv1["totals"]["total_expected"] == expected_total, (
             f"Expected total {expected_total}, got {adv1['totals']['total_expected']}"
         )
-        print("  [PASSED] Test 1: 1st Payment Advice mandates flat NGN 5,000 Registration Fee & NGN 1,000 flat Welfare!")
+        print("  [PASSED] Test 1: 1st Payment Advice mandates statutory NGN 3,000 Registration Fee & Article 13 Welfare!")
 
-        # Test 2: Waterfall Payment of NGN 6,000 (Priority 1: Fines=0, Priority 2: Reg=5k, Priority 3: Loan=0, Priority 4: Welfare=1k)
-        print("\nTest 2: Remitting NGN 6,000 to test Priority 2 Waterfall liquidation...")
+        # Test 2: Waterfall Payment of NGN 3,200 (Priority 1: Fines=0, Priority 2: Reg=3k, Priority 3: Loan=0, Priority 4: Welfare=200)
+        print("\nTest 2: Remitting NGN 3,200 to test Priority 2 Waterfall liquidation...")
         dist_res = db.distribute_payment_by_advice(
             member_id=member_id,
-            amount_paid=6000.0,
+            amount_paid=3200.0,
             payment_method="POLARIS_BANK_TRANSFER",
             payment_ref="TEST-TXN-REG-001",
             narration="Test partial remittance"
         )
         allocs = dist_res["allocations"]
         print(f"  Allocations: {allocs}")
-        assert allocs["registration_fee"] == 5000.0, f"Expected 5000 to registration_fee, got {allocs['registration_fee']}"
-        assert allocs["welfare"] == 1000.0, f"Expected 1000 to welfare, got {allocs['welfare']}"
+        assert allocs["registration_fee"] == 3000.0, f"Expected 3000 to registration_fee, got {allocs['registration_fee']}"
+        assert allocs["welfare"] == 200.0, f"Expected 200 to welfare, got {allocs['welfare']}"
         assert allocs["share_capital"] == 0.0
         assert allocs["regular_savings"] == 0.0
 
@@ -87,8 +87,8 @@ def run_tests():
         """, (member_id,))
         txn_reg = cur.fetchone()
         assert txn_reg is not None, "REGISTRATION_FEE transaction not logged!"
-        assert float(txn_reg["amount"]) == 5000.0, f"Logged amount {txn_reg['amount']} != 5000.0"
-        print(f"  [PASSED] Test 2: Priority 2 allocated NGN 5,000 and logged VERIFIED REGISTRATION_FEE transaction!")
+        assert float(txn_reg["amount"]) == 3000.0, f"Logged amount {txn_reg['amount']} != 3000.0"
+        print(f"  [PASSED] Test 2: Priority 2 allocated NGN 3,000 and logged VERIFIED REGISTRATION_FEE transaction!")
 
         # Test 3: Month 2 Advice Generation (Registration fee should be 0 since it is fully paid)
         period_2 = "2026-12"

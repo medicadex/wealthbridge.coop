@@ -7,11 +7,12 @@ Generates an official, publication-grade Monthly Payment Advice & Remittance
 Slip PDF conforming to Lagos State Cooperative Societies Law (Cap C15).
 
 Official Secretariat Invariant Email: wealthbridge.coopsociety@gmail.com
-Document Reference: WMC-ADV-PDF-V1
+Document Reference: WMC-ADV-PDF-V2
 =============================================================================
 """
 
 import io
+import os
 from datetime import datetime
 from typing import Dict, Any, Optional
 from reportlab.lib.pagesizes import letter
@@ -20,17 +21,90 @@ from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.units import inch
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.lib.fonts import addMapping
+
+
+# ── Font Registry for Unicode Naira (₦) Support ─────────────────────────────
+_FONTS_INITIALIZED = False
+_PDF_FONT_REGULAR = "Helvetica"
+_PDF_FONT_BOLD = "Helvetica-Bold"
+_HAS_UNICODE_NAIRA = False
+
+
+def _ensure_advice_fonts():
+    """
+    Registers true Unicode fonts (Arial / DejaVu / Liberation) that natively support
+    the Nigerian Naira currency glyph (₦ - U+20A6) and bullet points.
+    Falls back gracefully to Helvetica if no TTF files are accessible.
+    """
+    global _FONTS_INITIALIZED, _PDF_FONT_REGULAR, _PDF_FONT_BOLD, _HAS_UNICODE_NAIRA
+    if _FONTS_INITIALIZED:
+        return _PDF_FONT_REGULAR, _PDF_FONT_BOLD
+
+    curr_dir = os.path.dirname(os.path.abspath(__file__))
+    fonts_dir = os.path.join(curr_dir, "fonts")
+    parent_fonts_dir = os.path.join(curr_dir, "..", "fonts")
+
+    reg_candidates = [
+        os.path.join(fonts_dir, "arial.ttf"),
+        os.path.join(parent_fonts_dir, "arial.ttf"),
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+    ]
+    bold_candidates = [
+        os.path.join(fonts_dir, "arialbd.ttf"),
+        os.path.join(parent_fonts_dir, "arialbd.ttf"),
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+    ]
+
+    reg_path = next((p for p in reg_candidates if os.path.exists(p)), None)
+    bold_path = next((p for p in bold_candidates if os.path.exists(p)), None)
+
+    if reg_path:
+        try:
+            reg_name = "WB-Arial"
+            bold_name = "WB-Arial-Bold" if bold_path else reg_name
+            if reg_name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(reg_name, reg_path))
+            if bold_path and bold_name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(bold_name, bold_path))
+
+            addMapping(reg_name, 0, 0, reg_name)
+            addMapping(reg_name, 1, 0, bold_name)
+
+            _PDF_FONT_REGULAR = reg_name
+            _PDF_FONT_BOLD = bold_name
+            _HAS_UNICODE_NAIRA = True
+        except Exception:
+            _PDF_FONT_REGULAR = "Helvetica"
+            _PDF_FONT_BOLD = "Helvetica-Bold"
+            _HAS_UNICODE_NAIRA = False
+    else:
+        _PDF_FONT_REGULAR = "Helvetica"
+        _PDF_FONT_BOLD = "Helvetica-Bold"
+        _HAS_UNICODE_NAIRA = False
+
+    _FONTS_INITIALIZED = True
+    return _PDF_FONT_REGULAR, _PDF_FONT_BOLD
 
 
 class AdvicePdfService:
-    @staticmethod
-    def format_currency(val: float) -> str:
+    @classmethod
+    def format_currency(cls, val: float) -> str:
+        _ensure_advice_fonts()
+        symbol = "₦" if _HAS_UNICODE_NAIRA else "NGN "
         try:
             num = float(val or 0.0)
-            return f"₦{num:,.2f}"
+            return f"{symbol}{num:,.2f}"
         except Exception:
-            return "₦0.00"
+            return f"{symbol}0.00"
 
     @classmethod
     def generate_pdf(
@@ -43,6 +117,8 @@ class AdvicePdfService:
         """
         Builds a comprehensive, single-page official remittance PDF slip.
         """
+        fn, bn = _ensure_advice_fonts()
+
         buffer = io.BytesIO()
         doc = SimpleDocTemplate(
             buffer,
@@ -66,7 +142,7 @@ class AdvicePdfService:
         style_title = ParagraphStyle(
             "OrgTitle",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=13,
             leading=16,
             textColor=c_navy,
@@ -75,7 +151,7 @@ class AdvicePdfService:
         style_sub = ParagraphStyle(
             "OrgSub",
             parent=styles["Normal"],
-            fontName="Helvetica",
+            fontName=fn,
             fontSize=8,
             leading=11,
             textColor=c_slate,
@@ -84,7 +160,7 @@ class AdvicePdfService:
         style_email = ParagraphStyle(
             "OrgEmail",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=8,
             leading=11,
             textColor=c_gold,
@@ -93,7 +169,7 @@ class AdvicePdfService:
         style_banner = ParagraphStyle(
             "DocBanner",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=10,
             leading=13,
             textColor=colors.white,
@@ -102,7 +178,7 @@ class AdvicePdfService:
         style_cell_label = ParagraphStyle(
             "CellLabel",
             parent=styles["Normal"],
-            fontName="Helvetica",
+            fontName=fn,
             fontSize=8,
             leading=10,
             textColor=colors.HexColor("#64748B")
@@ -110,7 +186,7 @@ class AdvicePdfService:
         style_cell_value = ParagraphStyle(
             "CellValue",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=8.5,
             leading=11,
             textColor=c_navy
@@ -118,7 +194,7 @@ class AdvicePdfService:
         style_tbl_hdr = ParagraphStyle(
             "TableHdr",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=8,
             leading=10,
             textColor=colors.white
@@ -126,7 +202,7 @@ class AdvicePdfService:
         style_tbl_hdr_right = ParagraphStyle(
             "TableHdrRight",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=8,
             leading=10,
             textColor=colors.white,
@@ -135,7 +211,7 @@ class AdvicePdfService:
         style_tbl_cell = ParagraphStyle(
             "TableCell",
             parent=styles["Normal"],
-            fontName="Helvetica",
+            fontName=fn,
             fontSize=8,
             leading=10,
             textColor=c_navy
@@ -143,7 +219,7 @@ class AdvicePdfService:
         style_tbl_cell_bold = ParagraphStyle(
             "TableCellBold",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=8,
             leading=10,
             textColor=c_navy
@@ -151,7 +227,7 @@ class AdvicePdfService:
         style_tbl_cell_right = ParagraphStyle(
             "TableCellRight",
             parent=styles["Normal"],
-            fontName="Helvetica",
+            fontName=fn,
             fontSize=8,
             leading=10,
             textColor=c_navy,
@@ -160,7 +236,7 @@ class AdvicePdfService:
         style_tbl_cell_green = ParagraphStyle(
             "TableCellGreen",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=8,
             leading=10,
             textColor=c_emerald,
@@ -169,7 +245,7 @@ class AdvicePdfService:
         style_tbl_cell_due = ParagraphStyle(
             "TableCellDue",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=8,
             leading=10,
             textColor=colors.HexColor("#B91C1C"),
@@ -178,7 +254,7 @@ class AdvicePdfService:
         style_tbl_foot = ParagraphStyle(
             "TableFoot",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=8.5,
             leading=11,
             textColor=colors.white
@@ -186,7 +262,7 @@ class AdvicePdfService:
         style_tbl_foot_right = ParagraphStyle(
             "TableFootRight",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=8.5,
             leading=11,
             textColor=colors.HexColor("#FEF08A"),
@@ -195,7 +271,7 @@ class AdvicePdfService:
         style_note_bold = ParagraphStyle(
             "NoteBold",
             parent=styles["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=bn,
             fontSize=7.5,
             leading=9.5,
             textColor=c_navy
@@ -203,7 +279,7 @@ class AdvicePdfService:
         style_note_text = ParagraphStyle(
             "NoteText",
             parent=styles["Normal"],
-            fontName="Helvetica",
+            fontName=fn,
             fontSize=7,
             leading=9,
             textColor=c_slate
@@ -236,10 +312,25 @@ class AdvicePdfService:
         story.append(Spacer(1, 8))
 
         # 2. Cooperator & Advice Profile Meta Grid
-        member_name = f"{member.get('first_name', '')} {member.get('last_name', '')}".strip() or "Valued Cooperator"
-        member_code = member.get("member_code") or f"WMC-2026-{member.get('id', 1):03d}"
-        tier = (advice.get("tier") or member.get("contribution_tier") or "STANDARD").upper()
-        adv_ref = advice.get("advice_reference") or f"WMC-ADV-{advice.get('billing_period', '2026-10')}"
+        # Normalize member profile dictionary (robust against get_member_profile wrappers or raw rows)
+        if isinstance(member, dict) and "member" in member and isinstance(member["member"], dict):
+            m_data = member["member"]
+        elif isinstance(member, dict):
+            m_data = member
+        else:
+            m_data = {}
+
+        # Extract name: full_name or first_name + last_name
+        member_name = m_data.get("full_name") or f"{m_data.get('first_name', '')} {m_data.get('last_name', '')}".strip()
+        if not member_name:
+            member_name = "Valued Cooperator"
+
+        # Member code and ID
+        m_id = m_data.get("id") or advice.get("member_id") or 1
+        member_code = m_data.get("member_code") or f"WMC-2026-{int(m_id):03d}"
+
+        tier = (advice.get("tier") or m_data.get("contribution_tier") or "STANDARD").upper()
+        adv_ref = advice.get("advice_reference") or f"WMC-ADV-{advice.get('billing_period', '2026-11')}-{int(m_id):04d}"
         billing_period = advice.get("billing_period") or datetime.now().strftime("%Y-%m")
         issue_date = str(advice.get("issue_date") or f"{billing_period}-01")
         due_date = str(advice.get("due_date") or f"{billing_period}-28")
@@ -371,7 +462,7 @@ class AdvicePdfService:
                 Paragraph("<b>Rollover Prior Arrears</b>", style_tbl_cell_bold),
                 Paragraph("Prior Month Outstanding Balance", style_tbl_cell),
                 Paragraph(cls.format_currency(arrears.get("expected", 0)), style_tbl_cell_right),
-                Paragraph("₦0.00", style_tbl_cell_right),
+                Paragraph(cls.format_currency(0), style_tbl_cell_right),
                 Paragraph(cls.format_currency(arrears.get("expected", 0)), style_tbl_cell_due),
             ])
 
@@ -407,24 +498,38 @@ class AdvicePdfService:
         story.append(Spacer(1, 8))
 
         # 4. Bank Transfer Settlement Channels Box
-        dva_num = (dva_account and dva_account.get("account_number")) or member.get("paystack_dva_account_number") or "9926000001"
-        dva_bank = (dva_account and dva_account.get("bank_name")) or "Guaranty Trust Bank (Squad DVA)"
+        # GTSquad Dedicated Virtual Account is currently in Sandbox Test Mode:
+        # Visually hash and badge the account so cooperators do not remit funds to dummy accounts.
+        dva_num_masked = "•••• •••• ••"
+        dva_bank = "Guaranty Trust Bank (Squad DVA - Test)"
         coop_bank_acc = (primary_bank and primary_bank.get("account_number")) or "1140591312"
         coop_bank_name = (primary_bank and primary_bank.get("bank_name")) or "Polaris Bank Limited"
-        coop_bank_beneficiary = (primary_bank and primary_bank.get("account_name")) or "Wealthbridge Multipurpose Coop"
+        coop_bank_beneficiary = (primary_bank and primary_bank.get("account_name")) or "Wealthbridge Multipurpose Cooperative Society Limited"
 
         bank_box_data = [
             [
-                Paragraph("<b>INSTANT DEDICATED VIRTUAL ACCOUNT (SQUAD DVA)</b>", style_note_bold),
+                Paragraph("<b>DEDICATED ACCOUNT (SQUAD DVA - SANDBOX TEST)</b>", style_note_bold),
                 Paragraph("<b>SOCIETY CUSTODY TREASURY (POLARIS BANK)</b>", style_note_bold),
             ],
             [
-                Paragraph(f"Account Number: <b><font size='10' color='#0A192F'>{dva_num}</font></b><br/>Bank: <b>{dva_bank}</b><br/>Beneficiary: <b>Wealthbridge / {member_name}</b>", style_note_text),
-                Paragraph(f"Account Number: <b><font size='10' color='#0A192F'>{coop_bank_acc}</font></b><br/>Bank: <b>{coop_bank_name}</b><br/>Beneficiary: <b>{coop_bank_beneficiary}</b>", style_note_text),
+                Paragraph(
+                    f"Account Number: <b><font size='9' color='#B45309'>{dva_num_masked} (Sandbox Test Mode)</font></b><br/>"
+                    f"Assigned Bank: <b>{dva_bank}</b><br/>"
+                    f"Beneficiary: <b>Wealthbridge / {member_name} (Sandbox)</b><br/>"
+                    f"<font color='#B91C1C'><b>⚠️ Test Mode: Direct virtual transfers disabled.</b></font>",
+                    style_note_text
+                ),
+                Paragraph(
+                    f"Account Number: <b><font size='10' color='#0A192F'>{coop_bank_acc}</font></b><br/>"
+                    f"Custody Bank: <b>{coop_bank_name}</b><br/>"
+                    f"Beneficiary: <b>{coop_bank_beneficiary}</b><br/>"
+                    f"<font color='#047857'><b>✅ Primary Official Settlement Account</b></font>",
+                    style_note_text
+                ),
             ],
             [
                 Paragraph(
-                    "<b>Automated Waterfall Distribution Protocol:</b> Any inward transfer into your Dedicated Account is automatically applied strictly across obligations in priority sequence (1. Fines &rarr; 2. Entrance Fee &rarr; 3. Loans &rarr; 4. Welfare &rarr; 5. Shares &rarr; 6. Regular Savings &rarr; 7. Targets). Any surplus above total expected bill is <b>100% credited into your unencumbered Regular Savings</b>.",
+                    "<b>Automated Waterfall Distribution Protocol:</b> Dedicated virtual accounts are currently running in <b>GTSquad Sandbox Simulation Mode</b>. Real transfers to dummy DVAs will bounce. <b>Please remit all verified cooperative payments directly to the official Society Custody Treasury (Polaris Bank: 1140591312) on the right.</b>",
                     style_note_text
                 ),
                 Paragraph(

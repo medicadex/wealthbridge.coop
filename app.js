@@ -7181,19 +7181,15 @@ async function openPaymentAdviceSlipModal() {
   const elTotBal = document.getElementById("slip-total-outstanding");
   if (elTotBal) elTotBal.textContent = formatAdviceNaira(totalBal);
 
-  // Bank & Dedicated Account
-  const dvaAcc = (typeof cachedDedicatedAccount !== "undefined" && cachedDedicatedAccount && cachedDedicatedAccount.account_number)
-    ? cachedDedicatedAccount.account_number
-    : ((currentUser && (currentUser.dva_account_number || currentUser.paystack_dva_account_number)) || "Generating...");
-  const dvaBank = (typeof cachedDedicatedAccount !== "undefined" && cachedDedicatedAccount && cachedDedicatedAccount.bank_name)
-    ? cachedDedicatedAccount.bank_name
-    : "Guaranty Trust Bank (Squad DVA)";
-
+  // Bank & Dedicated Account (GTSquad Sandbox Test Mode)
   const elDvaAcc = document.getElementById("slip-dva-account");
-  if (elDvaAcc) elDvaAcc.textContent = dvaAcc;
+  if (elDvaAcc) {
+    elDvaAcc.textContent = "•••• •••• ••";
+    elDvaAcc.className = "font-mono font-black text-base text-amber-800/60 block filter blur-[2px] select-none tracking-widest";
+  }
 
   const elDvaBank = document.getElementById("slip-dva-bank");
-  if (elDvaBank) elDvaBank.textContent = dvaBank;
+  if (elDvaBank) elDvaBank.textContent = "Guaranty Trust Bank (Squad DVA - Test)";
 
   const elCoopAcc = document.getElementById("slip-coop-account");
   if (elCoopAcc) elCoopAcc.textContent = "1140591312";

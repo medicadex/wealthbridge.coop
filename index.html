@@ -6655,19 +6655,27 @@
       <div class="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 text-xs space-y-2 text-indigo-950">
         <span class="font-bold block text-sm">🏦 Direct Bank Settlement Channels:</span>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div class="p-2.5 bg-white rounded-xl border border-indigo-100">
-            <span class="text-[10px] text-slate-400 uppercase block font-bold">Dedicated Virtual Account (Squad DVA - Instant Sync):</span>
-            <span class="font-mono font-black text-base text-indigo-900 block" id="slip-dva-account">9926000001</span>
-            <span class="text-[11px] text-slate-600 block">Bank: <b id="slip-dva-bank">Guaranty Trust Bank (Squad DVA)</b></span>
+          <div class="p-2.5 bg-amber-50/70 rounded-xl border border-amber-200">
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-[10px] text-amber-800 uppercase font-extrabold tracking-wider">Dedicated Account (Squad DVA - Test):</span>
+              <span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold">Sandbox Mode</span>
+            </div>
+            <span class="font-mono font-black text-base text-amber-800/60 block filter blur-[2px] select-none tracking-widest" id="slip-dva-account">•••• •••• ••</span>
+            <span class="text-[11px] text-amber-800 block mt-0.5">Bank: <b id="slip-dva-bank">Guaranty Trust Bank (Squad DVA - Test)</b></span>
+            <span class="text-[9px] text-rose-600 font-bold block mt-1">⚠️ Test Mode: Remit to Polaris Bank custody account</span>
           </div>
           <div class="p-2.5 bg-white rounded-xl border border-indigo-100">
-            <span class="text-[10px] text-slate-400 uppercase block font-bold">Custody Bank (Polaris Bank):</span>
-            <span class="font-mono font-bold text-sm text-slate-800 block" id="slip-coop-account">1140591312</span>
-            <span class="text-[11px] text-slate-600 block">Wealthbridge Multipurpose Coop</span>
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-[10px] text-slate-500 uppercase font-bold">Society Custody Treasury (Polaris Bank):</span>
+              <span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">Active Account</span>
+            </div>
+            <span class="font-mono font-black text-base text-slate-900 block" id="slip-coop-account">1140591312</span>
+            <span class="text-[11px] text-slate-600 block">Wealthbridge Multipurpose Cooperative Society Limited</span>
+            <span class="text-[9px] text-emerald-700 font-bold block mt-1">✅ Verified Official Remittance Account</span>
           </div>
         </div>
         <p class="text-[10px] text-slate-500 italic">
-          * Automated waterfall distribution applies instantly to all funds deposited into your Dedicated Virtual NUBAN.
+          * Automated waterfall distribution applies instantly to all verified payments remitted for your billing cycle.
         </p>
       </div>
 
@@ -9916,7 +9924,7 @@
   </div>
 
 
-  <script src="app.js?v=20261124-signup-receipt-dva-v1"></script>
+  <script src="app.js?v=20261124-advice-audit-v2"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER

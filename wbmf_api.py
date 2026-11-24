@@ -2203,7 +2203,12 @@ def get_current_payment_advice_pdf(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You may only download your own payment advice PDF.")
 
     adv = db.generate_or_get_monthly_advice(member_id=member_id, billing_period=period)
-    member_rec = db.get_member_profile(member_id) or user
+    prof = None
+    try:
+        prof = db.get_member_profile(member_id)
+    except Exception:
+        pass
+    member_rec = (prof.get("member") if isinstance(prof, dict) and "member" in prof else prof) or user
     dva_info = None
     try:
         dva_info = db.get_or_create_member_dva(member_id)
