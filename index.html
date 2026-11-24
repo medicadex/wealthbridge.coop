@@ -2664,12 +2664,19 @@
         <div id="payment-advice-container" class="glass-panel p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-sm space-y-6">
           <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200">
             <div>
-              <div class="flex items-center gap-2 mb-1.5">
+              <div class="flex flex-wrap items-center gap-2 mb-1.5">
                 <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-indigo-100 text-indigo-900 border border-indigo-200">
                   Monthly Assessment
                 </span>
-                <span id="advice-period-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
-                  Billing Period: October 2026
+                <div class="inline-flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-full px-2.5 py-0.5">
+                  <label for="advice-period-select" class="text-[10px] font-black uppercase text-slate-500 tracking-wider">Billing Period:</label>
+                  <select id="advice-period-select" onchange="changeAdviceBillingPeriod(this.value)" class="text-[10px] font-black py-0 px-1 rounded bg-transparent text-slate-800 focus:outline-none cursor-pointer">
+                    <option value="2026-11" selected>November 2026 (Current Cycle)</option>
+                    <option value="2026-10">October 2026 (Settled)</option>
+                  </select>
+                </div>
+                <span id="advice-period-badge" class="hidden">
+                  Billing Period: November 2026
                 </span>
                 <span id="advice-status-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-100 text-amber-800">
                   DUE
@@ -9924,7 +9931,7 @@
   </div>
 
 
-  <script src="app.js?v=20261124-advice-audit-v2"></script>
+  <script src="app.js?v=20261124-advice-periods-v3"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER

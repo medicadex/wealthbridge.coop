@@ -629,6 +629,8 @@ class DistributePaymentRequest(BaseModel):
     payment_method: Optional[str] = Field(default="POLARIS_BANK_TRANSFER", description="Payment channel")
     payment_reference: Optional[str] = Field(default=None, description="Bank / gateway payment reference")
     narration: Optional[str] = Field(default=None, description="Remittance narration")
+    billing_period: Optional[str] = Field(default=None, description="Billing period format YYYY-MM")
+    payment_date: Optional[str] = Field(default=None, description="Actual date payment was executed YYYY-MM-DD")
 
 class RevisePaymentAdviceRequest(BaseModel):
     amount_fines: Optional[float] = None
@@ -2260,7 +2262,9 @@ def distribute_payment(member_id: int, payload: DistributePaymentRequest, user: 
             amount_paid=payload.amount,
             payment_method=payload.payment_method or "POLARIS_BANK_TRANSFER",
             payment_ref=payload.payment_reference,
-            narration=payload.narration
+            narration=payload.narration,
+            billing_period=payload.billing_period,
+            payment_date=payload.payment_date
         )
         return {"status": "success", "data": result}
     except ValueError as ve:

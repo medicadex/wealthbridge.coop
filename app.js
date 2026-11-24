@@ -6786,23 +6786,41 @@ function formatAdviceNaira(val) {
 }
 
 
-async function loadMemberCurrentPaymentAdvice(memberId) {
+let currentAdviceBillingPeriod = "2026-11";
+
+async function loadMemberCurrentPaymentAdvice(memberId, period) {
   const targetId = memberId || (currentUser ? currentUser.id : null);
   if (!targetId) return;
 
+  const targetPeriod = period || currentAdviceBillingPeriod || "2026-11";
+  currentAdviceBillingPeriod = targetPeriod;
+
   try {
-    const res = await fetch(`${API_BASE_URL}/members/${targetId}/payment-advice/current`);
+    const res = await fetch(`${API_BASE_URL}/members/${targetId}/payment-advice/current?period=${encodeURIComponent(targetPeriod)}`);
     if (!res.ok) {
-      console.warn("Could not retrieve current payment advice.");
+      console.warn("Could not retrieve payment advice for period:", targetPeriod);
       return;
     }
     const data = await res.json();
     cachedCurrentAdvice = data.data || data;
     renderMemberPaymentAdvice(cachedCurrentAdvice);
+
+    // Sync dropdown if exists
+    const periodSelect = document.getElementById("advice-period-select");
+    if (periodSelect && periodSelect.value !== targetPeriod) {
+      periodSelect.value = targetPeriod;
+    }
   } catch (err) {
     console.error("Error loading monthly payment advice:", err);
   }
 }
+
+function changeAdviceBillingPeriod(period) {
+  if (!period) return;
+  currentAdviceBillingPeriod = period;
+  loadMemberCurrentPaymentAdvice(null, period);
+}
+window.changeAdviceBillingPeriod = changeAdviceBillingPeriod;
 
 function renderMemberPaymentAdvice(adv) {
   if (!adv) return;
@@ -7217,9 +7235,10 @@ async function downloadCurrentAdvicePDF(targetMemberId) {
     alert("Please sign in as a cooperator to preview your payment advice PDF.");
     return;
   }
-  const refCode = (cachedCurrentAdvice && cachedCurrentAdvice.advice_reference) || `WMC-ADV-${memberId}`;
+  const period = (cachedCurrentAdvice && cachedCurrentAdvice.billing_period) || currentAdviceBillingPeriod || "2026-11";
+  const refCode = (cachedCurrentAdvice && cachedCurrentAdvice.advice_reference) || `WMC-ADV-${period}-${memberId}`;
   const defFilename = `Wealthbridge_Payment_Advice_${refCode}.pdf`;
-  const url = `${API_BASE_URL}/members/${memberId}/payment-advice/current/pdf`;
+  const url = `${API_BASE_URL}/members/${memberId}/payment-advice/current/pdf?period=${encodeURIComponent(period)}`;
 
   await previewAndDownloadRecord({
     category: "advice",
@@ -13326,9 +13345,10 @@ async function downloadCurrentAdvicePDF(targetMemberId) {
     return;
   }
 
-  const refCode = (cachedCurrentAdvice && cachedCurrentAdvice.advice_reference) || `WMC-ADV-${memberId}`;
+  const period = (cachedCurrentAdvice && cachedCurrentAdvice.billing_period) || currentAdviceBillingPeriod || "2026-11";
+  const refCode = (cachedCurrentAdvice && cachedCurrentAdvice.advice_reference) || `WMC-ADV-${period}-${memberId}`;
   const defFilename = `Wealthbridge_Payment_Advice_${refCode}.pdf`;
-  const url = `${API_BASE_URL}/members/${memberId}/payment-advice/current/pdf`;
+  const url = `${API_BASE_URL}/members/${memberId}/payment-advice/current/pdf?period=${encodeURIComponent(period)}`;
 
   await previewAndDownloadRecord({
     category: "advice",

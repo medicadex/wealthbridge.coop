@@ -5014,7 +5014,9 @@ class WealthbridgeDB:
         amount_paid: float,
         payment_method: str = "SQUAD_DVA",
         payment_ref: str = "",
-        narration: str = ""
+        narration: str = "",
+        billing_period: Optional[str] = None,
+        payment_date: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Executes the statutory Priority Waterfall auto-distribution on inward remittances:
@@ -5030,7 +5032,16 @@ class WealthbridgeDB:
         if amount_paid <= 0:
             raise ValueError("Payment amount must be greater than zero.")
 
-        advice = self.generate_or_get_monthly_advice(member_id)
+        target_period = billing_period
+        if not target_period and payment_date:
+            try:
+                p_str = str(payment_date)[:7]
+                if len(p_str) == 7 and p_str[4] == '-':
+                    target_period = p_str
+            except Exception:
+                pass
+
+        advice = self.generate_or_get_monthly_advice(member_id, billing_period=target_period)
         advice_id = advice["id"]
 
         conn = self.get_connection()
@@ -8657,12 +8668,14 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+            p_date = str(pmt.get("payment_date")) if pmt.get("payment_date") else None
             dist_res = self.distribute_payment_by_advice(
                 member_id=member_id,
                 amount_paid=amount,
                 payment_method="POLARIS_BANK_TRANSFER",
                 payment_ref=ref,
-                narration=f"Polaris Bank manual transfer verified by {officer_role}. {verification_notes or ''}".strip()
+                narration=f"Polaris Bank manual transfer verified by {officer_role}. {verification_notes or ''}".strip(),
+                payment_date=p_date
             )
 
             conn = self.get_connection()
@@ -13713,7 +13726,8 @@ class WealthbridgeDB:
                 amount_paid=amount,
                 payment_method="BANK_TRANSFER",
                 payment_ref=ref,
-                narration=f"Bank statement remittance ({ref}): {line['narration'][:50]}"
+                narration=f"Bank statement remittance ({ref}): {line['narration'][:50]}",
+                payment_date=t_date
             )
 
             # 2. Update statement line and statement counter
@@ -13937,12 +13951,14 @@ class WealthbridgeDB:
             conn.close()
 
             # 1. Distribute remittance to member via Priority Waterfall
+            dep_d = str(dep.get("deposit_date")) if dep.get("deposit_date") else None
             dist_res = self.distribute_payment_by_advice(
                 member_id=member_id,
                 amount_paid=amount,
                 payment_method="BANK_TRANSFER",
                 payment_ref=ref,
-                narration=f"Claimed floating suspense deposit #{deposit_id}: {dep['narration'][:50]}"
+                narration=f"Claimed floating suspense deposit #{deposit_id}: {dep['narration'][:50]}",
+                payment_date=dep_d
             )
 
             # 2. Update floating deposit record
