@@ -2293,10 +2293,12 @@ async function openAdmissionChecklistModal(memberId) {
     if (g3Receipt) {
       if (gates.registration_fee.details && gates.registration_fee.details.receipt_url) {
         g3Receipt.classList.remove("hidden");
+        const pDate = gates.registration_fee.details.payment_date ? `<span class="text-[10px] text-slate-500 font-bold ml-2">Date:</span> <span class="font-mono text-[10px] text-slate-800 font-bold">${gates.registration_fee.details.payment_date}</span>` : '';
         g3Receipt.innerHTML = `
-          <div class="flex items-center gap-2 mt-1">
+          <div class="flex flex-wrap items-center gap-1.5 mt-1">
             <span class="text-[10px] text-slate-500 font-bold">Teller / Ref:</span>
             <span class="font-mono text-[10px] text-slate-800 font-black">${gates.registration_fee.details.payment_reference || 'N/A'}</span>
+            ${pDate}
             <button type="button" onclick="openViewReceiptModal('${gates.registration_fee.details.receipt_url}', 'Registration Receipt', '${gates.registration_fee.details.payment_reference || ''}')" class="px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 font-bold text-[9px] ml-1">
               📄 View Uploaded Proof
             </button>
@@ -6497,40 +6499,39 @@ async function loadMemberDedicatedAccount(memberId) {
         if (lockedView) lockedView.classList.add("hidden");
         if (unlockedView) unlockedView.classList.remove("hidden");
         const dva = json.data || {};
-        if (numEl) numEl.textContent = dva.account_number || "9926000001";
-        if (bankEl) bankEl.textContent = dva.bank_name || "Polaris Bank (Direct DVA)";
-        if (nameEl) nameEl.textContent = dva.account_name || `Wealthbridge / ${currentUser ? currentUser.full_name : 'Cooperator'}`;
+        if (numEl) {
+          numEl.textContent = "•••• •••• ••";
+          numEl.className = "font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300/60 select-none filter blur-[3px]";
+          numEl.setAttribute("title", "Sandbox test account - direct transfers disabled");
+        }
+        if (bankEl) bankEl.textContent = "Guaranty Trust Bank (Squad DVA - Test)";
+        if (nameEl) nameEl.textContent = dva.account_name || `Wealthbridge / ${currentUser ? currentUser.full_name : 'Cooperator'} (Sandbox)`;
       }
     } else {
-      if (numEl) numEl.textContent = "Unavailable";
+      if (numEl) {
+        numEl.textContent = "•••• •••• ••";
+        numEl.className = "font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300/60 select-none filter blur-[3px]";
+      }
     }
   } catch (err) {
     console.warn("Could not load dedicated account:", err);
-    if (numEl) numEl.textContent = "9926000001";
+    if (numEl) {
+      numEl.textContent = "•••• •••• ••";
+      numEl.className = "font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300/60 select-none filter blur-[3px]";
+    }
   }
 }
 
 function copyDvaAccountNumber() {
-  const numEl = document.getElementById("dva-account-number");
-  if (!numEl) return;
-  const acc = numEl.textContent.trim();
-  if (!acc || acc === "Loading..." || acc === "Unavailable") return;
-
+  const polarisAcc = "1140591312";
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(acc).then(() => {
-      const iconEl = document.getElementById("dva-copy-icon");
-      const textEl = document.getElementById("dva-copy-text");
-      if (iconEl) iconEl.textContent = "✓";
-      if (textEl) textEl.textContent = "Copied!";
-      setTimeout(() => {
-        if (iconEl) iconEl.textContent = "📋";
-        if (textEl) textEl.textContent = "Copy";
-      }, 2500);
+    navigator.clipboard.writeText(polarisAcc).then(() => {
+      alert("⚠️ Sandbox Test Notice: Dedicated Virtual Account (DVA) transfers are currently in test simulation mode with GTSquad.\n\nDo NOT transfer real funds to any dummy virtual account.\n\n✅ Copied the official cooperative bank account number to your clipboard instead:\nBank: Polaris Bank Limited\nAccount Number: 1140591312\nAccount Name: Wealthbridge Multipurpose Cooperative Society Limited");
     }).catch(() => {
-      prompt("Copy your Dedicated Virtual NUBAN Account Number:", acc);
+      alert("⚠️ Sandbox Test Notice: Dedicated Virtual Account transfers are currently in test mode.\n\nPlease remit all live payments to the official cooperative account:\nPolaris Bank Limited: 1140591312");
     });
   } else {
-    prompt("Copy your Dedicated Virtual NUBAN Account Number:", acc);
+    alert("⚠️ Sandbox Test Notice: Dedicated Virtual Account transfers are currently in test mode.\n\nPlease remit all live payments to the official cooperative account:\nPolaris Bank Limited: 1140591312");
   }
 }
 
@@ -14549,6 +14550,10 @@ function openUploadRegistrationReceiptModal() {
   if (refInput && currentUser) {
     refInput.value = `${currentUser.member_code}-TRF`;
   }
+  const dateInput = document.getElementById("receipt-upload-date");
+  if (dateInput && !dateInput.value) {
+    dateInput.value = new Date().toISOString().split("T")[0];
+  }
   const amtInput = document.getElementById("receipt-upload-amount");
   const helperEl = document.getElementById("receipt-upload-amount-helper");
   const status = window._memberOnboardingStatus;
@@ -14620,6 +14625,8 @@ async function handleRegistrationReceiptUploadSubmit(e) {
     // 2. Submit receipt record to /api/members/{id}/upload-registration-receipt
     if (btn) btn.textContent = "Submitting Proof of Transfer to Secretariat...";
 
+    const paymentDate = document.getElementById("receipt-upload-date")?.value || new Date().toISOString().split("T")[0];
+
     const regRes = await fetch(`${API_BASE_URL}/members/${currentUser.id}/upload-registration-receipt`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -14628,7 +14635,8 @@ async function handleRegistrationReceiptUploadSubmit(e) {
         receipt_url: fileUrl,
         receipt_filename: filename,
         payment_method: method,
-        amount: parseFloat(document.getElementById("receipt-upload-amount")?.value || "3000")
+        amount: parseFloat(document.getElementById("receipt-upload-amount")?.value || "3000"),
+        payment_date: paymentDate
       })
     });
 

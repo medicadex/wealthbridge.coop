@@ -1818,9 +1818,9 @@
           <div class="mt-14 p-6 rounded-2xl bg-slate-900 text-white flex flex-col md:flex-row items-center justify-between gap-6">
             <div class="space-y-1">
               <span class="text-amber-400 font-mono text-xs font-bold uppercase tracking-wider">Statutory Payments for New Members</span>
-              <h4 class="text-base font-bold" id="hero-onboarding-fee-label">₦3,000 Administrative Onboarding + ₦5,000 Minimum Equity</h4>
+              <h4 class="text-base font-bold" id="hero-onboarding-fee-label">₦3,000 Statutory Registration &amp; Onboarding</h4>
               <p class="text-xs text-slate-400">
-                Entrance Fee (₦2,000) &bull; Passbook &amp; Cryptographic Digital ID (₦1,000) &bull; 5 Share Units (₦5,000 minimum equity for benefit qualification).
+                Entrance Fee (₦2,000) &bull; Official Passbook &amp; Cryptographic Digital ID (₦1,000). Share capital (minimum 5 units @ ₦1,000 each) is accumulated via monthly remittances for credit and dividend qualification.
               </p>
             </div>
             <button onclick="openRegistrationModal()" class="px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap transition">
@@ -2390,22 +2390,22 @@
           <div id="dva-unlocked-view" class="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             <div class="space-y-2 max-w-xl">
               <div class="flex flex-wrap items-center gap-2">
-                <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                  GTSquad Dedicated Account (DVA)
+                <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                  <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                  GTSquad Dedicated Account (Sandbox Test)
                 </span>
-                <span class="text-xs text-slate-400 font-mono">⚡ Automated Inward Settlement</span>
+                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40">⚠️ Test Mode — Virtual Transfer Not Active</span>
               </div>
               <h2 class="text-xl sm:text-2xl font-black text-white tracking-tight">
                 Your Direct Co-op Transfer NUBAN
               </h2>
               <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                Transfer directly from any Nigerian commercial bank app (GTBank, Zenith, Access, Kuda, OPay, Palmpay, etc.) into this dedicated account. Your cooperative savings ledger is credited automatically in real-time.
+                Dedicated virtual accounts are currently running in <strong>GTSquad Sandbox Test Mode</strong>. Real bank transfers to this dummy account will bounce or fail. Please remit all verified cooperative payments directly to the official <strong>Polaris Bank Custody Account (1140591312)</strong>.
               </p>
               <div class="pt-2 flex flex-wrap items-center gap-3">
                 <button type="button" onclick="openSquadOnlinePaymentModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-wmcNavy-950 font-black text-xs shadow-md transition flex items-center gap-2 active:scale-95">
                   <span>💳</span>
-                  <span>Pay Online (Card / USSD / Transfer)</span>
+                  <span>Pay Online (Sandbox Gateway)</span>
                 </button>
                 <button type="button" onclick="loadMemberDedicatedAccount(currentUser ? currentUser.id : null)" class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-slate-300 transition" title="Refresh Virtual Account">
                   ↻ Refresh
@@ -2416,26 +2416,34 @@
             <!-- Virtual NUBAN Account Display Box -->
             <div class="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-5 min-w-[280px] sm:min-w-[340px] shadow-inner space-y-3">
               <div class="flex justify-between items-center text-xs text-slate-300">
-                <span class="uppercase tracking-wider font-semibold text-[10px] text-emerald-400">Assigned Bank</span>
-                <span id="dva-bank-name" class="font-bold text-white">Guaranty Trust Bank (Squad DVA)</span>
+                <span class="uppercase tracking-wider font-semibold text-[10px] text-amber-400">Assigned Bank</span>
+                <span id="dva-bank-name" class="font-bold text-white">Guaranty Trust Bank (Squad DVA - Test)</span>
               </div>
 
               <div>
-                <span class="text-[10px] uppercase tracking-wider text-slate-400 block mb-1">Dedicated Account Number</span>
-                <div class="flex items-center justify-between gap-3 bg-black/40 px-3.5 py-2.5 rounded-xl border border-white/10">
-                  <span id="dva-account-number" class="font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300">
-                    Loading...
+                <div class="flex items-center justify-between mb-1">
+                  <span class="text-[10px] uppercase tracking-wider text-slate-400">Dedicated Account Number</span>
+                  <span class="px-2 py-0.5 rounded text-[9px] font-black uppercase bg-amber-500/30 text-amber-300 border border-amber-500/40">Hashed / Test Mode</span>
+                </div>
+                <div class="flex items-center justify-between gap-3 bg-black/50 px-3.5 py-2.5 rounded-xl border border-amber-500/30 relative overflow-hidden">
+                  <span id="dva-account-number" class="font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300/60 select-none filter blur-[3px]" title="Sandbox test account - direct transfers disabled">
+                    •••• •••• ••
                   </span>
-                  <button type="button" onclick="copyDvaAccountNumber()" class="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-wmcNavy-950 transition flex items-center gap-1 shadow active:scale-95">
-                    <span id="dva-copy-icon">📋</span>
-                    <span id="dva-copy-text">Copy</span>
+                  <button type="button" onclick="copyDvaAccountNumber()" class="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 transition flex items-center gap-1 shadow active:scale-95" title="Sandbox account protected - click for Polaris details">
+                    <span id="dva-copy-icon">🔒</span>
+                    <span id="dva-copy-text">Test Mode</span>
                   </button>
+                </div>
+                <!-- Sandbox Warning Box -->
+                <div class="mt-2 p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[10px] text-amber-200 leading-tight flex items-start gap-1.5">
+                  <span class="text-xs">⚠️</span>
+                  <span><strong>Sandbox Test Account:</strong> Direct transfers to this dummy NUBAN are inactive. Remit all live payments to <strong>Polaris Bank (1140591312)</strong>.</span>
                 </div>
               </div>
 
               <div class="flex justify-between items-center text-[11px] pt-2 border-t border-white/10 text-slate-300">
                 <span>Account Name:</span>
-                <span id="dva-account-name" class="font-bold text-white truncate max-w-[200px]">Wealthbridge / Cooperator</span>
+                <span id="dva-account-name" class="font-bold text-white truncate max-w-[200px]">Wealthbridge / Cooperator (Sandbox)</span>
               </div>
             </div>
           </div>
@@ -5991,13 +5999,13 @@
         <div>
           <div class="flex justify-between items-center mb-1">
             <label class="block font-bold text-slate-700">Preferred Monthly Savings (₦) <span class="text-slate-400 font-normal">(Optional)</span></label>
-            <span class="text-[10px] text-emerald-600 font-bold">Tier baseline: ₦20,000</span>
+            <span class="text-[10px] text-emerald-600 font-bold">Standard baseline: ₦8,000</span>
           </div>
           <div class="relative">
             <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 font-bold text-xs pointer-events-none">₦</span>
-            <input type="number" id="reg-preferred-savings" step="1000" min="0" placeholder="e.g. 25000 (leave blank for standard ₦20,000)" class="w-full p-2.5 pl-8 rounded-lg border border-slate-300">
+            <input type="number" id="reg-preferred-savings" step="1000" min="0" placeholder="e.g. 10000 (leave blank for standard ₦8,000)" class="w-full p-2.5 pl-8 rounded-lg border border-slate-300">
           </div>
-          <span class="text-[10px] text-slate-400 block mt-1">Specify your voluntary monthly regular savings commitment. You can adjust this anytime in your Dues &amp; Payments portal.</span>
+          <span class="text-[10px] text-slate-400 block mt-1">Specify your voluntary monthly regular savings commitment (Standard Tier baseline is ₦8,000 / month). You can adjust this anytime in your portal.</span>
         </div>
 
         <div>
@@ -6019,11 +6027,28 @@
         </div>
 
         <!-- Statutory Fee Notice Box -->
-        <div class="p-4 rounded-xl bg-slate-100 border border-slate-300 text-slate-700 space-y-1">
-          <span class="font-bold block text-wmcNavy-950">Onboarding Fee Breakdown:</span>
-          <p>&bull; <strong>₦5,000</strong> One-time Non-refundable Entrance Fee</p>
-          <p>&bull; <strong>₦2,000</strong> Cooperative Passbook &amp; Digital ID Issuance</p>
-          <p>&bull; <strong>₦5,000</strong> Minimum 5 Share Units (Mandatory for Loan &amp; Voting Qualification)</p>
+        <div class="p-4 rounded-xl bg-slate-100 border border-slate-300 text-slate-700 space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-wmcNavy-950 text-xs">Statutory Onboarding Fee Breakdown (Article 7):</span>
+            <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">Article 7 Bye-Laws</span>
+          </div>
+          <div class="space-y-1 text-xs">
+            <div class="flex justify-between">
+              <span>&bull; One-time Non-refundable Entrance Fee:</span>
+              <span class="font-bold text-slate-900">₦2,000.00</span>
+            </div>
+            <div class="flex justify-between">
+              <span>&bull; Cooperative Passbook &amp; Cryptographic Digital ID:</span>
+              <span class="font-bold text-slate-900">₦1,000.00</span>
+            </div>
+            <div class="pt-1.5 border-t border-slate-200 flex justify-between font-black text-xs text-wmcNavy-950">
+              <span>Total Statutory Registration Due:</span>
+              <span class="font-mono text-emerald-700 text-sm">₦3,000.00</span>
+            </div>
+          </div>
+          <p class="text-[10px] text-slate-500 pt-1 border-t border-slate-200/60 leading-relaxed">
+            Payable via direct bank transfer to Polaris Bank Escrow (Acct: <strong>1140591312</strong>) or online gateway upon registration to activate full member privileges.
+          </p>
         </div>
 
         <div class="pt-2">
@@ -8933,6 +8958,12 @@
         </div>
 
         <div>
+          <label class="block font-bold text-slate-700 mb-1">Date of Payment / Transfer *</label>
+          <input type="date" id="receipt-upload-date" required class="w-full p-2.5 rounded-xl border border-slate-300 font-bold text-xs text-slate-900 bg-white shadow-sm">
+          <span class="text-[10px] text-slate-400">Specify the exact date your transfer or deposit was executed</span>
+        </div>
+
+        <div>
           <label class="block font-bold text-slate-700 mb-1">Amount Transferred (₦) *</label>
           <input type="number" id="receipt-upload-amount" required value="3000" min="1000" class="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 bg-slate-50">
           <span id="receipt-upload-amount-helper" class="text-[10px] text-slate-400">Statutory ₦2,000 entrance fee + ₦1,000 passbook/ID = ₦3,000</span>
@@ -9885,7 +9916,7 @@
   </div>
 
 
-  <script src="app.js?v=20261123-deductions-v1"></script>
+  <script src="app.js?v=20261124-signup-receipt-dva-v1"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER
