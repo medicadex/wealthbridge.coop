@@ -537,52 +537,63 @@ class WealthbridgeDB:
         self.password = os.getenv("DB_PASSWORD")
         self.database = os.getenv("DB_NAME", "wbmf")
         self.official_email = os.getenv("OFFICIAL_EMAIL", "wealthbridge.coopsociety@gmail.com")
-        # Always fall back to embedded Supabase URL so cloud deploy works without env vars
-        self.database_url = (
-            os.getenv("SUPABASE_DB_URL")
-            or os.getenv("DATABASE_URL")
-            or self.__class__._SUPABASE_FALLBACK_URL
-        )
+        # Resolve PostgreSQL URL (local sandbox when DB_ENGINE=local_sandbox, else Supabase)
+        self.database_url = self.__class__._resolve_pg_url()
         self.is_postgres = bool(
             (self.database_url and (self.database_url.startswith("postgres://") or self.database_url.startswith("postgresql://")))
-            or os.getenv("DB_ENGINE", "").lower() in ["postgres", "postgresql", "supabase"]
+            or os.getenv("DB_ENGINE", "").strip().lower() in ["postgres", "postgresql", "supabase", "local_sandbox", "sandbox", "local"]
         )
 
     _pg_pool = None
     _pg_pool_lock = Lock()
 
     @classmethod
+    def _resolve_pg_url(cls) -> str:
+        """Resolves PostgreSQL URL, prioritizing local sandbox when DB_ENGINE=local_sandbox."""
+        engine = os.getenv("DB_ENGINE", "").strip().lower()
+        if engine in ("local_sandbox", "sandbox", "local") or os.getenv("USE_LOCAL_SANDBOX", "").strip().lower() == "true":
+            local_url = os.getenv("LOCAL_DB_URL") or os.getenv("DATABASE_URL")
+            if local_url:
+                return local_url
+        return os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL") or cls._SUPABASE_FALLBACK_URL
+
+    @classmethod
     def _parse_pg_creds(cls) -> Dict[str, Any]:
-        """Extracts PostgreSQL credentials directly from SUPABASE_DB_URL or environment."""
-        url = os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL") or cls._SUPABASE_FALLBACK_URL
+        """Extracts PostgreSQL credentials directly from resolved DB URL or environment."""
+        url = cls._resolve_pg_url()
         if url and ("postgres://" in url or "postgresql://" in url):
             p = urllib.parse.urlparse(url)
+            host = p.hostname or "aws-1-eu-west-1.pooler.supabase.com"
+            is_local = host in ("127.0.0.1", "localhost", "::1")
             return {
-                "host": p.hostname or "aws-1-eu-west-1.pooler.supabase.com",
+                "host": host,
                 "port": p.port or 5432,
-                "user": urllib.parse.unquote(p.username or "postgres.pdbirqjqcsuhdmzbtyel"),
+                "user": urllib.parse.unquote(p.username or ("postgres" if is_local else "postgres.pdbirqjqcsuhdmzbtyel")),
                 "password": urllib.parse.unquote(p.password or "Adavize@2026"),
-                "dbname": p.path.lstrip('/') or "postgres"
+                "dbname": p.path.lstrip('/') or ("wealthbridge_sandbox" if is_local else "postgres"),
+                "sslmode": "prefer" if is_local else "require",
             }
         return {
             "host": os.getenv("SUPABASE_POOLER_HOST", "aws-1-eu-west-1.pooler.supabase.com"),
             "port": 5432,
             "user": "postgres.pdbirqjqcsuhdmzbtyel",
             "password": "Adavize@2026",
-            "dbname": "postgres"
+            "dbname": "postgres",
+            "sslmode": "require",
         }
 
     @classmethod
     def _get_pg_pool(cls):
-        """Maintains a persistent singleton connection pool to Supabase PostgreSQL."""
+        """Maintains a persistent singleton connection pool to PostgreSQL."""
         if cls._pg_pool is None:
             with cls._pg_pool_lock:
                 if cls._pg_pool is None:
                     import psycopg2.pool
                     creds = cls._parse_pg_creds()
+                    sslmode = creds.get("sslmode", "require")
                     _log = logging.getLogger("wealthbridge_db")
                     try:
-                        _log.info(f"[DB POOL] Connecting to {creds['host']}:{creds['port']} as {creds['user']}")
+                        _log.info(f"[DB POOL] Connecting to {creds['host']}:{creds['port']}/{creds['dbname']} as {creds['user']} (sslmode={sslmode})")
                         cls._pg_pool = psycopg2.pool.ThreadedConnectionPool(
                             minconn=2,
                             maxconn=20,
@@ -591,7 +602,7 @@ class WealthbridgeDB:
                             user=creds["user"],
                             password=creds["password"],
                             dbname=creds["dbname"],
-                            sslmode="require",
+                            sslmode=sslmode,
                             connect_timeout=15
                         )
                         _log.info(f"[DB POOL] Pool established on port {creds['port']}")
@@ -607,7 +618,7 @@ class WealthbridgeDB:
                                 user=creds["user"],
                                 password=creds["password"],
                                 dbname=creds["dbname"],
-                                sslmode="require",
+                                sslmode=sslmode,
                                 connect_timeout=15
                             )
                             _log.info(f"[DB POOL] Pool established on fallback port {alt_port}")
@@ -617,7 +628,7 @@ class WealthbridgeDB:
                                 f"Alt ({alt_port}): {alt_err}"
                             )
                             raise RuntimeError(
-                                f"Cannot connect to Supabase PostgreSQL. "
+                                f"Cannot connect to PostgreSQL ({creds['host']}:{creds['port']}). "
                                 f"Port {creds['port']} error: {primary_err}. "
                                 f"Port {alt_port} error: {alt_err}."
                             ) from alt_err
@@ -627,7 +638,7 @@ class WealthbridgeDB:
         """Retrieves a pre-warmed connection from the connection pool with zero-latency checkout."""
         if self.is_postgres:
             if not PSYCOPG2_AVAILABLE:
-                raise RuntimeError("psycopg2 is required for Supabase PostgreSQL connection.")
+                raise RuntimeError("psycopg2 is required for PostgreSQL connection.")
             try:
                 pool = self._get_pg_pool()
                 raw_conn = pool.getconn()
@@ -644,7 +655,7 @@ class WealthbridgeDB:
                     user=creds["user"],
                     password=creds["password"],
                     dbname=creds["dbname"],
-                    sslmode="require",
+                    sslmode=creds.get("sslmode", "require"),
                     connect_timeout=10
                 )
                 return PostgresConnectionWrapper(raw_conn)
