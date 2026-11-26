@@ -9759,17 +9759,13 @@ function handleAutoShareRemittance() {
     }
   });
 
-  // Second pass: Dynamic 10% Share Capital and balance to Regular Savings from net pool
+  // Second pass: Dynamic 10% Share Capital (rounded up to nearest ₦500) and balance to Regular Savings
   if (remaining > 0) {
     const netPool = remaining;
     const minShare = 500.0;
-    let allocShares = 0.0;
-    const tenPct = netPool * 0.10;
-    if (tenPct < minShare) {
-      allocShares = netPool >= minShare ? minShare : netPool;
-    } else {
-      allocShares = Math.round(tenPct * 100) / 100;
-    }
+    const rawTenPct = Math.round((netPool * 0.10) * 100) / 100;
+    const ceil500 = Math.ceil(rawTenPct / 500) * 500;
+    let allocShares = netPool >= minShare ? Math.max(minShare, ceil500) : netPool;
     allocShares = Math.min(allocShares, netPool);
     const allocSavings = Math.round((netPool - allocShares) * 100) / 100;
 

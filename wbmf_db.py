@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import logging
 from threading import Lock
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 from datetime import datetime, date, timedelta
 from typing import Dict, List, Any, Optional
 from dotenv import load_dotenv
@@ -3684,6 +3684,15 @@ class WealthbridgeDB:
         }
     }
 
+    @staticmethod
+    def _calc_shares_10pct_ceil_500(base_amount: float, min_floor: float = 500.0) -> float:
+        """Computes 10% of base_amount rounded up to the nearest NGN 500 (with min_floor)."""
+        if base_amount <= 0:
+            return 0.0
+        ten_pct = (Decimal(str(base_amount)) * Decimal("0.10")).quantize(Decimal("0.01"))
+        ceil_500 = (ten_pct / Decimal("500")).to_integral_value(rounding=ROUND_CEILING) * Decimal("500")
+        return float(max(Decimal(str(min_floor)), ceil_500))
+
     def get_member_target_savings(self, member_id: int) -> Dict[str, Any]:
         """
         Retrieves all voluntary target savings accounts and transactions for a member.
@@ -4699,7 +4708,6 @@ class WealthbridgeDB:
             else:
                 amount_welfare = tier_plan["welfare"]
 
-            amount_shares = tier_plan["shares"]
             amount_savings = tier_plan["savings"]
             if member.get("preferred_monthly_savings") is not None:
                 try:
@@ -4708,6 +4716,7 @@ class WealthbridgeDB:
                         amount_savings = pref_sav
                 except (ValueError, TypeError):
                     pass
+            amount_shares = self._calc_shares_10pct_ceil_500(amount_savings, min_floor=500.0)
 
             # Support voluntary member welfare increase if a permanent commitment was recorded
             cursor.execute("""
@@ -5151,16 +5160,8 @@ class WealthbridgeDB:
                 except (ValueError, TypeError):
                     min_share_amt = 500.0
 
-                ten_pct_shares = net_savings_pool * 0.10
-                if ten_pct_shares < min_share_amt:
-                    if net_savings_pool >= min_share_amt:
-                        alloc_shares = min_share_amt
-                    else:
-                        alloc_shares = net_savings_pool
-                else:
-                    alloc_shares = round(ten_pct_shares, 2)
-
-                alloc_shares = min(alloc_shares, net_savings_pool)
+                calc_shares = self._calc_shares_10pct_ceil_500(net_savings_pool, min_floor=min_share_amt)
+                alloc_shares = min(calc_shares, net_savings_pool)
                 alloc_savings = round(net_savings_pool - alloc_shares, 2)
             else:
                 alloc_shares = 0.0
