@@ -2490,7 +2490,7 @@ class WealthbridgeDB:
                 member_data.get("gender") or "MALE",
                 member_data["residential_address"].strip(),
                 member_data.get("identification_type") or "NIN",
-                (member_data.get("identification_number") or "").strip() or None,
+                (member_data.get("identification_number") or "").strip(),
                 member_data.get("employment_status") or "SALARY_EARNER",
                 member_data.get("employer_or_business_name") or "Self/Corporate",
                 Decimal(str(member_data.get("monthly_income_verified") or 0.00)),
