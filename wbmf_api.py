@@ -1428,24 +1428,13 @@ def record_contribution(payload: ContributionRequest, user: Dict[str, Any] = Dep
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/onboarding")
+@app.post("/api/onboarding", deprecated=True)
 def process_onboarding(payload: OnboardingRequest, user: Dict[str, Any] = Depends(require_permission("manage_members"))):
-    """
-    Processes statutory new member onboarding payments:
-    Entrance Fee (N5,000) + Passbook Fee (N2,000) + optional shares/first month.
-    Activates member to ACTIVE status.
-    """
-    res = db.activate_member_onboarding(
-        member_id=payload.member_id,
-        payment_method=payload.payment_method,
-        channel_ref=payload.channel_reference,
-        pay_shares_upfront=payload.pay_shares_upfront,
-        first_month_contribution=payload.first_month_contribution,
-        officer_id=user["id"]
+    """Deprecated legacy MySQL stored-procedure route. Use /api/register + /api/members/{id}/upload-registration-receipt + /api/admin/approve-member."""
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="Legacy /api/onboarding endpoint is deprecated. Use the 4-Gate Admission workflow (/api/admin/approve-member) and Remittance Console."
     )
-    if res["status"] != "SUCCESS":
-        raise HTTPException(status_code=400, detail=res["message"])
-    return res
 
 @app.get("/api/transactions")
 def get_transactions(

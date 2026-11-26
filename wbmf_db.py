@@ -2490,7 +2490,7 @@ class WealthbridgeDB:
                 member_data.get("gender") or "MALE",
                 member_data["residential_address"].strip(),
                 member_data.get("identification_type") or "NIN",
-                member_data.get("identification_number") or f"NIN-KYC-{next_num:03d}",
+                (member_data.get("identification_number") or "").strip() or None,
                 member_data.get("employment_status") or "SALARY_EARNER",
                 member_data.get("employer_or_business_name") or "Self/Corporate",
                 Decimal(str(member_data.get("monthly_income_verified") or 0.00)),
@@ -2652,10 +2652,10 @@ class WealthbridgeDB:
 
             gate_1_satisfied = (len(missing_biodata) == 0)
 
-            # Gate 2: National Identity (NIN & BVN Provided)
+            # Gate 2: National Identity (NIN & BVN Provided — reject synthetic placeholders)
             missing_identity = []
             id_num = str(member.get("identification_number") or "").strip()
-            if not (id_num and len(id_num) >= 8):
+            if not (id_num and len(id_num) >= 8 and not id_num.upper().startswith("NIN-KYC-")):
                 missing_identity.append("National Identity Number (NIN / National ID)")
 
             bvn_num = str(member.get("bvn") or "").strip()
@@ -2822,19 +2822,41 @@ class WealthbridgeDB:
 
     def reject_member_kyc(self, member_id: int, officer_id: int, reason: str) -> Dict[str, Any]:
         """GENERAL_SECRETARY action: Rejects or suspends invalid KYC application."""
+        clean_officer_id = self._clean_officer_id(officer_id)
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
+            cursor.execute("SELECT id, member_code, first_name, last_name, status FROM members WHERE id = %s;", (member_id,))
+            member = cursor.fetchone()
+            if not member:
+                raise ValueError("Target member record not found.")
+
             cursor.execute("""
                 UPDATE members 
                 SET status = 'SUSPENDED'
                 WHERE id = %s;
             """, (member_id,))
+            conn.commit()
+
+            self.log_audit_event(
+                user_id=clean_officer_id,
+                actor_name=f"General Secretary / Executive Admin #{clean_officer_id}",
+                actor_role="SECRETARIAT",
+                action="MEMBER_KYC_REJECTED",
+                resource_type="MEMBER",
+                resource_id=member["member_code"],
+                details_before={"status": member["status"]},
+                details_after={"status": "SUSPENDED", "reason": reason},
+                summary=f"Rejected/Suspended KYC application for {member['member_code']} ({member['first_name']} {member['last_name']}). Reason: {reason}"
+            )
             return {
                 "status": "SUCCESS",
                 "member_id": member_id,
                 "message": f"Application for Member ID {member_id} marked as SUSPENDED/REJECTED. Reason: {reason}"
             }
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             cursor.close()
             conn.close()
@@ -14715,70 +14737,71 @@ class WealthbridgeDB:
         action: str = "APPROVE",
         notes: str = None
     ) -> Dict[str, Any]:
-        """Confirmation of registration fee. Confirms payment status without premature member activation (Secretary retains admission authority)."""
+        """
+        Single-source-of-truth confirmation of registration fee:
+        Delegates APPROVAL to process_simplified_remittance(allocations={'registration_fee': ...})
+        so it posts the balanced GL journal (DR 1010 / CR 4010), marks any matching
+        manual_bank_payments row RECONCILED, and confirms registration_fee_paid=TRUE
+        without premature member activation (Secretary retains 4-gate admission authority).
+        """
         clean_officer_id = self._clean_officer_id(admin_id)
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
+        member = None
+        linked_pid = None
+        linked_amt = None
+        linked_ref = None
+        linked_date = None
+        linked_bank = "Polaris Bank Limited - 1140591312"
         try:
-            cursor.execute("SELECT id, member_code, first_name, last_name, email, status FROM members WHERE id = %s;", (member_id,))
+            cursor.execute("""
+                SELECT id, member_code, first_name, last_name, email, status,
+                       COALESCE(registration_fee_paid, FALSE) AS registration_fee_paid,
+                       registration_payment_reference, registration_paid_at
+                FROM members WHERE id = %s;
+            """, (member_id,))
             member = cursor.fetchone()
             if not member:
                 raise ValueError("Member not found.")
 
             clean_action = str(action).strip().upper()
             if clean_action == "APPROVE":
+                if member.get("registration_fee_paid"):
+                    return {
+                        "status": "SUCCESS",
+                        "member_id": member_id,
+                        "membership_status": member["status"],
+                        "registration_fee_paid": True,
+                        "verification_status": "CONFIRMED",
+                        "message": f"Registration payment is already confirmed for {member['first_name']} {member['last_name']} ({member['member_code']})."
+                    }
+
                 cursor.execute("""
-                    UPDATE members
-                    SET 
-                        registration_fee_paid = TRUE,
-                        registration_verification_status = 'CONFIRMED',
-                        registration_verified_by = %s
-                    WHERE id = %s;
-                """, (clean_officer_id, member_id))
-
-                # Record transaction in transactions table
-                cfg = self.get_system_config()
-                total_fee = float(cfg.get("REGISTRATION_FEE", 2000.00)) + float(cfg.get("PASSBOOK_FEE", 1000.00))
-                cursor.execute("""
-                    INSERT INTO transactions (
-                        transaction_ref, member_id, transaction_type, ledger_category, amount, 
-                        payment_method, channel_reference, narration, status, verified_by_officer_id, transaction_date
-                    ) VALUES (
-                        %s, %s, 'CREDIT', 'REGISTRATION_FEE', %s,
-                        'POLARIS_BANK_TRANSFER', %s, 'Statutory Entrance & Passbook/ID Fee - Verified',
-                        'VERIFIED', %s, CURRENT_DATE
-                    );
-                """, (f"TX-REG-{member['member_code']}-{int(time.time())}", member_id, Decimal(str(total_fee)), f"REG-FEE-{member['member_code']}", clean_officer_id))
-
-                conn.commit()
-
-                self.log_audit_event(
-                    user_id=clean_officer_id,
-                    actor_name="Treasury / Executive Admin",
-                    actor_role="TREASURY",
-                    action="REGISTRATION_FEE_VERIFIED",
-                    resource_type="MEMBER_ONBOARDING",
-                    resource_id=str(member_id),
-                    details_before={"registration_fee_paid": False},
-                    details_after={"registration_fee_paid": True, "verification_status": "CONFIRMED"},
-                    summary=f"Approved registration fee for {member['first_name']} {member['last_name']} ({member['member_code']}). Awaiting General Secretary KYC checklist."
-                )
-
-                return {
-                    "status": "SUCCESS",
-                    "member_id": member_id,
-                    "membership_status": member["status"],
-                    "registration_fee_paid": True,
-                    "verification_status": "CONFIRMED",
-                    "message": f"Registration payment confirmed for {member['first_name']} {member['last_name']} ({member['member_code']}). Cooperator remains in KYC queue for General Secretary 4-gate checklist verification."
-                }
+                    SELECT id, amount, payment_date, payment_reference, bank_name
+                    FROM manual_bank_payments
+                    WHERE member_id = %s AND status = 'PENDING_RECONCILIATION'
+                    ORDER BY id DESC LIMIT 1;
+                """, (member_id,))
+                mp = cursor.fetchone()
+                if mp:
+                    linked_pid = mp["id"]
+                    linked_amt = float(mp["amount"] or 0.0)
+                    linked_ref = mp.get("payment_reference")
+                    linked_date = str(mp["payment_date"])[:10] if mp.get("payment_date") else None
+                    if mp.get("bank_name"):
+                        linked_bank = mp["bank_name"]
             else:
                 cursor.execute("""
                     UPDATE members
-                    SET 
-                        registration_verification_status = 'REJECTED'
+                    SET registration_verification_status = 'REJECTED'
                     WHERE id = %s;
                 """, (member_id,))
+                cursor.execute("""
+                    UPDATE manual_bank_payments
+                    SET status = 'REJECTED'
+                    WHERE member_id = %s AND status = 'PENDING_RECONCILIATION'
+                      AND (narration ILIKE %s OR payment_reference = %s);
+                """, (member_id, "%Registration%", member.get("registration_payment_reference") or ""))
                 conn.commit()
                 return {
                     "status": "REJECTED",
@@ -14793,6 +14816,47 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+        # APPROVE: delegate to unified Treasury Remittance Engine for balanced GL + queue reconciliation
+        cfg = self.get_system_config()
+        default_fee = float(cfg.get("REGISTRATION_FEE", 2000.00)) + float(cfg.get("PASSBOOK_FEE", 1000.00))
+        fee_amount = linked_amt if (linked_amt and linked_amt > 0) else default_fee
+        pay_ref = (linked_ref or member.get("registration_payment_reference") or f"REG-FEE-{member['member_code']}").strip()
+        pay_date = linked_date or (str(member.get("registration_paid_at"))[:10] if member.get("registration_paid_at") else date.today().isoformat())
+
+        self.process_simplified_remittance(
+            member_id=member_id,
+            source=linked_bank,
+            transaction_type="CREDIT",
+            payment_date=pay_date,
+            total_amount=fee_amount,
+            payment_ref=pay_ref,
+            narration=notes or f"Statutory Entrance & Passbook/ID Fee — Verified ({member['member_code']})",
+            allocations={"registration_fee": fee_amount},
+            linked_payment_id=linked_pid,
+            officer_id=clean_officer_id,
+        )
+
+        self.log_audit_event(
+            user_id=clean_officer_id,
+            actor_name="Treasury / Executive Admin",
+            actor_role="TREASURY",
+            action="REGISTRATION_FEE_VERIFIED",
+            resource_type="MEMBER_ONBOARDING",
+            resource_id=str(member_id),
+            details_before={"registration_fee_paid": False},
+            details_after={"registration_fee_paid": True, "verification_status": "CONFIRMED", "linked_payment_id": linked_pid},
+            summary=f"Approved & GL-posted registration fee (NGN {fee_amount:,.2f}) for {member['first_name']} {member['last_name']} ({member['member_code']}). Awaiting General Secretary KYC checklist."
+        )
+
+        return {
+            "status": "SUCCESS",
+            "member_id": member_id,
+            "membership_status": member["status"],
+            "registration_fee_paid": True,
+            "verification_status": "CONFIRMED",
+            "message": f"Registration payment confirmed & posted to GL for {member['first_name']} {member['last_name']} ({member['member_code']}). Cooperator remains in KYC queue for General Secretary 4-gate checklist verification."
+        }
+
     def confirm_squad_registration_payment(
         self,
         member_id: int,
@@ -14803,7 +14867,7 @@ class WealthbridgeDB:
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
-            cursor.execute("SELECT id, member_code, first_name, last_name FROM members WHERE id = %s;", (member_id,))
+            cursor.execute("SELECT id, member_code, first_name, last_name, status FROM members WHERE id = %s;", (member_id,))
             member = cursor.fetchone()
             if not member:
                 raise ValueError("Member not found.")
@@ -14816,11 +14880,11 @@ class WealthbridgeDB:
                     registration_verification_status = 'CONFIRMED',
                     registration_payment_method = 'SQUAD_ONLINE',
                     registration_payment_reference = %s,
-                    registration_paid_at = NOW(),
-                    status = 'ACTIVE'
+                    registration_paid_at = NOW()
                 WHERE id = %s;
             """, (clean_ref, member_id))
 
+            amt_dec = Decimal(str(amount_paid or 3000.00)).quantize(Decimal("0.01"))
             cursor.execute("""
                 INSERT INTO transactions (
                     transaction_ref, member_id, transaction_type, ledger_category, amount, 
@@ -14830,7 +14894,22 @@ class WealthbridgeDB:
                     'ONLINE_GATEWAY', %s, 'Statutory Onboarding Fee (Squad Gateway Instant Checkout)',
                     'VERIFIED', CURRENT_DATE
                 );
-            """, (f"TX-SQ-{clean_ref}", member_id, Decimal(str(amount_paid)), clean_ref))
+            """, (f"TX-SQ-{clean_ref}", member_id, amt_dec, clean_ref))
+
+            self._post_journal_entry_with_cursor(
+                cursor=cursor,
+                entry_date=date.today(),
+                source_module="MEMBER_ONBOARDING",
+                source_reference=clean_ref,
+                narration=f"Squad Registration Fee ({member['member_code']} — {clean_ref})",
+                lines=[
+                    {"account_code": "1010", "line_type": "DEBIT", "amount": amt_dec, "memo": f"Squad Registration Inflow ({member['member_code']})"},
+                    {"account_code": "4010", "line_type": "CREDIT", "amount": amt_dec, "memo": f"Entrance & Passbook Fee Income ({member['member_code']})"},
+                ],
+                created_by=member_id,
+                approved_by=member_id,
+                status="POSTED",
+            )
 
             conn.commit()
 
@@ -14843,16 +14922,17 @@ class WealthbridgeDB:
                 resource_id=str(member_id),
                 details_before=None,
                 details_after={"reference": clean_ref, "amount": amount_paid},
-                summary=f"Instant Squad payment of NGN {amount_paid:,.2f} verified. Account activated."
+                summary=f"Instant Squad registration fee of NGN {amount_paid:,.2f} confirmed. Awaiting 4-gate KYC admission."
             )
 
+            curr_status = member.get("status") or "PENDING_KYC"
             return {
                 "status": "SUCCESS",
                 "member_id": member_id,
-                "membership_status": "ACTIVE",
+                "membership_status": curr_status,
                 "registration_fee_paid": True,
                 "verification_status": "CONFIRMED",
-                "message": "Payment verified instantly! Welcome to Wealthbridge Cooperative. Your account is fully active."
+                "message": "Registration fee verified! Please complete your KYC profile for General Secretary 4-gate admission."
             }
         except Exception:
             conn.rollback()
@@ -15869,8 +15949,7 @@ class WealthbridgeDB:
                                 UPDATE members
                                 SET registration_fee_paid = TRUE,
                                     registration_verification_status = 'CONFIRMED',
-                                    registration_verified_by = %s,
-                                    status = 'ACTIVE'
+                                    registration_verified_by = %s
                                 WHERE id = %s;
                             """, (officer_id_clean, member_id))
 
