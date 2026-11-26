@@ -485,3 +485,71 @@ SECTION 20: STATUTORY REPORTING, PERMANENT REMITTANCE REPLACEMENT & 10-TAB MASTE
   * Metric summary cards, auto-wrapping table cells, alternating row fills, and official
     executive sign-off endorsement blocks (President, Secretary, Treasurer).
 ================================================================================
+
+
+================================================================================
+SECTION 20: NOVEMBER 24-25, 2026 ENHANCEMENTS & ACCOUNTING CHANGELOG
+================================================================================
+
+1. MONTHLY CONTRIBUTION & DEDUCTION SCHEDULE & PAYMENT ADVICE FIXES (NOV 24)
+--------------------------------------------------------------------------------
+- Monthly Contribution & Deduction Schedule (Report 4):
+  * Implemented authentic monthly aggregation per member across all active ledgers
+    (Regular Savings, Share Capital, Welfare Pool, Admin Levies, Registration Fees,
+    Loan Repayments, Target Vaults) summed by member within the selected Month & Year.
+  * Added interactive Month & Year selectors and "Hide Zero Columns" toggle.
+- Onboarding, Receipt Upload & Test DVA Masking:
+  * Updated signup registration fee summary to reflect statutory NGN 3,000 onboarding.
+  * Added explicit Payment Date input to the new-member receipt upload form.
+  * Masked/blurred test GTSquad DVA numbers in UI and PDFs while in test mode so
+    members do not treat dummy accounts as live funding channels.
+- Payment Advice PDF & Billing Period Attribution:
+  * Fixed Payment Advice PDF export to display full cooperator name, unique member
+    code per member, authentic Unicode Naira symbol (NGN / Naira), and masked test DVA.
+  * Implemented strict billing-period attribution (separating October vs. November
+    dues and remittances) with an interactive billing period switcher.
+
+2. LOCAL POSTGRESQL SANDBOX & ISOLATION TOOLKIT (NOV 25)
+--------------------------------------------------------------------------------
+- Provisioned local PostgreSQL 18 sandbox database (`wealthbridge_sandbox` on
+  127.0.0.1:5432) replicated from live Supabase public schema.
+- Updated `wbmf_db.py` (`_resolve_pg_url`, `_parse_pg_creds`, `_get_pg_pool`) to
+  route to `LOCAL_DB_URL` with `sslmode=prefer` when `DB_ENGINE=local_sandbox`,
+  while keeping Render/production defaulting to Supabase (`sslmode=require`).
+- Added `sync_from_live.py` / `sync_from_live.bat`, `verify_sandbox.py` /
+  `test_sandbox.bat`, and `start_local_sandbox.bat` (with `.env` strictly git-ignored).
+
+3. LEDGER-DRIVEN REMITTANCE ENGINE, ADMIN GL, INTERNAL TRANSFERS & LOAN PDF (NOV 25)
+--------------------------------------------------------------------------------
+- Dynamic Remittance & Transaction Modal (`index.html`, `app.js`, `wbmf_api.py`, `wbmf_db.py`):
+  * Added searchable dropdowns (`filterRemitSelect`) across Member, Admin GL, Debit
+    Category, and Internal Transfer Source/Destination selectors.
+  * Debit Classification: Added `LOAN_DISBURSEMENT` (requires `APPROVED` loan),
+    `SAVINGS_WITHDRAWAL`, `TARGET_SAVINGS_WITHDRAWAL`, `WELFARE_WITHDRAWAL`,
+    `SHARE_CAPITAL_ADJUSTMENT`, and `OTHER_DEBIT`.
+  * Administrative GL Transactions: Added `Administrative Transaction` checkbox
+    hiding member selection and exposing Expense/Income/Suspense GL accounts
+    (seeded `4080` Admin Income, `5060` Logistics, `5070` Transportation, `5080`
+    Stationery & Printing, `5090` Communication, `5100` Office Expenses, plus
+    `2040` Unallocated Remittance Suspense).
+  * Suspense Parking & Clearing (`SUSPENSE_2040`): Unidentified Polaris inflows
+    can be parked to `2040` via Admin Credit and later cleared to a member's
+    Payment Advice Waterfall via `Clear from Unallocated Suspense (GL 2040)`
+    without double-counting Polaris Bank `1010`.
+  * Internal Transfers: Supports both Member Ledger-to-Ledger (e.g., Target Savings
+    -> Regular Savings, Regular Savings -> Loan Repayment) and Cooperative GL-to-GL
+    transfers with paired transaction references and zero fictitious bank cash flow.
+  * Member Biodata Payout Bank + Recoverable Bank Charges (`1035` / `4018`):
+    Displays member biodata bank details on Bank Debits and allows billing
+    CAMF/Stamp Duty/VAT/NIP to `DR 1035 / CR 4018` (and clearing via Payment Advice),
+    keeping `5010` clean for actual Polaris Bank statement entries.
+  * Linked Ledger Fee Rules (`ledger_fee_rules`): Allows attaching fee GL accounts
+    (e.g., `4015` Loan Form Fee) automatically to trigger debits like Loan
+    Disbursement, with Chart of Accounts UI management.
+  * Loan Offer & Repayment Schedule PDF (`/api/loans/{id}/offer-schedule/pdf`):
+    Generates an official PDF after approval detailing Form Fee, Principal,
+    Profit/Interest, Bank Charges, Total Payable, Tenure, 1st Installment,
+    Subsequent Installments, and monthly amortization schedule.
+  * Loan Appeals Desk Fix: Resolved wrapper-object parsing mismatch in
+    `loadExecutiveLoanAppeals()`.
+================================================================================

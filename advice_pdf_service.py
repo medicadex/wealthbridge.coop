@@ -572,3 +572,133 @@ class AdvicePdfService:
 
         doc.build(story)
         return buffer.getvalue()
+
+    @classmethod
+    def generate_loan_offer_schedule_pdf(cls, loan_data: Dict[str, Any]) -> bytes:
+        """
+        Generates an official Loan Offer & Repayment Schedule PDF after loan approval,
+        itemizing Loan Form Fee, Principal, Profit/Interest, Bank Charges, Total Payable,
+        Tenure, 1st Installment, Subsequent Installments, and monthly amortization schedule.
+        """
+        fn, bn = _ensure_advice_fonts()
+        buffer = io.BytesIO()
+        doc = SimpleDocTemplate(
+            buffer,
+            pagesize=letter,
+            leftMargin=36,
+            rightMargin=36,
+            topMargin=32,
+            bottomMargin=32
+        )
+        styles = getSampleStyleSheet()
+        c_navy = colors.HexColor("#0A192F")
+        c_gold = colors.HexColor("#B45309")
+        c_slate = colors.HexColor("#475569")
+        c_border = colors.HexColor("#CBD5E1")
+        c_bg_light = colors.HexColor("#F8FAFC")
+
+        s_title = ParagraphStyle("LoTitle", parent=styles["Normal"], fontName=bn, fontSize=13, leading=16, textColor=c_navy, alignment=1)
+        s_sub = ParagraphStyle("LoSub", parent=styles["Normal"], fontName=fn, fontSize=8.5, leading=11, textColor=c_slate, alignment=1)
+        s_banner = ParagraphStyle("LoBan", parent=styles["Normal"], fontName=bn, fontSize=10, leading=13, textColor=colors.white, alignment=1)
+        s_lbl = ParagraphStyle("LoLbl", parent=styles["Normal"], fontName=bn, fontSize=8, leading=10, textColor=c_slate)
+        s_val = ParagraphStyle("LoVal", parent=styles["Normal"], fontName=bn, fontSize=9, leading=11, textColor=c_navy)
+        s_th = ParagraphStyle("LoTh", parent=styles["Normal"], fontName=bn, fontSize=8.5, leading=10, textColor=colors.white)
+        s_td = ParagraphStyle("LoTd", parent=styles["Normal"], fontName=fn, fontSize=8.5, leading=10.5, textColor=c_navy)
+        s_td_r = ParagraphStyle("LoTdR", parent=styles["Normal"], fontName=fn, fontSize=8.5, leading=10.5, textColor=c_navy, alignment=2)
+        s_td_rb = ParagraphStyle("LoTdRB", parent=styles["Normal"], fontName=bn, fontSize=9, leading=11, textColor=c_navy, alignment=2)
+        s_note = ParagraphStyle("LoNote", parent=styles["Normal"], fontName=fn, fontSize=7.5, leading=10, textColor=c_slate)
+
+        story = [
+            Paragraph("WEALTHBRIDGE MULTIPURPOSE COOPERATIVE SOCIETY LIMITED", s_title),
+            Paragraph("Operating under Lagos State Cooperative Societies Law (Cap C15) &bull; Registered Secretariat: Odogunyan, Ikorodu, Lagos State", s_sub),
+            Paragraph("Official Secretariat Contact: <b>wealthbridge.coopsociety@gmail.com</b> &bull; Custody Banker: Polaris Bank Limited", s_sub),
+            Spacer(1, 8),
+        ]
+
+        ban_tbl = Table([[Paragraph("OFFICIAL LOAN OFFER &amp; REPAYMENT SCHEDULE", s_banner)]], colWidths=[540])
+        ban_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), c_navy),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        story.extend([ban_tbl, Spacer(1, 8)])
+
+        meta_rows = [
+            [Paragraph("BORROWER NAME:", s_lbl), Paragraph(str(loan_data.get("member_name") or "Cooperator"), s_val),
+             Paragraph("LOAN REFERENCE:", s_lbl), Paragraph(str(loan_data.get("loan_reference") or ""), s_val)],
+            [Paragraph("MEMBER CODE:", s_lbl), Paragraph(str(loan_data.get("member_code") or ""), s_val),
+             Paragraph("FACILITY PRODUCT:", s_lbl), Paragraph(str(loan_data.get("product_name") or "Cooperative Loan"), s_val)],
+            [Paragraph("APPROVAL DATE:", s_lbl), Paragraph(str(loan_data.get("approval_date") or loan_data.get("application_date") or ""), s_val),
+             Paragraph("FACILITY STATUS:", s_lbl), Paragraph(str(loan_data.get("status") or "APPROVED"), s_val)],
+        ]
+        meta_tbl = Table(meta_rows, colWidths=[110, 160, 110, 160])
+        meta_tbl.setStyle(TableStyle([
+            ("GRID", (0, 0), (-1, -1), 0.5, c_border),
+            ("BACKGROUND", (0, 0), (-1, -1), c_bg_light),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        story.extend([meta_tbl, Spacer(1, 10)])
+
+        # 8-Point Statutory Receivables Summary
+        summary_rows = [
+            [Paragraph("Statutory Loan &amp; Receivable Component", s_th), Paragraph("Amount / Terms", s_th)],
+            [Paragraph("a. Loan Form / Linked Admin Fee", s_td), Paragraph(cls.format_currency(loan_data.get("loan_form_fee", 0)), s_td_r)],
+            [Paragraph("b. Approved Principal Amount", s_td), Paragraph(cls.format_currency(loan_data.get("principal_amount", 0)), s_td_r)],
+            [Paragraph("c. Profit / Interest Applied", s_td), Paragraph(cls.format_currency(loan_data.get("admin_cost_fee", 0)), s_td_r)],
+            [Paragraph(f"d. Bank Transfer Charges ({loan_data.get('bank_charges_note', 'CAMF, Stamp Duty, VAT, NIP')})", s_td), Paragraph(cls.format_currency(loan_data.get("bank_charges_total", 0)), s_td_r)],
+            [Paragraph("<b>e. TOTAL AMOUNT PAYABLE</b>", s_val), Paragraph(cls.format_currency(loan_data.get("total_payable", 0)), s_td_rb)],
+            [Paragraph("f. Number of Payback Months", s_td), Paragraph(f"{int(loan_data.get('tenure_months', 1))} Months", s_td_r)],
+            [Paragraph("g. 1st Monthly Installment", s_td), Paragraph(cls.format_currency(loan_data.get("first_installment", 0)), s_td_r)],
+            [Paragraph("h. Subsequent Monthly Installments", s_td), Paragraph(cls.format_currency(loan_data.get("subsequent_installment", 0)), s_td_r)],
+        ]
+        sum_tbl = Table(summary_rows, colWidths=[370, 170])
+        sum_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), c_navy),
+            ("BACKGROUND", (0, 5), (-1, 5), colors.HexColor("#FEF3C7")),
+            ("GRID", (0, 0), (-1, -1), 0.5, c_border),
+            ("TOPPADDING", (0, 0), (-1, -1), 4.5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        story.extend([sum_tbl, Spacer(1, 10)])
+
+        # Month-by-Month Schedule Table
+        sched_rows = [[
+            Paragraph("Month", s_th),
+            Paragraph("Installment Due", s_th),
+            Paragraph("Cumulative Paid", s_th),
+            Paragraph("Remaining Balance", s_th),
+        ]]
+        for row in loan_data.get("schedule", []):
+            sched_rows.append([
+                Paragraph(f"Month {row['month']}", s_td),
+                Paragraph(cls.format_currency(row["installment"]), s_td_r),
+                Paragraph(cls.format_currency(row["cumulative"]), s_td_r),
+                Paragraph(cls.format_currency(row["remaining"]), s_td_r),
+            ])
+        sched_tbl = Table(sched_rows, colWidths=[110, 140, 145, 145])
+        sched_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), c_navy),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, c_bg_light]),
+            ("GRID", (0, 0), (-1, -1), 0.4, c_border),
+            ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        story.extend([sched_tbl, Spacer(1, 12)])
+
+        sig_data = [[
+            Paragraph("___________________________________<br/><b>Borrower Acceptance &amp; Signature</b><br/>Date: ______________________", s_note),
+            Paragraph("___________________________________<br/><b>Credit / Financial Secretary</b><br/>Wealthbridge Secretariat", s_note),
+            Paragraph(f"<b>OFFICIAL LOAN OFFER</b><br/>Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}<br/><b>wealthbridge.coopsociety@gmail.com</b>", s_note),
+        ]]
+        sig_tbl = Table(sig_data, colWidths=[180, 180, 180])
+        sig_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        story.append(sig_tbl)
+
+        doc.build(story)
+        return buffer.getvalue()

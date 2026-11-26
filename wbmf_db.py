@@ -1956,7 +1956,7 @@ class WealthbridgeDB:
                 m.bvn,
                 m.kyc_completion_percent,
                 m.contact_change_status,
-                m.passport_photo,
+                (m.passport_photo IS NOT NULL AND m.passport_photo != '') AS has_passport_photo,
                 m.status AS membership_status,
                 m.admission_date,
                 m.created_at,
@@ -4701,16 +4701,33 @@ class WealthbridgeDB:
                 if vol_welfare > amount_welfare:
                     amount_welfare = vol_welfare
 
-            # 3. Active Loan Amortization
+            # 3. Active Loan Amortization (simultaneously across ALL active loans)
             cursor.execute("""
                 SELECT id, monthly_installment, outstanding_balance
                 FROM loans
                 WHERE member_id = %s AND status = 'ACTIVE'
-                ORDER BY id DESC
-                LIMIT 1;
+                ORDER BY id ASC;
             """, (member_id,))
-            active_loan = cursor.fetchone()
-            amount_loan = float(active_loan["monthly_installment"]) if active_loan else 0.0
+            active_loans = cursor.fetchall() or []
+            amount_loan = 0.0
+            for aln in active_loans:
+                out_bal = float(aln.get("outstanding_balance") or 0.0)
+                if out_bal <= 0:
+                    continue
+                cursor.execute("""
+                    SELECT amount_due, amount_paid
+                    FROM loan_repayments
+                    WHERE loan_id = %s AND status IN ('PENDING', 'PARTIAL', 'OVERDUE')
+                    ORDER BY installment_number ASC
+                    LIMIT 1;
+                """, (aln["id"],))
+                next_inst = cursor.fetchone()
+                if next_inst:
+                    inst_due = max(0.0, float(next_inst["amount_due"] or 0.0) - float(next_inst["amount_paid"] or 0.0))
+                    amount_loan += min(inst_due, out_bal)
+                else:
+                    amount_loan += min(float(aln.get("monthly_installment") or 0.0), out_bal)
+            amount_loan = round(amount_loan, 2)
 
             # 4. Unpaid Disciplinary Fines
             cursor.execute("""
@@ -6914,6 +6931,135 @@ class WealthbridgeDB:
     # -------------------------------------------------------------------------
     # 15. MULTI-TIER LOAN GOVERNANCE, SEQUENTIAL APPROVALS & APPEALS
     # -------------------------------------------------------------------------
+    def _compute_loan_product_terms(
+        self,
+        cursor,
+        member_id: int,
+        product_id: int,
+        principal_amount: float,
+        tenure_months: int
+    ) -> Dict[str, Any]:
+        """Validates member eligibility, product limits, and computes unified loan fees & installments."""
+        if principal_amount <= 0:
+            raise ValueError("Loan principal amount must be greater than zero.")
+
+        cursor.execute(
+            "SELECT id, member_code, first_name, last_name, status, admission_date, created_at FROM members WHERE id = %s;",
+            (member_id,)
+        )
+        member = cursor.fetchone()
+        if not member:
+            raise ValueError("Member not found.")
+        if member.get("status") not in ("ACTIVE", "APPROVED"):
+            raise ValueError("Only active members in good standing may apply for financing.")
+
+        active_flag = "TRUE" if self.is_postgres else "1"
+        cursor.execute(f"SELECT * FROM loan_products WHERE id = %s AND is_active = {active_flag};", (product_id or 1,))
+        product = cursor.fetchone()
+        if not product:
+            cursor.execute("SELECT * FROM loan_products WHERE id = 1;")
+            product = cursor.fetchone()
+            if not product:
+                raise ValueError(f"Loan product {product_id} is unavailable.")
+
+        # Enforce minimum membership duration (months)
+        min_mem_months = int(product.get("min_membership_months") or 0)
+        if min_mem_months > 0:
+            join_dt = member.get("admission_date") or member.get("created_at")
+            if join_dt:
+                if isinstance(join_dt, datetime):
+                    join_d = join_dt.date()
+                elif isinstance(join_dt, date):
+                    join_d = join_dt
+                else:
+                    join_d = datetime.strptime(str(join_dt)[:10], "%Y-%m-%d").date()
+                today_d = date.today()
+                months_elapsed = (today_d.year - join_d.year) * 12 + (today_d.month - join_d.month)
+                if today_d.day < join_d.day:
+                    months_elapsed -= 1
+                if months_elapsed < min_mem_months:
+                    raise ValueError(
+                        f"{product['product_name']} requires at least {min_mem_months} month(s) of membership "
+                        f"(current tenure: {max(0, months_elapsed)} month(s))."
+                    )
+
+        multiplier = Decimal(str(product.get("max_multiplier_of_savings") if product.get("max_multiplier_of_savings") is not None else 2.0))
+        ceiling = Decimal(str(product.get("max_principal_ceiling") or 5000000.00))
+        profit_pct = Decimal(str(product.get("admin_cost_fee_percent") or 0.00)) / Decimal("100.00")
+        raw_form_fee = product.get("form_fee") if product.get("form_fee") is not None else product.get("application_fee")
+        form_fee = Decimal(str(raw_form_fee)) if raw_form_fee is not None else Decimal("1000.00")
+        min_tenure = int(product.get("min_tenure_months") or 1)
+        max_tenure = int(product.get("max_tenure_months") or 24)
+
+        if tenure_months < min_tenure or tenure_months > max_tenure:
+            raise ValueError(f"Tenure must be between {min_tenure} and {max_tenure} months for {product['product_name']}.")
+
+        cursor.execute("SELECT total_balance FROM savings_accounts WHERE member_id = %s;", (member_id,))
+        savings = cursor.fetchone()
+        savings_bal = Decimal(str(savings["total_balance"])) if savings else Decimal("0.00")
+
+        if savings_bal <= Decimal("0.00") and multiplier > 0:
+            raise ValueError("Cooperator must hold an active savings balance (> NGN 0.00) before qualifying for financing.")
+
+        max_borrowing_limit = savings_bal * multiplier
+        principal_dec = Decimal(str(principal_amount))
+        if multiplier > 0 and principal_dec > max_borrowing_limit:
+            raise ValueError(
+                f"Requested amount (NGN {principal_dec:,.2f}) exceeds {multiplier}x savings borrowing capacity "
+                f"(NGN {max_borrowing_limit:,.2f})."
+            )
+        if principal_dec > ceiling:
+            raise ValueError(
+                f"Requested amount (NGN {principal_dec:,.2f}) exceeds the statutory limit of NGN {ceiling:,.2f} for {product['product_name']}."
+            )
+
+        profit_fee = round(principal_dec * profit_pct, 2)
+        admin_fee = form_fee + profit_fee
+        total_payable = principal_dec + admin_fee
+        monthly_inst = round(principal_dec / Decimal(str(tenure_months)), 2)
+
+        return {
+            "member": member,
+            "product": product,
+            "principal_dec": principal_dec,
+            "form_fee": form_fee,
+            "profit_fee": profit_fee,
+            "admin_fee": admin_fee,
+            "total_payable": total_payable,
+            "monthly_inst": monthly_inst,
+        }
+
+    def _release_loan_guarantor_liens(
+        self,
+        cursor,
+        loan_id: int,
+        new_guarantor_status: Optional[str] = None
+    ) -> None:
+        """Releases any encumbered savings liens held by guarantors on a loan."""
+        cursor.execute(
+            "SELECT id, guarantor_member_id, lien_encumbered_amount, status FROM loan_guarantors WHERE loan_id = %s FOR UPDATE;",
+            (loan_id,)
+        )
+        rows = cursor.fetchall() or []
+        for gr in rows:
+            lien_amt = Decimal(str(gr.get("lien_encumbered_amount") or 0.0))
+            if lien_amt > Decimal("0.00"):
+                cursor.execute("""
+                    UPDATE savings_accounts
+                    SET encumbered_balance = GREATEST(0.00, encumbered_balance - %s)
+                    WHERE member_id = %s;
+                """, (lien_amt, gr["guarantor_member_id"]))
+                cursor.execute(
+                    "UPDATE loan_guarantors SET lien_encumbered_amount = 0.00 WHERE id = %s;",
+                    (gr["id"],)
+                )
+        if new_guarantor_status:
+            cursor.execute("""
+                UPDATE loan_guarantors
+                SET status = %s
+                WHERE loan_id = %s AND status IN ('PENDING_CONSENT', 'PENDING', 'ACCEPTED');
+            """, (new_guarantor_status, loan_id))
+
     def apply_for_loan(
         self,
         member_id: int,
@@ -6925,77 +7071,18 @@ class WealthbridgeDB:
     ) -> Dict[str, Any]:
         """
         Submits a new loan application into the Multi-Tier Sequential Governance Pipeline:
-        Starts at Stage 1 (CREDIT_COMMITTEE, 0% approved).
-        Attaches guarantor co-signers with designated guaranteed amounts.
+        Starts at GUARANTOR_CONSENT (if guarantors attached) or Stage 1 CREDIT_COMMITTEE (0%).
         """
-        if principal_amount <= 0:
-            raise ValueError("Loan principal amount must be greater than zero.")
-
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
-            cursor.execute("SELECT id, member_code, first_name, last_name, status FROM members WHERE id = %s;", (member_id,))
-            member = cursor.fetchone()
-            if not member:
-                raise ValueError("Member not found.")
-            if member.get("status") not in ("ACTIVE", "APPROVED"):
-                raise ValueError("Only active members in good standing may apply for financing.")
-
-            # Retrieve product terms from loan_products
-            cursor.execute("SELECT * FROM loan_products WHERE id = %s AND is_active = 1;", (product_id or 1,))
-            product = cursor.fetchone()
-            if not product:
-                # Fallback to ID 1
-                cursor.execute("SELECT * FROM loan_products WHERE id = 1;")
-                product = cursor.fetchone()
-                if not product:
-                    raise ValueError(f"Loan product {product_id} is unavailable.")
-
-            multiplier = Decimal(str(product.get("max_multiplier_of_savings") or 2.0))
-            ceiling = Decimal(str(product.get("max_principal_ceiling") or 5000000.00))
-            fee_pct = Decimal(str(product.get("admin_cost_fee_percent") or 2.50)) / Decimal("100.00")
-            min_tenure = int(product.get("min_tenure_months") or 1)
-            max_tenure = int(product.get("max_tenure_months") or 24)
-
-            if tenure_months < min_tenure or tenure_months > max_tenure:
-                raise ValueError(f"Tenure must be between {min_tenure} and {max_tenure} months for {product['product_name']}.")
-
-            cursor.execute("SELECT total_balance FROM savings_accounts WHERE member_id = %s;", (member_id,))
-            savings = cursor.fetchone()
-            savings_bal = Decimal(str(savings["total_balance"])) if savings else Decimal("0.00")
-            
-            # Strict Underwriting: Cooperator must hold active savings before qualifying for loans
-            if savings_bal <= Decimal("0.00") and multiplier > 0:
-                raise ValueError("Cooperator must hold an active savings balance (> NGN 0.00) before qualifying for financing.")
-
-            max_borrowing_limit = savings_bal * multiplier
-            principal_dec = Decimal(str(principal_amount))
-            if multiplier > 0 and principal_dec > max_borrowing_limit:
-                raise ValueError(
-                    f"Requested amount (NGN {principal_dec:,.2f}) exceeds {multiplier}x savings borrowing capacity "
-                    f"(NGN {max_borrowing_limit:,.2f})."
-                )
-            if principal_dec > ceiling:
-                raise ValueError(
-                    f"Requested amount (NGN {principal_dec:,.2f}) exceeds the statutory limit of NGN {ceiling:,.2f} for {product['product_name']}."
-                )
-
-            # Statutory 4-Part Loan Charges:
-            # 1. Loan Application Fee = NGN 1,000 flat (editable/configurable)
-            # 2. Current Account Maintenance Charge (CAM) = 0.1% of principal
-            # 3. Stamp Duty = NGN 50 flat
-            # 4. VAT on CAM & Stamp Duty = 7.5% of (CAM + Stamp Duty)
-            loan_app_fee = Decimal(str(product.get("application_fee") or 1000.00))
-            cam_charge = round(principal_dec * Decimal("0.001"), 2)
-            stamp_duty = Decimal("50.00")
-            vat_charge = round((cam_charge + stamp_duty) * Decimal("0.075"), 2)
-            total_statutory_charges = loan_app_fee + cam_charge + stamp_duty + vat_charge
-
-            # Capitalized into principal but frontloaded 100% into the 1st installment
-            total_payable = principal_dec + total_statutory_charges
-            monthly_principal_inst = round(principal_dec / Decimal(str(tenure_months)), 2)
-            monthly_inst = monthly_principal_inst
-            admin_fee = total_statutory_charges
+            terms = self._compute_loan_product_terms(cursor, member_id, product_id, principal_amount, tenure_months)
+            member = terms["member"]
+            product = terms["product"]
+            principal_dec = terms["principal_dec"]
+            admin_fee = terms["admin_fee"]
+            total_payable = terms["total_payable"]
+            monthly_inst = terms["monthly_inst"]
 
             ref = f"L-WMC-{datetime.now().year}-{secrets.token_hex(4).upper()}"
 
@@ -7232,6 +7319,41 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+    def _generate_loan_repayment_schedule(self, cursor, loan: Dict[str, Any], anchor_date: date) -> None:
+        """Generates or refreshes the monthly loan_repayments schedule anchored to anchor_date."""
+        loan_id = loan["id"]
+        tenure = max(1, int(loan.get("tenure_months") or 1))
+        total_payable = Decimal(str(loan.get("total_amount_payable") or loan.get("principal_amount") or 0))
+        stat_charges = Decimal(str(loan.get("admin_cost_fee") or 0.00))
+        principal_portion = round(Decimal(str(loan["principal_amount"])) / Decimal(str(tenure)), 2)
+
+        cursor.execute("DELETE FROM loan_repayments WHERE loan_id = %s;", (loan_id,))
+        accumulated = Decimal("0.00")
+        for i in range(1, tenure + 1):
+            m_idx = anchor_date.month + i
+            y_off = (m_idx - 1) // 12
+            month_val = ((m_idx - 1) % 12) + 1
+            year_val = anchor_date.year + y_off
+            due_d = date(year_val, month_val, min(anchor_date.day, 28))
+
+            if i == 1:
+                due_amt = principal_portion + stat_charges
+                accumulated += due_amt
+            elif i == tenure:
+                due_amt = total_payable - accumulated
+            else:
+                due_amt = principal_portion
+                accumulated += due_amt
+
+            cursor.execute("""
+                INSERT INTO loan_repayments (
+                    loan_id, installment_number, due_date,
+                    amount_due, amount_paid, status
+                ) VALUES (
+                    %s, %s, %s, %s, 0.00, 'PENDING'
+                );
+            """, (loan_id, i, due_d, due_amt))
+
     def review_loan_application(
         self,
         loan_id: int,
@@ -7284,6 +7406,8 @@ class WealthbridgeDB:
             is_pres = bool(is_president_override)
             if is_pres and officer_role not in ("PRESIDENT", "SUPER_ADMIN"):
                 raise ValueError("Only the President or Super Admin can execute a presidential superior override.")
+            if is_pres and current_stage == "GUARANTOR_CONSENT":
+                raise ValueError("Cannot execute Presidential Override while peer guarantor digital consents are still pending.")
 
             if action == "DECLINE":
                 if not comments or len(comments.strip()) < 5:
@@ -7299,6 +7423,8 @@ class WealthbridgeDB:
                         updated_at = NOW()
                     WHERE id = %s;
                 """, (comments.strip(), officer_id, officer_role, loan_id))
+
+                self._release_loan_guarantor_liens(cursor, loan_id, new_guarantor_status="REVOKED")
 
                 cursor.execute("""
                     INSERT INTO loan_approval_steps (
@@ -7337,14 +7463,14 @@ class WealthbridgeDB:
             new_stage = current_stage
             new_pct = loan["approval_level_percent"]
             new_status = "PENDING"
-            is_disbursed = False
+            is_final_approved = False
             step_name = current_stage
 
             if is_pres:
                 new_pct = 100
-                new_stage = "DISBURSED"
-                new_status = "ACTIVE"
-                is_disbursed = True
+                new_stage = "APPROVED"
+                new_status = "APPROVED"
+                is_final_approved = True
                 step_name = "PRESIDENTIAL_OVERRIDE"
                 override_flag = True
             elif current_stage == "CREDIT_COMMITTEE":
@@ -7359,14 +7485,14 @@ class WealthbridgeDB:
                 override_flag = False
             elif current_stage == "TREASURER":
                 new_pct = 100
-                new_stage = "DISBURSED"
-                new_status = "ACTIVE"
-                is_disbursed = True
+                new_stage = "APPROVED"
+                new_status = "APPROVED"
+                is_final_approved = True
                 override_flag = False
             else:
                 raise ValueError(f"Invalid approval stage: {current_stage}")
 
-            if is_disbursed:
+            if is_final_approved:
                 cursor.execute("""
                     UPDATE loans
                     SET 
@@ -7375,97 +7501,11 @@ class WealthbridgeDB:
                         status = %s,
                         presidential_override = %s,
                         approval_date = CURDATE(),
-                        disbursement_date = CURDATE(),
-                        maturity_date = DATE_ADD(CURDATE(), INTERVAL %s MONTH),
-                        next_due_date = DATE_ADD(CURDATE(), INTERVAL 1 MONTH),
                         updated_at = NOW()
                     WHERE id = %s;
-                """, (new_pct, new_stage, new_status, override_flag, loan["tenure_months"], loan_id))
+                """, (new_pct, new_stage, new_status, override_flag, loan_id))
 
-                tenure = loan["tenure_months"]
-                total_payable = Decimal(str(loan["total_amount_payable"]))
-                inst_amount = Decimal(str(loan["monthly_installment"]))
-                today = date.today()
-
-                cursor.execute("DELETE FROM loan_repayments WHERE loan_id = %s;", (loan_id,))
-
-                # Statutory schedule: Frontload 100% of capitalized charges into Month 1
-                stat_charges = Decimal(str(loan.get("admin_cost_fee") or 0.00))
-                principal_portion = round(Decimal(str(loan["principal_amount"])) / Decimal(str(tenure)), 2)
-                accumulated = Decimal("0.00")
-                for i in range(1, tenure + 1):
-                    m_idx = today.month + i
-                    y_off = (m_idx - 1) // 12
-                    month_val = ((m_idx - 1) % 12) + 1
-                    year_val = today.year + y_off
-                    due_d = date(year_val, month_val, min(today.day, 28))
-
-                    if i == 1:
-                        # 1st installment includes Month 1 principal + 100% statutory charges
-                        due_amt = principal_portion + stat_charges
-                        accumulated += due_amt
-                    elif i == tenure:
-                        due_amt = total_payable - accumulated
-                    else:
-                        due_amt = principal_portion
-                        accumulated += due_amt
-
-                    cursor.execute("""
-                        INSERT INTO loan_repayments (
-                            loan_id, installment_number, due_date,
-                            amount_due, amount_paid, status
-                        ) VALUES (
-                            %s, %s, %s, %s, 0.00, 'PENDING'
-                        );
-                    """, (loan_id, i, due_d, due_amt))
-
-                t_ref = f"DISB-{loan['loan_reference']}"
-                p_amt = Decimal(str(loan["principal_amount"]))
-                chg = self.calculate_bank_debit_charges(p_amt)
-                tot_chg = Decimal(str(chg["total_bank_charges"]))
-                chg_bearer = chg["charges_bearer"]
-                camf_val = Decimal(str(chg["camf_amount"]))
-                stamp_val = Decimal(str(chg["stamp_duty_amount"]))
-                vat_val = Decimal(str(chg["vat_amount"]))
-                trf_val = Decimal(str(chg["transfer_fee"]))
-
-                disb_narr = (
-                    f"Loan disbursement for {loan['loan_reference']} via Polaris Bank. "
-                    f"Bank Debit Charges: NGN {tot_chg:,.2f} (CAMF 0.1%: NGN {camf_val:,.2f}, Stamp Duty: NGN {stamp_val:,.2f}, VAT: NGN {vat_val:,.2f}, NIP: NGN {trf_val:,.2f}) borne by {chg_bearer}."
-                )
-
-                cursor.execute("""
-                    INSERT INTO transactions (
-                        transaction_ref, member_id, transaction_type, ledger_category,
-                        amount, payment_method, narration, status,
-                        verified_by_officer_id, transaction_date
-                    ) VALUES (
-                        %s, %s, 'DEBIT', 'LOAN_DISBURSEMENT',
-                        %s, 'POLARIS_BANK_TRANSFER', %s, 'VERIFIED',
-                        %s, CURDATE()
-                    );
-                """, (t_ref, loan["member_id"], p_amt, disb_narr[:500], officer_id))
-
-                je_lines = [
-                    {"account_code": "1030", "line_type": "DEBIT", "amount": p_amt, "memo": f"Member Loan Principal Facilities Receivable ({loan['loan_reference']})"}
-                ]
-                if chg_bearer == "SOCIETY" and tot_chg > 0:
-                    je_lines.append({"account_code": "5010", "line_type": "DEBIT", "amount": tot_chg, "memo": f"Polaris Bank CAMF/Stamp Duty/VAT on Loan Disbursement ({loan['loan_reference']})"})
-                    je_lines.append({"account_code": "1010", "line_type": "CREDIT", "amount": p_amt + tot_chg, "memo": f"Gross Outflow from Polaris Escrow ({loan['loan_reference']})"})
-                else:
-                    je_lines.append({"account_code": "1010", "line_type": "CREDIT", "amount": p_amt, "memo": f"Disbursement payout via Polaris Bank Escrow ({loan['loan_reference']})"})
-
-                self._post_journal_entry_with_cursor(
-                    cursor=cursor,
-                    entry_date=date.today(),
-                    source_module='LOAN_DISBURSEMENT',
-                    source_reference=t_ref,
-                    narration=f"Loan Facility Disbursement for {loan['loan_reference']}",
-                    lines=je_lines,
-                    created_by=officer_id,
-                    approved_by=officer_id,
-                    status='POSTED'
-                )
+                self._generate_loan_repayment_schedule(cursor, loan, date.today())
 
             else:
                 cursor.execute("""
@@ -7503,7 +7543,7 @@ class WealthbridgeDB:
                 resource_id=str(loan_id),
                 details_before={"percent": loan["approval_level_percent"], "stage": current_stage},
                 details_after={"percent": new_pct, "stage": new_stage, "status": new_status},
-                summary=f"{'Presidential Override: 100% disbursed' if override_flag else f'Approved to {new_pct}%'} on loan {loan['loan_reference']}."
+                summary=f"{'Presidential Override: 100% approved for disbursement' if override_flag else f'Approved to {new_pct}%'} on loan {loan['loan_reference']}."
             )
 
             return {
@@ -7512,9 +7552,10 @@ class WealthbridgeDB:
                 "approval_level_percent": new_pct,
                 "current_approval_stage": new_stage,
                 "loan_status": new_status,
-                "is_disbursed": is_disbursed,
+                "is_approved": is_final_approved,
+                "is_disbursed": False,
                 "presidential_override": override_flag,
-                "message": "Loan successfully disbursed!" if is_disbursed else f"Approval stage completed. Progress is now {new_pct}%."
+                "message": "Loan approved (100%)! Ready for disbursement in the Remittance Console." if is_final_approved else f"Approval stage completed. Progress is now {new_pct}%."
             }
         except Exception:
             conn.rollback()
@@ -7738,25 +7779,130 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
-    def get_active_loan_products(self) -> List[Dict[str, Any]]:
-        """Retrieves all statutory loan products configured in the bye-laws."""
+    def get_active_loan_products(self, include_inactive: bool = False) -> List[Dict[str, Any]]:
+        """Retrieves statutory loan products configured in the bye-laws."""
+        self.ensure_remittance_gl_readiness()
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
-            cursor.execute("""
+            active_clause = "" if include_inactive else ("WHERE is_active = TRUE" if self.is_postgres else "WHERE is_active = 1")
+            cursor.execute(f"""
                 SELECT id, product_name, product_code, description, min_membership_months,
                        max_multiplier_of_savings, max_principal_ceiling, admin_cost_fee_percent,
+                       COALESCE(form_fee, 1000.00) AS form_fee,
                        min_tenure_months, max_tenure_months, is_active
                 FROM loan_products
-                WHERE is_active = 1
+                {active_clause}
                 ORDER BY id ASC;
             """)
             products = cursor.fetchall()
             for p in products:
-                p["max_multiplier_of_savings"] = float(p["max_multiplier_of_savings"])
-                p["max_principal_ceiling"] = float(p["max_principal_ceiling"])
-                p["admin_cost_fee_percent"] = float(p["admin_cost_fee_percent"])
+                p["max_multiplier_of_savings"] = float(p["max_multiplier_of_savings"] or 0.0)
+                p["max_principal_ceiling"] = float(p["max_principal_ceiling"] or 0.0)
+                p["admin_cost_fee_percent"] = float(p["admin_cost_fee_percent"] or 0.0)
+                p["form_fee"] = float(p["form_fee"] if p.get("form_fee") is not None else 1000.0)
+                p["min_membership_months"] = int(p.get("min_membership_months") or 0)
+                p["min_tenure_months"] = int(p.get("min_tenure_months") or 1)
+                p["max_tenure_months"] = int(p.get("max_tenure_months") or 12)
+                p["is_active"] = bool(p.get("is_active"))
             return products
+        finally:
+            cursor.close()
+            conn.close()
+
+    def create_loan_product(
+        self,
+        product_name: str,
+        product_code: str,
+        min_membership_months: int = 0,
+        max_multiplier_of_savings: float = 2.0,
+        max_principal_ceiling: float = 5000000.0,
+        admin_cost_fee_percent: float = 0.0,
+        form_fee: float = 1000.0,
+        min_tenure_months: int = 1,
+        max_tenure_months: int = 12,
+        is_active: bool = True,
+        description: str = ""
+    ) -> Dict[str, Any]:
+        """Creates a new loan product in loan_products."""
+        self.ensure_remittance_gl_readiness()
+        if min_tenure_months < 1 or max_tenure_months < min_tenure_months:
+            raise ValueError("Max tenure must be >= Min tenure (and >= 1 month).")
+        code = product_code.strip().upper().replace(" ", "_")
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT id FROM loan_products WHERE UPPER(product_code) = %s;", (code,))
+            if cursor.fetchone():
+                raise ValueError(f"Loan product code '{code}' already exists.")
+            cursor.execute("""
+                INSERT INTO loan_products (
+                    product_name, product_code, description, min_membership_months,
+                    max_multiplier_of_savings, max_principal_ceiling, admin_cost_fee_percent,
+                    form_fee, min_tenure_months, max_tenure_months, is_active
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id;
+            """, (
+                product_name.strip(), code, description.strip() or product_name.strip(),
+                int(min_membership_months), Decimal(str(max_multiplier_of_savings)),
+                Decimal(str(max_principal_ceiling)), Decimal(str(admin_cost_fee_percent)),
+                Decimal(str(form_fee)), int(min_tenure_months), int(max_tenure_months), bool(is_active)
+            ))
+            pid = cursor.fetchone()["id"]
+            conn.commit()
+            return {"status": "success", "id": pid, "message": f"Loan product '{product_name}' ({code}) created."}
+        finally:
+            cursor.close()
+            conn.close()
+
+    def update_loan_product(
+        self,
+        product_id: int,
+        product_name: str,
+        product_code: str,
+        min_membership_months: int = 0,
+        max_multiplier_of_savings: float = 2.0,
+        max_principal_ceiling: float = 5000000.0,
+        admin_cost_fee_percent: float = 0.0,
+        form_fee: float = 1000.0,
+        min_tenure_months: int = 1,
+        max_tenure_months: int = 12,
+        is_active: bool = True,
+        description: str = ""
+    ) -> Dict[str, Any]:
+        """Updates an existing loan product's parameters."""
+        self.ensure_remittance_gl_readiness()
+        if min_tenure_months < 1 or max_tenure_months < min_tenure_months:
+            raise ValueError("Max tenure must be >= Min tenure (and >= 1 month).")
+        code = product_code.strip().upper().replace(" ", "_")
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT id FROM loan_products WHERE id = %s;", (product_id,))
+            if not cursor.fetchone():
+                raise ValueError(f"Loan product ID {product_id} not found.")
+            cursor.execute("""
+                UPDATE loan_products
+                SET product_name = %s,
+                    product_code = %s,
+                    description = %s,
+                    min_membership_months = %s,
+                    max_multiplier_of_savings = %s,
+                    max_principal_ceiling = %s,
+                    admin_cost_fee_percent = %s,
+                    form_fee = %s,
+                    min_tenure_months = %s,
+                    max_tenure_months = %s,
+                    is_active = %s
+                WHERE id = %s;
+            """, (
+                product_name.strip(), code, description.strip() or product_name.strip(),
+                int(min_membership_months), Decimal(str(max_multiplier_of_savings)),
+                Decimal(str(max_principal_ceiling)), Decimal(str(admin_cost_fee_percent)),
+                Decimal(str(form_fee)), int(min_tenure_months), int(max_tenure_months), bool(is_active), product_id
+            ))
+            conn.commit()
+            return {"status": "success", "id": product_id, "message": f"Loan product '{product_name}' updated."}
         finally:
             cursor.close()
             conn.close()
@@ -7823,12 +7969,8 @@ class WealthbridgeDB:
                 SET status = 'CANCELLED', current_approval_stage = 'CANCELLED'
                 WHERE id = %s;
             """, (loan_id,))
-            
-            cursor.execute("""
-                UPDATE loan_guarantors 
-                SET status = 'REVOKED'
-                WHERE loan_id = %s AND status = 'PENDING';
-            """, (loan_id,))
+
+            self._release_loan_guarantor_liens(cursor, loan_id, new_guarantor_status="REVOKED")
             
             conn.commit()
             return {"status": "SUCCESS", "message": "Loan application successfully cancelled."}
@@ -7871,45 +8013,17 @@ class WealthbridgeDB:
             status = loan.get("status")
             pct = int(loan.get("approval_level_percent") or 0)
             
-            if status in ("ACTIVE", "COMPLETED"):
-                raise ValueError("Cannot modify an active or completed loan.")
+            if status in ("ACTIVE", "COMPLETED", "APPROVED"):
+                raise ValueError("Cannot modify an approved, active, or completed loan.")
             if status != "DECLINED" and pct >= 33:
                 raise ValueError("Loan request has already passed committee approval (33% or higher) and cannot be modified unless declined.")
-            
-            if principal_amount <= 0:
-                raise ValueError("Loan principal amount must be greater than zero.")
-            
-            cursor.execute("SELECT * FROM loan_products WHERE id = %s AND is_active = 1;", (product_id or 1,))
-            product = cursor.fetchone()
-            if not product:
-                cursor.execute("SELECT * FROM loan_products WHERE id = 1;")
-                product = cursor.fetchone()
-                if not product:
-                    raise ValueError(f"Loan product {product_id} is unavailable.")
 
-            multiplier = Decimal(str(product.get("max_multiplier_of_savings") or 2.0))
-            ceiling = Decimal(str(product.get("max_principal_ceiling") or 5000000.00))
-            fee_pct = Decimal(str(product.get("admin_cost_fee_percent") or 2.50)) / Decimal("100.00")
-            min_tenure = int(product.get("min_tenure_months") or 1)
-            max_tenure = int(product.get("max_tenure_months") or 24)
-
-            if tenure_months < min_tenure or tenure_months > max_tenure:
-                raise ValueError(f"Tenure must be between {min_tenure} and {max_tenure} months for {product['product_name']}.")
-
-            cursor.execute("SELECT total_balance FROM savings_accounts WHERE member_id = %s;", (member_id,))
-            savings = cursor.fetchone()
-            savings_bal = Decimal(str(savings["total_balance"])) if savings else Decimal("0.00")
-            max_borrowing_limit = savings_bal * multiplier
-
-            principal_dec = Decimal(str(principal_amount))
-            if principal_dec > max_borrowing_limit and max_borrowing_limit > 0 and multiplier > 0:
-                raise ValueError(f"Requested amount (NGN {principal_dec:,.2f}) exceeds {multiplier}x savings borrowing capacity.")
-            if principal_dec > ceiling:
-                raise ValueError(f"Requested amount (NGN {principal_dec:,.2f}) exceeds statutory limit of NGN {ceiling:,.2f}.")
-
-            admin_fee = round(principal_dec * fee_pct, 2)
-            total_payable = principal_dec + admin_fee
-            monthly_inst = round(total_payable / Decimal(str(tenure_months)), 2)
+            terms = self._compute_loan_product_terms(cursor, member_id, product_id, principal_amount, tenure_months)
+            product = terms["product"]
+            principal_dec = terms["principal_dec"]
+            admin_fee = terms["admin_fee"]
+            total_payable = terms["total_payable"]
+            monthly_inst = terms["monthly_inst"]
 
             has_guarantors = bool(guarantors and any(int(g.get("guarantor_member_id") or g.get("member_id") or 0) > 0 for g in guarantors))
             initial_stage = "GUARANTOR_CONSENT" if has_guarantors else "CREDIT_COMMITTEE"
@@ -7937,6 +8051,7 @@ class WealthbridgeDB:
             ))
 
             if guarantors is not None:
+                self._release_loan_guarantor_liens(cursor, loan_id)
                 cursor.execute("DELETE FROM loan_guarantors WHERE loan_id = %s;", (loan_id,))
                 for g in guarantors:
                     g_member_id = int(g.get("guarantor_member_id") or g.get("member_id") or 0)
@@ -9983,12 +10098,20 @@ class WealthbridgeDB:
                 }
 
             else:
-                # DECLINE
+                # DECLINE: mark this guarantor DECLINED, release any accepted peer liens, and mark loan DECLINED for applicant revision
                 cursor.execute("""
                     UPDATE loan_guarantors 
                     SET status = 'DECLINED'
                     WHERE id = %s;
                 """, (guarantor_request_id,))
+                self._release_loan_guarantor_liens(cursor, loan_id, new_guarantor_status="REVOKED")
+                cursor.execute("""
+                    UPDATE loans
+                    SET status = 'DECLINED',
+                        decline_reason = %s,
+                        updated_at = NOW()
+                    WHERE id = %s AND status = 'PENDING';
+                """, (f"Guarantor {guar_name} ({guar['member_code']}) declined the guarantee request.", loan_id))
                 conn.commit()
 
                 self.log_audit_event(
@@ -10778,11 +10901,349 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+    _remittance_gl_ready = False
+
+    def ensure_remittance_gl_readiness(self, cursor=None) -> None:
+        """
+        Idempotently ensures:
+        1. transactions.member_id is nullable (for Administrative & GL-to-GL entries).
+        2. Standard administrative income/expense accounts exist in chart_of_accounts.
+        Safe to run repeatedly without modifying or deleting existing production data.
+        """
+        if self.__class__._remittance_gl_ready and cursor is None:
+            return
+        own_conn = None
+        cur = cursor
+        try:
+            if cur is None:
+                own_conn = self.get_connection()
+                cur = own_conn.cursor(dictionary=True)
+            if self.is_postgres:
+                cur.execute("""
+                    SELECT is_nullable
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'transactions'
+                      AND column_name = 'member_id';
+                """)
+                col = cur.fetchone()
+                if col and (col.get("is_nullable") if isinstance(col, dict) else col[0]) == "NO":
+                    cur.execute("ALTER TABLE transactions ALTER COLUMN member_id DROP NOT NULL;")
+
+                # Idempotently ensure loan_products.form_fee column exists
+                cur.execute("""
+                    ALTER TABLE loan_products
+                    ADD COLUMN IF NOT EXISTS form_fee NUMERIC(12, 2) NOT NULL DEFAULT 1000.00;
+                """)
+
+                # Idempotently expand ledger_category & payment_method CHECK constraints if needed
+                cur.execute("""
+                    SELECT pg_get_constraintdef(oid) AS def
+                    FROM pg_constraint
+                    WHERE conname = 'transactions_ledger_category_check'
+                      AND conrelid = (SELECT oid FROM pg_class WHERE relname = 'transactions' LIMIT 1);
+                """)
+                lc_row = cur.fetchone()
+                lc_def = (lc_row.get("def") if isinstance(lc_row, dict) else lc_row[0]) if lc_row else ""
+                if lc_def and ("ADMINISTRATIVE_EXPENSE" not in lc_def or "BANK_CHARGE_RECOVERY" not in lc_def or "LINKED_FEE" not in lc_def):
+                    cur.execute("ALTER TABLE transactions DROP CONSTRAINT transactions_ledger_category_check;")
+                    cur.execute("""
+                        ALTER TABLE transactions ADD CONSTRAINT transactions_ledger_category_check
+                        CHECK (ledger_category = ANY (ARRAY[
+                            'SAVINGS'::text, 'SHARE_CAPITAL'::text, 'WELFARE_FUND'::text,
+                            'REGISTRATION_FEE'::text, 'PASSBOOK_FEE'::text, 'LOAN_DISBURSEMENT'::text,
+                            'LOAN_REPAYMENT'::text, 'WELFARE_GRANT'::text, 'DISCIPLINARY_FINE'::text,
+                            'MARKETPLACE_SETTLEMENT'::text, 'ADMINISTRATIVE_LEVY'::text,
+                            'TARGET_SAVINGS'::text, 'SUSPENSE_DEPOSIT'::text,
+                            'ADMINISTRATIVE_EXPENSE'::text, 'ADMINISTRATIVE_INCOME'::text,
+                            'GL_TRANSFER'::text, 'BANK_CHARGE_RECOVERY'::text, 'LINKED_FEE'::text
+                        ]));
+                    """)
+
+                cur.execute("""
+                    SELECT pg_get_constraintdef(oid) AS def
+                    FROM pg_constraint
+                    WHERE conname = 'transactions_payment_method_check'
+                      AND conrelid = (SELECT oid FROM pg_class WHERE relname = 'transactions' LIMIT 1);
+                """)
+                pm_row = cur.fetchone()
+                pm_def = (pm_row.get("def") if isinstance(pm_row, dict) else pm_row[0]) if pm_row else ""
+                if pm_def and "INTERNAL_TRANSFER" not in pm_def:
+                    cur.execute("ALTER TABLE transactions DROP CONSTRAINT transactions_payment_method_check;")
+                    cur.execute("""
+                        ALTER TABLE transactions ADD CONSTRAINT transactions_payment_method_check
+                        CHECK (payment_method = ANY (ARRAY[
+                            'POLARIS_BANK_TRANSFER'::text, 'DIRECT_DEBIT'::text,
+                            'ONLINE_GATEWAY'::text, 'INTERNAL_SET_OFF'::text, 'INTERNAL_TRANSFER'::text
+                        ]));
+                    """)
+
+                cur.execute("""
+                    SELECT pg_get_constraintdef(oid) AS def
+                    FROM pg_constraint
+                    WHERE conname = 'journal_entries_source_module_check'
+                      AND conrelid = (SELECT oid FROM pg_class WHERE relname = 'journal_entries' LIMIT 1);
+                """)
+                sm_row = cur.fetchone()
+                sm_def = (sm_row.get("def") if isinstance(sm_row, dict) else sm_row[0]) if sm_row else ""
+                if sm_def and "ADMINISTRATIVE_GL" not in sm_def:
+                    cur.execute("ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_module_check;")
+                    cur.execute("""
+                        ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_module_check
+                        CHECK (source_module = ANY (ARRAY[
+                            'REMITTANCE_WATERFALL'::text, 'LOAN_DISBURSEMENT'::text,
+                            'LOAN_REPAYMENT'::text, 'EXIT_SETTLEMENT'::text,
+                            'WELFARE_PAYOUT'::text, 'DIVIDEND_DISTRIBUTION'::text,
+                            'MANUAL_JOURNAL'::text, 'LOAN_FORECLOSURE'::text,
+                            'MEMBER_ONBOARDING'::text, 'ADMINISTRATIVE_GL'::text,
+                            'INTERNAL_TRANSFER'::text
+                        ]));
+                    """)
+
+                admin_accounts = [
+                    ("1035", "Member Bank Charges Receivable", "ASSET", "Recoverable bank transfer charges billed to members"),
+                    ("4015", "Loan Form & Processing Fees", "INCOME", "Statutory loan application form and processing fees"),
+                    ("4018", "Bank Charge Recovery Income", "INCOME", "Bank transfer charges recovered from member payouts"),
+                    ("4020", "Loan Profit & Admin Income", "INCOME", "Loan profit markup and administrative financing income"),
+                    ("4080", "Administrative Income", "INCOME", "General administrative and miscellaneous cooperative income"),
+                    ("5060", "Logistics Expenses", "EXPENSE", "Cooperative logistics, dispatch, and operational delivery expenses"),
+                    ("5070", "Transportation Expenses", "EXPENSE", "Official transport and field movement expenses"),
+                    ("5080", "Stationery and Printing", "EXPENSE", "Office stationery, passbooks, forms, and printing costs"),
+                    ("5090", "Communication Expenses", "EXPENSE", "Airtime, internet, postage, and member communication costs"),
+                    ("5100", "Office Expenses", "EXPENSE", "General secretariat and office upkeep expenses"),
+                ]
+                for code, name, atype, desc in admin_accounts:
+                    cur.execute("""
+                        INSERT INTO chart_of_accounts (
+                            account_code, account_name, account_type, description, is_active, is_system_controlled
+                        ) VALUES (%s, %s, %s, %s, TRUE, FALSE)
+                        ON CONFLICT (account_code) DO NOTHING;
+                    """, (code, name, atype, desc))
+
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS ledger_fee_rules (
+                        id SERIAL PRIMARY KEY,
+                        rule_name VARCHAR(120) NOT NULL,
+                        trigger_category VARCHAR(60) NOT NULL,
+                        fee_gl_code VARCHAR(20) NOT NULL,
+                        receivable_gl_code VARCHAR(20) NOT NULL DEFAULT '1030',
+                        calc_mode VARCHAR(20) NOT NULL DEFAULT 'FIXED',
+                        fee_value NUMERIC(12, 4) NOT NULL DEFAULT 0.00,
+                        collection_mode VARCHAR(30) NOT NULL DEFAULT 'ADD_TO_RECEIVABLE',
+                        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                    );
+                """)
+            if own_conn is not None:
+                own_conn.commit()
+            self.__class__._remittance_gl_ready = True
+        except Exception as e:
+            if own_conn is not None:
+                try:
+                    own_conn.rollback()
+                except Exception:
+                    pass
+            logger.warning(f"[GL READINESS] Non-fatal readiness check warning: {e}")
+        finally:
+            if own_conn is not None:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+                own_conn.close()
+
+    def get_ledger_fee_rules(self, trigger_category: Optional[str] = None, active_only: bool = False) -> List[Dict[str, Any]]:
+        """Retrieves configurable linked ledger fee rules."""
+        self.ensure_remittance_gl_readiness()
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            sql = "SELECT id, rule_name, trigger_category, fee_gl_code, receivable_gl_code, calc_mode, fee_value, collection_mode, is_active, created_at FROM ledger_fee_rules"
+            clauses, params = [], []
+            if trigger_category:
+                clauses.append("trigger_category = %s")
+                params.append(trigger_category.strip().upper())
+            if active_only:
+                clauses.append("is_active = TRUE")
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
+            sql += " ORDER BY id ASC;"
+            cursor.execute(sql, tuple(params))
+            rows = cursor.fetchall() or []
+            for r in rows:
+                r["fee_value"] = float(r.get("fee_value") or 0.0)
+                if r.get("created_at"):
+                    r["created_at"] = str(r["created_at"])
+            return rows
+        finally:
+            cursor.close()
+            conn.close()
+
+    def create_ledger_fee_rule(
+        self,
+        rule_name: str,
+        trigger_category: str,
+        fee_gl_code: str,
+        receivable_gl_code: str = "1030",
+        calc_mode: str = "FIXED",
+        fee_value: float = 0.0,
+        collection_mode: str = "ADD_TO_RECEIVABLE"
+    ) -> Dict[str, Any]:
+        """Creates a linked ledger fee rule (e.g., Loan Form Fee attached to LOAN_DISBURSEMENT)."""
+        self.ensure_remittance_gl_readiness()
+        if float(fee_value or 0.0) <= 0:
+            raise ValueError("Fee value must be greater than zero.")
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("""
+                INSERT INTO ledger_fee_rules (
+                    rule_name, trigger_category, fee_gl_code, receivable_gl_code,
+                    calc_mode, fee_value, collection_mode, is_active
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, TRUE)
+                RETURNING id;
+            """, (
+                rule_name.strip(),
+                trigger_category.strip().upper(),
+                fee_gl_code.strip(),
+                receivable_gl_code.strip(),
+                calc_mode.strip().upper(),
+                Decimal(str(fee_value)),
+                collection_mode.strip().upper()
+            ))
+            rid = cursor.fetchone()["id"]
+            conn.commit()
+            return {"status": "success", "id": rid, "message": f"Linked fee rule '{rule_name}' created."}
+        finally:
+            cursor.close()
+            conn.close()
+
+    def delete_ledger_fee_rule(self, rule_id: int) -> Dict[str, Any]:
+        """Deletes or disables a linked ledger fee rule."""
+        self.ensure_remittance_gl_readiness()
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("DELETE FROM ledger_fee_rules WHERE id = %s;", (rule_id,))
+            conn.commit()
+            return {"status": "success", "message": "Linked fee rule removed."}
+        finally:
+            cursor.close()
+            conn.close()
+
+    def get_loan_offer_schedule_data(self, loan_id: int) -> Dict[str, Any]:
+        """Compiles all 8 statutory receivables & monthly repayment schedule for an approved/active loan."""
+        self.ensure_remittance_gl_readiness()
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("""
+                SELECT l.*, m.member_code, m.first_name, m.last_name, lp.product_name,
+                       COALESCE(lp.form_fee, 1000.00) AS product_form_fee,
+                       COALESCE(lp.admin_cost_fee_percent, 0.00) AS product_profit_pct
+                FROM loans l
+                JOIN members m ON l.member_id = m.id
+                LEFT JOIN loan_products lp ON l.product_id = lp.id
+                WHERE l.id = %s;
+            """, (loan_id,))
+            ln = cursor.fetchone()
+            if not ln:
+                raise ValueError(f"Loan ID {loan_id} not found.")
+
+            principal = float(ln["principal_amount"] or 0.0)
+            stored_admin_cost = float(ln["admin_cost_fee"] or 0.0)
+            tenure = max(1, int(ln["tenure_months"] or 1))
+
+            # Sum active linked fee rules for LOAN_DISBURSEMENT
+            cursor.execute("SELECT calc_mode, fee_value FROM ledger_fee_rules WHERE trigger_category = 'LOAN_DISBURSEMENT' AND is_active = TRUE;")
+            rules = cursor.fetchall() or []
+            linked_rule_fee = 0.0
+            for r in rules:
+                fv = float(r["fee_value"] or 0.0)
+                linked_rule_fee += round(principal * fv / 100.0, 2) if str(r["calc_mode"]).upper() == "PERCENTAGE" else round(fv, 2)
+
+            # Decompose stored_admin_cost: supports both unified (form_fee + profit) and legacy (form_fee + 3-part bank charges)
+            product_form_fee = float(ln["product_form_fee"]) if ln.get("product_form_fee") is not None else 1000.0
+            product_profit_pct = float(ln.get("product_profit_pct") or 0.0)
+            expected_profit = round(principal * product_profit_pct / 100.0, 2)
+            unified_total = round(product_form_fee + expected_profit, 2)
+
+            chg = self.calculate_bank_debit_charges(Decimal(str(principal)))
+            camf_val = float(chg.get("camf_amount") or 0.0)
+            stamp_val = float(chg.get("stamp_duty_amount") or 0.0)
+            vat_val = float(chg.get("vat_amount") or 0.0)
+            bank_charges_3part = round(camf_val + stamp_val + vat_val, 2)
+            std_4part = round(product_form_fee + bank_charges_3part, 2)
+
+            if abs(stored_admin_cost - unified_total) <= 0.05:
+                loan_form_fee = round(product_form_fee + linked_rule_fee, 2)
+                profit_interest = expected_profit
+                bank_charges_total = 0.0
+                bank_note = "Billed separately at payout if applicable (GL 1035/4018)"
+            elif abs(stored_admin_cost - std_4part) <= 0.05:
+                loan_form_fee = round(product_form_fee + linked_rule_fee, 2)
+                bank_charges_total = bank_charges_3part
+                profit_interest = 0.0
+                bank_note = f"CAMF ₦{camf_val:,.2f}, Stamp ₦{stamp_val:,.2f}, VAT ₦{vat_val:,.2f}"
+            else:
+                loan_form_fee = linked_rule_fee
+                bank_charges_total = bank_charges_3part
+                profit_interest = max(0.0, round(stored_admin_cost - bank_charges_total, 2))
+                bank_note = f"CAMF ₦{camf_val:,.2f}, Stamp ₦{stamp_val:,.2f}, VAT ₦{vat_val:,.2f}"
+
+            total_payable = round(principal + loan_form_fee + profit_interest + bank_charges_total, 2)
+            total_charges = round(loan_form_fee + profit_interest + bank_charges_total, 2)
+
+            # Front-load statutory charges into 1st installment; equal principal across all months
+            base_principal_inst = round(principal / tenure, 2)
+            principal_rem = round(principal - (base_principal_inst * (tenure - 1)), 2)
+            first_installment = round(principal_rem + total_charges, 2)
+            subsequent_installment = base_principal_inst if tenure > 1 else first_installment
+
+            schedule = []
+            cumulative = 0.0
+            for m in range(1, tenure + 1):
+                inst = first_installment if m == 1 else subsequent_installment
+                cumulative = round(cumulative + inst, 2)
+                remaining = max(0.0, round(total_payable - cumulative, 2))
+                schedule.append({
+                    "month": m,
+                    "installment": inst,
+                    "cumulative": cumulative,
+                    "remaining": remaining,
+                })
+
+            return {
+                "loan_id": ln["id"],
+                "member_id": ln["member_id"],
+                "member_code": ln["member_code"],
+                "member_name": f"{ln['first_name']} {ln['last_name']}",
+                "loan_reference": ln["loan_reference"],
+                "product_name": ln.get("product_name") or "Cooperative Loan",
+                "status": ln["status"],
+                "application_date": str(ln.get("application_date") or ""),
+                "approval_date": str(ln.get("approval_date") or ""),
+                "loan_form_fee": loan_form_fee,
+                "principal_amount": principal,
+                "admin_cost_fee": profit_interest,
+                "bank_charges_total": bank_charges_total,
+                "bank_charges_note": bank_note,
+                "total_payable": total_payable,
+                "tenure_months": tenure,
+                "first_installment": first_installment,
+                "subsequent_installment": subsequent_installment,
+                "schedule": schedule,
+            }
+        finally:
+            cursor.close()
+            conn.close()
+
     def get_chart_of_accounts(self, account_type: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         Retrieves statutory Chart of Accounts with live real-time debit, credit,
         and net balance computed directly from posted General Ledger lines.
         """
+        self.ensure_remittance_gl_readiness()
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -14541,7 +15002,12 @@ class WealthbridgeDB:
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
-            cursor.execute("SELECT id, member_code, first_name, last_name, phone, contribution_tier, status, COALESCE(registration_fee_paid, FALSE) as registration_fee_paid FROM members WHERE id = %s;", (member_id,))
+            cursor.execute("""
+                SELECT id, member_code, first_name, last_name, phone, contribution_tier, status,
+                       COALESCE(registration_fee_paid, FALSE) AS registration_fee_paid,
+                       bank_name, bank_account_number, bank_account_name
+                FROM members WHERE id = %s;
+            """, (member_id,))
             mem = cursor.fetchone()
             if not mem:
                 raise ValueError(f"Member ID {member_id} not found.")
@@ -14679,6 +15145,52 @@ class WealthbridgeDB:
                 }
             ]
 
+            cursor.execute("""
+                SELECT
+                    COALESCE(SUM(CASE WHEN transaction_type = 'DEBIT' THEN amount ELSE 0 END), 0) AS billed,
+                    COALESCE(SUM(CASE WHEN transaction_type = 'CREDIT' THEN amount ELSE 0 END), 0) AS paid
+                FROM transactions
+                WHERE member_id = %s
+                  AND ledger_category = 'BANK_CHARGE_RECOVERY'
+                  AND status <> 'REVERSED';
+            """, (member_id,))
+            bc_row = cursor.fetchone() or {}
+            bc_billed = float(bc_row.get("billed") or 0.0)
+            bc_paid = float(bc_row.get("paid") or 0.0)
+            bc_due = max(0.0, bc_billed - bc_paid)
+            if bc_due > 0.01:
+                items.insert(2, {
+                    "key": "bank_charges",
+                    "label": "Recoverable Bank Transfer Charges",
+                    "account_code": "1035",
+                    "expected": bc_billed,
+                    "paid": bc_paid,
+                    "due": bc_due,
+                    "priority": 3,
+                    "is_mandatory": True
+                })
+
+            cursor.execute("""
+                SELECT l.id, l.loan_reference, l.principal_amount, l.tenure_months,
+                       COALESCE(lp.product_name, 'Cooperative Loan') AS product_name,
+                       COALESCE(lp.product_code, 'LOAN') AS product_code
+                FROM loans l
+                LEFT JOIN loan_products lp ON l.product_id = lp.id
+                WHERE l.member_id = %s AND l.status = 'APPROVED'
+                ORDER BY l.id DESC;
+            """, (member_id,))
+            approved_loans = [
+                {
+                    "id": r["id"],
+                    "loan_reference": r["loan_reference"],
+                    "principal_amount": float(r["principal_amount"] or 0.0),
+                    "tenure_months": int(r["tenure_months"] or 1),
+                    "product_name": r["product_name"],
+                    "product_code": r["product_code"]
+                }
+                for r in (cursor.fetchall() or [])
+            ]
+
             return {
                 "member": {
                     "id": mem["id"],
@@ -14687,7 +15199,10 @@ class WealthbridgeDB:
                     "phone": mem.get("phone") or "",
                     "tier": mem.get("contribution_tier") or "STANDARD",
                     "status": mem.get("status") or "ACTIVE",
-                    "registration_fee_paid": bool(mem["registration_fee_paid"])
+                    "registration_fee_paid": bool(mem["registration_fee_paid"]),
+                    "bank_name": mem.get("bank_name") or "",
+                    "bank_account_number": mem.get("bank_account_number") or "",
+                    "bank_account_name": mem.get("bank_account_name") or ""
                 },
                 "advice_id": advice.get("id"),
                 "advice_reference": advice.get("advice_reference"),
@@ -14695,15 +15210,173 @@ class WealthbridgeDB:
                 "total_expected": float(advice.get("totals", {}).get("total_expected", 0.0)),
                 "total_paid": float(advice.get("totals", {}).get("total_paid", 0.0)),
                 "outstanding_balance": float(advice.get("totals", {}).get("outstanding_balance", 0.0)),
-                "items": items
+                "items": items,
+                "approved_loans": approved_loans
             }
         finally:
             cursor.close()
             conn.close()
 
+    def _apply_loan_repayment_allocation(
+        self,
+        cursor,
+        member_id: int,
+        alloc_amount: Decimal,
+        clean_ref: str,
+        clean_date: str,
+        target_loan_id: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        Applies a loan repayment across active loans:
+        - If target_loan_id is provided, settles that loan's scheduled installments sequentially first.
+        - Otherwise, services ALL active loans simultaneously:
+          Pass 1: settles each loan's current due installment (full if covered, pro-rata if partial).
+          Pass 2: applies any remaining overpayment sequentially to subsequent installments.
+        Auto-marks loans COMPLETED when outstanding_balance reaches 0 and releases guarantor liens.
+        """
+        rem = Decimal(str(alloc_amount)).quantize(Decimal("0.01"))
+        if rem <= Decimal("0.00"):
+            return []
+
+        cursor.execute("""
+            SELECT id, loan_reference, monthly_installment, outstanding_balance, total_paid
+            FROM loans
+            WHERE member_id = %s AND status = 'ACTIVE'
+            ORDER BY id ASC FOR UPDATE;
+        """, (member_id,))
+        active_loans = cursor.fetchall() or []
+        if not active_loans:
+            return []
+
+        if target_loan_id:
+            active_loans.sort(key=lambda x: (0 if x["id"] == int(target_loan_id) else 1, x["id"]))
+
+        # Gather unpaid installments per loan
+        loan_map: Dict[int, Dict[str, Any]] = {}
+        for ln in active_loans:
+            lid = ln["id"]
+            cursor.execute("""
+                SELECT id, installment_number, amount_due, amount_paid, status
+                FROM loan_repayments
+                WHERE loan_id = %s AND status IN ('PENDING', 'PARTIAL', 'OVERDUE')
+                ORDER BY installment_number ASC FOR UPDATE;
+            """, (lid,))
+            insts = cursor.fetchall() or []
+            out_bal = Decimal(str(ln.get("outstanding_balance") or 0)).quantize(Decimal("0.01"))
+            cur_due = Decimal("0.00")
+            if insts:
+                cur_due = min(out_bal, max(Decimal("0.00"), Decimal(str(insts[0]["amount_due"])) - Decimal(str(insts[0]["amount_paid"] or 0))))
+            else:
+                cur_due = min(out_bal, Decimal(str(ln.get("monthly_installment") or out_bal)))
+            loan_map[lid] = {
+                "loan": ln,
+                "insts": insts,
+                "out_bal": out_bal,
+                "cur_due": cur_due,
+                "allocated": Decimal("0.00"),
+            }
+
+        # Pass 1: Current due installment across loans (sequential if target_loan_id, else simultaneous/pro-rata)
+        if not target_loan_id and len(active_loans) > 1:
+            total_cur_due = sum((loan_map[ln["id"]]["cur_due"] for ln in active_loans), Decimal("0.00"))
+            if total_cur_due > Decimal("0.00"):
+                if rem >= total_cur_due:
+                    for ln in active_loans:
+                        info = loan_map[ln["id"]]
+                        take = min(info["cur_due"], info["out_bal"], rem)
+                        info["allocated"] += take
+                        rem -= take
+                else:
+                    # Pro-rata across all active loans
+                    budget = rem
+                    eligible = [ln for ln in active_loans if loan_map[ln["id"]]["cur_due"] > Decimal("0.00")]
+                    for idx, ln in enumerate(eligible):
+                        info = loan_map[ln["id"]]
+                        if idx == len(eligible) - 1:
+                            take = min(rem, info["out_bal"] - info["allocated"])
+                        else:
+                            share = (budget * info["cur_due"] / total_cur_due).quantize(Decimal("0.01"))
+                            take = min(share, rem, info["out_bal"] - info["allocated"])
+                        info["allocated"] += take
+                        rem -= take
+
+        # Pass 2: Any remaining amount (single loan, targeted loan, or overpayment) settles sequentially
+        if rem > Decimal("0.00"):
+            for ln in active_loans:
+                if rem <= Decimal("0.00"):
+                    break
+                info = loan_map[ln["id"]]
+                avail_cap = max(Decimal("0.00"), info["out_bal"] - info["allocated"])
+                take = min(rem, avail_cap)
+                info["allocated"] += take
+                rem -= take
+
+        # Apply allocations to loan_repayments & loans tables
+        settled_summary = []
+        for ln in active_loans:
+            lid = ln["id"]
+            info = loan_map[lid]
+            pay_amt = info["allocated"]
+            if pay_amt <= Decimal("0.00"):
+                continue
+
+            rem_pay = pay_amt
+            if info["insts"]:
+                for inst in info["insts"]:
+                    if rem_pay <= Decimal("0.00"):
+                        break
+                    due = Decimal(str(inst["amount_due"] or 0))
+                    paid_so_far = Decimal(str(inst["amount_paid"] or 0))
+                    needed = max(Decimal("0.00"), due - paid_so_far)
+                    if needed <= Decimal("0.00"):
+                        continue
+                    apply_i = min(rem_pay, needed)
+                    new_paid_i = (paid_so_far + apply_i).quantize(Decimal("0.01"))
+                    new_st_i = "PAID" if new_paid_i >= due - Decimal("0.01") else "PARTIAL"
+                    cursor.execute("""
+                        UPDATE loan_repayments
+                        SET amount_paid = %s,
+                            paid_date = NOW(),
+                            transaction_ref = %s,
+                            status = %s
+                        WHERE id = %s;
+                    """, (new_paid_i, clean_ref, new_st_i, inst["id"]))
+                    rem_pay -= apply_i
+            else:
+                cursor.execute("""
+                    INSERT INTO loan_repayments (
+                        loan_id, installment_number, due_date, amount_due, amount_paid, paid_date, transaction_ref, status
+                    ) VALUES (%s, 1, %s, %s, %s, NOW(), %s, 'PAID');
+                """, (lid, clean_date, pay_amt, pay_amt, clean_ref))
+
+            new_out = max(Decimal("0.00"), info["out_bal"] - pay_amt)
+            new_pd = (Decimal(str(ln.get("total_paid") or 0)) + pay_amt).quantize(Decimal("0.01"))
+            new_st = "COMPLETED" if new_out <= Decimal("0.01") else "ACTIVE"
+            if new_st == "COMPLETED":
+                new_out = Decimal("0.00")
+
+            cursor.execute("""
+                UPDATE loans
+                SET outstanding_balance = %s, total_paid = %s, status = %s, updated_at = NOW()
+                WHERE id = %s;
+            """, (new_out, new_pd, new_st, lid))
+
+            if new_st == "COMPLETED":
+                self._release_loan_guarantor_liens(cursor, lid, new_guarantor_status="RELEASED")
+
+            settled_summary.append({
+                "loan_id": lid,
+                "loan_reference": ln["loan_reference"],
+                "paid": float(pay_amt),
+                "outstanding_balance": float(new_out),
+                "status": new_st,
+            })
+
+        return settled_summary
+
     def process_simplified_remittance(
         self,
-        member_id: int,
+        member_id: Optional[int],
         source: str,
         transaction_type: str,
         payment_date: str,
@@ -14714,11 +15387,22 @@ class WealthbridgeDB:
         linked_payment_id: Optional[int] = None,
         officer_id: Optional[int] = 1,
         allow_registration_override: bool = False,
-        _external_cursor=None
+        _external_cursor=None,
+        debit_category: Optional[str] = None,
+        is_administrative: bool = False,
+        admin_gl_code: Optional[str] = None,
+        transfer_source_account: Optional[str] = None,
+        transfer_dest_account: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        apply_bank_charges: bool = False,
+        loan_id: Optional[int] = None
     ) -> Dict[str, Any]:
         """
-        Executes a simplified remittance (CREDIT or DEBIT, Bank or Internal Transfer)
-        with granular bucket allocation, real-time balance validation, and balanced double-entry GL journal posting.
+        Ledger-driven transaction posting engine supporting:
+        1. Member CREDIT (waterfall bucket allocation + balanced GL journal)
+        2. Member DEBIT (Loan Disbursement, Savings Withdrawal, Target Savings Withdrawal, Welfare Withdrawal, Share Capital Adjustment)
+        3. Administrative CREDIT / DEBIT (GL income/expense account vs Bank/Cash, no member required)
+        4. Internal Transfers (Member ledger-to-ledger OR Cooperative GL-to-GL, zero bank impact)
 
         If _external_cursor is supplied, the caller owns the transaction (used by
         modify_grouped_remittance to reverse & repost atomically).
@@ -14735,33 +15419,386 @@ class WealthbridgeDB:
         conn = None if _external_cursor is not None else self.get_connection()
         cursor = _external_cursor if _external_cursor is not None else conn.cursor(dictionary=True)
         try:
+            self.ensure_remittance_gl_readiness(cursor=cursor)
+
+            clean_source = str(source or "Polaris Bank Limited").strip()
+            is_internal_channel = "INTERNAL" in clean_source.upper()
+            is_suspense_clearing = "SUSPENSE" in clean_source.upper() or "2040" in clean_source
+            if is_suspense_clearing:
+                source_acc_code = "2040"
+            elif is_internal_channel:
+                source_acc_code = "1020"
+            else:
+                source_acc_code = "1010"
+
+            user_supplied_ref = str(payment_ref or "").strip()
+            clean_ref = user_supplied_ref or f"REM-{int(time.time())}-{secrets.token_hex(3).upper()}"
+            clean_date = str(payment_date or "").strip() or datetime.now().strftime("%Y-%m-%d")
+            officer_id_clean = self._clean_officer_id(officer_id)
+            ts_batch = f"{int(time.time()*1000)}-{secrets.token_hex(3).upper()}"
+
+            # Duplicate posting guard (for user-supplied reference or idempotency key)
+            if _external_cursor is None:
+                if user_supplied_ref:
+                    cursor.execute(
+                        "SELECT id FROM journal_entries WHERE source_reference = %s AND status = 'POSTED' LIMIT 1;",
+                        (user_supplied_ref,)
+                    )
+                    if cursor.fetchone():
+                        raise ValueError(f"Duplicate Transaction Blocked: Reference '{user_supplied_ref}' has already been posted.")
+                if idempotency_key:
+                    idem_tag = f"[IDEM:{str(idempotency_key).strip()}]"
+                    cursor.execute(
+                        "SELECT id FROM journal_entries WHERE narration LIKE %s AND status = 'POSTED' LIMIT 1;",
+                        (f"%{idem_tag}%",)
+                    )
+                    if cursor.fetchone():
+                        raise ValueError("Duplicate submission detected and prevented.")
+
+            # =====================================================================
+            # MODE 1: ADMINISTRATIVE TRANSACTION (No member required, GL <-> Bank)
+            # =====================================================================
+            if is_administrative:
+                gl_code = str(admin_gl_code or "").strip()
+                if not gl_code:
+                    raise ValueError("Please select an Administrative GL Account.")
+                cursor.execute(
+                    "SELECT id, account_code, account_name, account_type FROM chart_of_accounts WHERE account_code = %s AND is_active = TRUE;",
+                    (gl_code,)
+                )
+                gl_acc = cursor.fetchone()
+                if not gl_acc:
+                    raise ValueError(f"Administrative GL account '{gl_code}' was not found or is inactive.")
+
+                bank_code = "1020" if is_internal_channel else "1010"
+                payment_method = "INTERNAL_SET_OFF" if bank_code == "1020" else "POLARIS_BANK_TRANSFER"
+                clean_narration = str(narration or "").strip() or f"Administrative {ttype.title()} — {gl_acc['account_name']}"
+                idem_suffix = f" [IDEM:{idempotency_key}]" if idempotency_key else ""
+
+                if ttype == "DEBIT":
+                    ledger_cat = "ADMINISTRATIVE_EXPENSE"
+                    je_lines = [
+                        {"account_code": gl_code, "line_type": "DEBIT", "amount": Decimal(str(amt)), "memo": f"{gl_acc['account_name']} ({clean_ref})"},
+                        {"account_code": bank_code, "line_type": "CREDIT", "amount": Decimal(str(amt)), "memo": f"Outflow via {clean_source} ({clean_ref})"},
+                    ]
+                else:
+                    ledger_cat = "ADMINISTRATIVE_INCOME"
+                    je_lines = [
+                        {"account_code": bank_code, "line_type": "DEBIT", "amount": Decimal(str(amt)), "memo": f"Inflow via {clean_source} ({clean_ref})"},
+                        {"account_code": gl_code, "line_type": "CREDIT", "amount": Decimal(str(amt)), "memo": f"{gl_acc['account_name']} ({clean_ref})"},
+                    ]
+
+                cursor.execute("""
+                    INSERT INTO transactions (
+                        transaction_ref, member_id, transaction_type, ledger_category,
+                        amount, payment_method, channel_reference, narration, status, transaction_date
+                    ) VALUES (
+                        %s, NULL, %s, %s, %s, %s, %s, %s, 'VERIFIED', %s
+                    );
+                """, (
+                    f"TXN-ADM-GL-{ts_batch}", ttype, ledger_cat, Decimal(str(amt)),
+                    payment_method, clean_ref, f"{gl_acc['account_name']}: {clean_narration}", clean_date
+                ))
+
+                self._post_journal_entry_with_cursor(
+                    cursor=cursor,
+                    entry_date=clean_date,
+                    source_module="ADMINISTRATIVE_GL",
+                    source_reference=clean_ref,
+                    narration=f"Administrative {ttype}: {gl_acc['account_name']} ({clean_narration}){idem_suffix}",
+                    lines=je_lines,
+                    created_by=officer_id_clean,
+                    approved_by=officer_id_clean,
+                    status="POSTED"
+                )
+
+                if conn is not None:
+                    conn.commit()
+
+                self.log_audit_event(
+                    user_id=officer_id_clean,
+                    actor_name=f"Treasury Officer #{officer_id_clean}",
+                    actor_role="EXECUTIVE",
+                    action=f"ADMINISTRATIVE_GL_{ttype}",
+                    resource_type="JOURNAL_ENTRY",
+                    resource_id=clean_ref,
+                    details_before=None,
+                    details_after={"gl_code": gl_code, "gl_name": gl_acc["account_name"], "amount": amt, "type": ttype},
+                    summary=f"Posted Administrative {ttype} of NGN {amt:,.2f} to {gl_code} ({gl_acc['account_name']})."
+                )
+                return {
+                    "status": "SUCCESS",
+                    "transaction_type": ttype,
+                    "amount": amt,
+                    "member_code": "ADMIN-GL",
+                    "transaction_ref": clean_ref,
+                    "message": f"Administrative {ttype} of NGN {amt:,.2f} posted to {gl_acc['account_name']} ({gl_code}) and balanced in GL."
+                }
+
+            # =====================================================================
+            # MODE 2: INTERNAL TRANSFER (Ledger-to-Ledger, zero fictitious bank flow)
+            # =====================================================================
+            if is_internal_channel and transfer_source_account and transfer_dest_account:
+                src_key = str(transfer_source_account).strip().upper()
+                dst_key = str(transfer_dest_account).strip().upper()
+                if src_key == dst_key:
+                    raise ValueError("Source and Destination accounts cannot be the same for an Internal Transfer.")
+
+                clean_narration = str(narration or "").strip() or f"Internal Transfer ({src_key} -> {dst_key})"
+                idem_suffix = f" [IDEM:{idempotency_key}]" if idempotency_key else ""
+
+                MEMBER_LEDGER_MAP = {
+                    "SAVINGS": ("2010", "SAVINGS", "Regular Savings"),
+                    "TARGET_SAVINGS": ("2020", "TARGET_SAVINGS", "Target Savings"),
+                    "WELFARE": ("2030", "WELFARE_FUND", "Welfare Solidarity Pool"),
+                    "SHARE_CAPITAL": ("3010", "SHARE_CAPITAL", "Share Capital"),
+                    "LOAN_REPAYMENT": ("1030", "LOAN_REPAYMENT", "Loan Repayment"),
+                }
+
+                if member_id:
+                    cursor.execute("SELECT id, member_code, first_name, last_name FROM members WHERE id = %s FOR UPDATE;", (member_id,))
+                    member = cursor.fetchone()
+                    if not member:
+                        raise ValueError(f"Member ID {member_id} not found.")
+                    if src_key not in MEMBER_LEDGER_MAP or dst_key not in MEMBER_LEDGER_MAP:
+                        raise ValueError("Invalid member ledger selection for internal transfer.")
+                    if src_key == "LOAN_REPAYMENT":
+                        raise ValueError("Loan Repayment cannot be used as a transfer source ledger.")
+
+                    src_gl, src_cat, src_label = MEMBER_LEDGER_MAP[src_key]
+                    dst_gl, dst_cat, dst_label = MEMBER_LEDGER_MAP[dst_key]
+                    amt_dec = Decimal(str(amt))
+
+                    # 1. Debit Source Member Sub-Ledger
+                    if src_key == "SAVINGS":
+                        cursor.execute("SELECT id, total_balance, encumbered_balance FROM savings_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
+                        sav = cursor.fetchone()
+                        avail = max(0.0, (float(sav["total_balance"]) if sav else 0.0) - (float(sav["encumbered_balance"]) if sav else 0.0))
+                        if amt > avail:
+                            raise ValueError(f"Insufficient Regular Savings: Available NGN {avail:,.2f} cannot cover transfer of NGN {amt:,.2f}.")
+                        cursor.execute("UPDATE savings_accounts SET total_balance = total_balance - %s WHERE member_id = %s;", (amt_dec, member_id))
+                    elif src_key == "TARGET_SAVINGS":
+                        cursor.execute("SELECT id, title, current_balance FROM target_savings_accounts WHERE member_id = %s AND status = 'ACTIVE' ORDER BY id ASC FOR UPDATE;", (member_id,))
+                        t_rows = cursor.fetchall()
+                        t_total = sum(float(r["current_balance"] or 0.0) for r in t_rows)
+                        if amt > t_total:
+                            raise ValueError(f"Insufficient Target Savings: Balance NGN {t_total:,.2f} cannot cover transfer of NGN {amt:,.2f}.")
+                        rem = amt
+                        for tr in t_rows:
+                            if rem <= 0:
+                                break
+                            cur_t = float(tr["current_balance"] or 0.0)
+                            take = min(rem, cur_t)
+                            if take > 0:
+                                new_t = Decimal(str(round(cur_t - take, 2)))
+                                cursor.execute("UPDATE target_savings_accounts SET current_balance = %s WHERE id = %s;", (new_t, tr["id"]))
+                                cursor.execute("""
+                                    INSERT INTO target_savings_transactions (
+                                        target_account_id, member_id, transaction_type, amount, balance_after,
+                                        payment_method, channel_reference, narration
+                                    ) VALUES (%s, %s, 'WITHDRAWAL', %s, %s, 'INTERNAL_TRANSFER', %s, %s);
+                                """, (tr["id"], member_id, Decimal(str(take)), new_t, clean_ref, clean_narration))
+                                rem -= take
+                    elif src_key == "WELFARE":
+                        cursor.execute("SELECT id, cumulative_contributions FROM welfare_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
+                        wf = cursor.fetchone()
+                        wf_bal = float(wf["cumulative_contributions"] or 0.0) if wf else 0.0
+                        if amt > wf_bal:
+                            raise ValueError(f"Insufficient Welfare balance (NGN {wf_bal:,.2f}) for transfer of NGN {amt:,.2f}.")
+                        cursor.execute("UPDATE welfare_accounts SET cumulative_contributions = cumulative_contributions - %s WHERE member_id = %s;", (amt_dec, member_id))
+                    elif src_key == "SHARE_CAPITAL":
+                        cursor.execute("SELECT id, paid_up_amount FROM share_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
+                        sh = cursor.fetchone()
+                        sh_bal = float(sh["paid_up_amount"] or 0.0) if sh else 0.0
+                        if amt > sh_bal:
+                            raise ValueError(f"Insufficient Share Capital (NGN {sh_bal:,.2f}) for transfer of NGN {amt:,.2f}.")
+                        new_sh = Decimal(str(round(sh_bal - amt, 2)))
+                        new_units = int(new_sh // 1000)
+                        cursor.execute("UPDATE share_accounts SET paid_up_amount = %s, units_held = %s, is_minimum_met = %s, benefits_qualified = %s WHERE member_id = %s;",
+                                       (new_sh, new_units, new_units >= 5, new_units >= 5, member_id))
+
+                    # 2. Credit Destination Member Sub-Ledger
+                    if dst_key == "SAVINGS":
+                        cursor.execute("SELECT id FROM savings_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
+                        if cursor.fetchone():
+                            cursor.execute("UPDATE savings_accounts SET total_balance = total_balance + %s WHERE member_id = %s;", (amt_dec, member_id))
+                        else:
+                            cursor.execute("INSERT INTO savings_accounts (member_id, total_balance, encumbered_balance) VALUES (%s, %s, 0.00);", (member_id, amt_dec))
+                    elif dst_key == "TARGET_SAVINGS":
+                        cursor.execute("SELECT id, current_balance FROM target_savings_accounts WHERE member_id = %s AND status = 'ACTIVE' ORDER BY id ASC LIMIT 1 FOR UPDATE;", (member_id,))
+                        tr = cursor.fetchone()
+                        if not tr:
+                            raise ValueError("Cooperator has no active Target Savings vault to receive transfer.")
+                        new_t = Decimal(str(float(tr["current_balance"] or 0.0) + amt))
+                        cursor.execute("UPDATE target_savings_accounts SET current_balance = %s WHERE id = %s;", (new_t, tr["id"]))
+                        cursor.execute("""
+                            INSERT INTO target_savings_transactions (
+                                target_account_id, member_id, transaction_type, amount, balance_after,
+                                payment_method, channel_reference, narration
+                            ) VALUES (%s, %s, 'DEPOSIT', %s, %s, 'INTERNAL_TRANSFER', %s, %s);
+                        """, (tr["id"], member_id, amt_dec, new_t, clean_ref, clean_narration))
+                    elif dst_key == "WELFARE":
+                        cursor.execute("SELECT id FROM welfare_accounts WHERE member_id = %s;", (member_id,))
+                        if cursor.fetchone():
+                            cursor.execute("UPDATE welfare_accounts SET cumulative_contributions = cumulative_contributions + %s, last_contribution_date = %s WHERE member_id = %s;", (amt_dec, clean_date, member_id))
+                        else:
+                            cursor.execute("INSERT INTO welfare_accounts (member_id, cumulative_contributions, consecutive_months_active, last_contribution_date) VALUES (%s, %s, 1, %s);", (member_id, amt_dec, clean_date))
+                    elif dst_key == "SHARE_CAPITAL":
+                        cursor.execute("SELECT id, paid_up_amount FROM share_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
+                        sh = cursor.fetchone()
+                        new_sh = Decimal(str((float(sh["paid_up_amount"] or 0.0) if sh else 0.0) + amt))
+                        new_units = int(new_sh // 1000)
+                        if sh:
+                            cursor.execute("UPDATE share_accounts SET paid_up_amount = %s, units_held = %s, is_minimum_met = %s, benefits_qualified = %s WHERE member_id = %s;",
+                                           (new_sh, new_units, new_units >= 5, new_units >= 5, member_id))
+                        else:
+                            cursor.execute("INSERT INTO share_accounts (member_id, units_held, paid_up_amount, is_minimum_met, benefits_qualified) VALUES (%s, %s, %s, %s, %s);",
+                                           (member_id, new_units, new_sh, new_units >= 5, new_units >= 5))
+                    elif dst_key == "LOAN_REPAYMENT":
+                        settled = self._apply_loan_repayment_allocation(
+                            cursor=cursor,
+                            member_id=member_id,
+                            alloc_amount=amt_dec,
+                            clean_ref=clean_ref,
+                            clean_date=clean_date,
+                            target_loan_id=loan_id,
+                        )
+                        if not settled:
+                            raise ValueError("Cooperator has no ACTIVE loan to receive loan repayment transfer.")
+
+                    # 3. Record paired transactions sharing the same channel_reference
+                    cursor.execute("""
+                        INSERT INTO transactions (
+                            transaction_ref, member_id, transaction_type, ledger_category,
+                            amount, payment_method, channel_reference, narration, status, transaction_date
+                        ) VALUES (%s, %s, 'DEBIT', %s, %s, 'INTERNAL_TRANSFER', %s, %s, 'VERIFIED', %s);
+                    """, (f"TXN-TRF-D-{member_id}-{ts_batch}", member_id, src_cat, amt_dec, clean_ref, f"Internal Transfer Out ({src_label} -> {dst_label}): {clean_narration}", clean_date))
+
+                    cursor.execute("""
+                        INSERT INTO transactions (
+                            transaction_ref, member_id, transaction_type, ledger_category,
+                            amount, payment_method, channel_reference, narration, status, transaction_date
+                        ) VALUES (%s, %s, 'CREDIT', %s, %s, 'INTERNAL_TRANSFER', %s, %s, 'VERIFIED', %s);
+                    """, (f"TXN-TRF-C-{member_id}-{ts_batch}", member_id, dst_cat, amt_dec, clean_ref, f"Internal Transfer In ({src_label} -> {dst_label}): {clean_narration}", clean_date))
+
+                    je_lines = [
+                        {"account_code": src_gl, "line_type": "DEBIT", "amount": amt_dec, "memo": f"Internal Transfer from {src_label} ({member['member_code']})"},
+                        {"account_code": dst_gl, "line_type": "CREDIT", "amount": amt_dec, "memo": f"Internal Transfer to {dst_label} ({member['member_code']})"},
+                    ]
+                    self._post_journal_entry_with_cursor(
+                        cursor=cursor,
+                        entry_date=clean_date,
+                        source_module="INTERNAL_TRANSFER",
+                        source_reference=clean_ref,
+                        narration=f"Internal Member Transfer ({src_label} -> {dst_label}) — {member['first_name']} {member['last_name']} ({clean_ref}){idem_suffix}",
+                        lines=je_lines,
+                        created_by=officer_id_clean,
+                        approved_by=officer_id_clean,
+                        status="POSTED"
+                    )
+                    if conn is not None:
+                        conn.commit()
+                    return {
+                        "status": "SUCCESS",
+                        "transaction_type": "INTERNAL_TRANSFER",
+                        "amount": amt,
+                        "member_code": member["member_code"],
+                        "transaction_ref": clean_ref,
+                        "message": f"Internal transfer of NGN {amt:,.2f} from {src_label} to {dst_label} completed for {member['first_name']} {member['last_name']}."
+                    }
+                else:
+                    # Cooperative GL-to-GL Transfer
+                    cursor.execute("SELECT account_code, account_name, account_type FROM chart_of_accounts WHERE account_code = %s AND is_active = TRUE;", (src_key,))
+                    src_acc = cursor.fetchone()
+                    cursor.execute("SELECT account_code, account_name, account_type FROM chart_of_accounts WHERE account_code = %s AND is_active = TRUE;", (dst_key,))
+                    dst_acc = cursor.fetchone()
+                    if not src_acc or not dst_acc:
+                        raise ValueError("Both Source and Destination GL accounts must be valid active accounts in Chart of Accounts.")
+
+                    amt_dec = Decimal(str(amt))
+                    src_is_debit_normal = src_acc["account_type"] in ("ASSET", "EXPENSE")
+                    dst_is_debit_normal = dst_acc["account_type"] in ("ASSET", "EXPENSE")
+
+                    if src_is_debit_normal and dst_is_debit_normal:
+                        je_lines = [
+                            {"account_code": dst_acc["account_code"], "line_type": "DEBIT", "amount": amt_dec, "memo": f"GL Transfer In from {src_acc['account_name']}"},
+                            {"account_code": src_acc["account_code"], "line_type": "CREDIT", "amount": amt_dec, "memo": f"GL Transfer Out to {dst_acc['account_name']}"},
+                        ]
+                    else:
+                        je_lines = [
+                            {"account_code": src_acc["account_code"], "line_type": "DEBIT", "amount": amt_dec, "memo": f"GL Transfer Out to {dst_acc['account_name']}"},
+                            {"account_code": dst_acc["account_code"], "line_type": "CREDIT", "amount": amt_dec, "memo": f"GL Transfer In from {src_acc['account_name']}"},
+                        ]
+
+                    cursor.execute("""
+                        INSERT INTO transactions (
+                            transaction_ref, member_id, transaction_type, ledger_category,
+                            amount, payment_method, channel_reference, narration, status, transaction_date
+                        ) VALUES (%s, NULL, 'DEBIT', 'GL_TRANSFER', %s, 'INTERNAL_TRANSFER', %s, %s, 'VERIFIED', %s);
+                    """, (f"TXN-GL-D-{ts_batch}", amt_dec, clean_ref, f"GL Transfer Out ({src_acc['account_name']} -> {dst_acc['account_name']}): {clean_narration}", clean_date))
+
+                    cursor.execute("""
+                        INSERT INTO transactions (
+                            transaction_ref, member_id, transaction_type, ledger_category,
+                            amount, payment_method, channel_reference, narration, status, transaction_date
+                        ) VALUES (%s, NULL, 'CREDIT', 'GL_TRANSFER', %s, 'INTERNAL_TRANSFER', %s, %s, 'VERIFIED', %s);
+                    """, (f"TXN-GL-C-{ts_batch}", amt_dec, clean_ref, f"GL Transfer In ({src_acc['account_name']} -> {dst_acc['account_name']}): {clean_narration}", clean_date))
+
+                    self._post_journal_entry_with_cursor(
+                        cursor=cursor,
+                        entry_date=clean_date,
+                        source_module="INTERNAL_TRANSFER",
+                        source_reference=clean_ref,
+                        narration=f"Cooperative GL Transfer ({src_acc['account_name']} -> {dst_acc['account_name']}) ({clean_ref}){idem_suffix}",
+                        lines=je_lines,
+                        created_by=officer_id_clean,
+                        approved_by=officer_id_clean,
+                        status="POSTED"
+                    )
+                    if conn is not None:
+                        conn.commit()
+                    return {
+                        "status": "SUCCESS",
+                        "transaction_type": "INTERNAL_TRANSFER",
+                        "amount": amt,
+                        "member_code": "COOP-GL",
+                        "transaction_ref": clean_ref,
+                        "message": f"Cooperative GL transfer of NGN {amt:,.2f} from {src_acc['account_name']} to {dst_acc['account_name']} posted."
+                    }
+
+            # =====================================================================
+            # MODE 3 & 4: MEMBER CREDIT OR MEMBER DEBIT
+            # =====================================================================
+            if not member_id:
+                raise ValueError("Please select a cooperator for member transactions.")
+
             cursor.execute("SELECT id, member_code, first_name, last_name, status, COALESCE(registration_fee_paid, FALSE) AS registration_fee_paid FROM members WHERE id = %s FOR UPDATE;", (member_id,))
             member = cursor.fetchone()
             if not member:
                 raise ValueError(f"Member ID {member_id} not found.")
 
-            clean_source = str(source or "Polaris Bank Limited").strip()
-            source_acc_code = "1010"
-            if "INTERNAL" in clean_source.upper():
-                source_acc_code = "1020"
-            else:
-                source_acc_code = "1010"
-
-            clean_ref = str(payment_ref or "").strip()
-            if not clean_ref:
-                clean_ref = f"REM-{int(time.time())}-{secrets.token_hex(3).upper()}"
-
-            clean_date = str(payment_date or "").strip()
-            if not clean_date:
-                clean_date = datetime.now().strftime("%Y-%m-%d")
-
             clean_narration = str(narration or "").strip()
             if not clean_narration:
                 clean_narration = f"{ttype.title()} remittance via {clean_source} for {member['member_code']}"
 
-            officer_id_clean = self._clean_officer_id(officer_id)
-
             if ttype == "CREDIT":
+                if is_suspense_clearing:
+                    cursor.execute("""
+                        SELECT COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' AND j.status = 'POSTED' THEN l.amount ELSE 0 END), 0) -
+                               COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' AND j.status = 'POSTED' THEN l.amount ELSE 0 END), 0) AS susp_bal
+                        FROM chart_of_accounts c
+                        LEFT JOIN journal_entry_lines l ON c.id = l.account_id
+                        LEFT JOIN journal_entries j ON l.journal_entry_id = j.id
+                        WHERE c.account_code = '2040';
+                    """)
+                    sb_row = cursor.fetchone()
+                    susp_bal = float(sb_row["susp_bal"] or 0.0) if sb_row else 0.0
+                    if amt > susp_bal + 0.01:
+                        raise ValueError(
+                            f"Insufficient Suspense Balance: GL 2040 currently holds NGN {susp_bal:,.2f}, "
+                            f"cannot allocate NGN {amt:,.2f}."
+                        )
+
                 alloc_cleaned = {k: max(0.0, float(v or 0.0)) for k, v in (allocations or {}).items()}
                 total_allocated = round(sum(alloc_cleaned.values()), 2)
                 amt_rounded = round(amt, 2)
@@ -14770,6 +15807,7 @@ class WealthbridgeDB:
 
                 alloc_fines = alloc_cleaned.get("fines", 0.0)
                 alloc_reg = alloc_cleaned.get("registration_fee", 0.0)
+                alloc_bank_chg = alloc_cleaned.get("bank_charges", 0.0)
                 alloc_loan = alloc_cleaned.get("loan_repayment", 0.0)
                 alloc_welfare = alloc_cleaned.get("welfare", 0.0)
                 alloc_admin = alloc_cleaned.get("admin_levies", 0.0)
@@ -14778,7 +15816,7 @@ class WealthbridgeDB:
                 alloc_targets = alloc_cleaned.get("target_savings", 0.0)
 
                 ts_batch = f"{int(time.time()*1000)}-{secrets.token_hex(3).upper()}"
-                payment_method = "INTERNAL_SET_OFF" if source_acc_code == "1020" else "POLARIS_BANK_TRANSFER"
+                payment_method = "INTERNAL_SET_OFF" if source_acc_code in ("1020", "2040") else "POLARIS_BANK_TRANSFER"
 
                 if alloc_fines > 0:
                     cursor.execute("""
@@ -14836,6 +15874,19 @@ class WealthbridgeDB:
                                 WHERE id = %s;
                             """, (officer_id_clean, member_id))
 
+                if alloc_bank_chg > 0:
+                    cursor.execute("""
+                        INSERT INTO transactions (
+                            transaction_ref, member_id, transaction_type, ledger_category,
+                            amount, payment_method, channel_reference, narration, status, transaction_date
+                        ) VALUES (
+                            %s, %s, 'CREDIT', 'BANK_CHARGE_RECOVERY', %s, %s, %s, %s, 'VERIFIED', %s
+                        );
+                    """, (
+                        f"TXN-BCR-{member_id}-{ts_batch}", member_id, Decimal(str(alloc_bank_chg)),
+                        payment_method, clean_ref, f"Recoverable Bank Charges Cleared ({clean_narration})", clean_date
+                    ))
+
                 if alloc_loan > 0:
                     cursor.execute("""
                         INSERT INTO transactions (
@@ -14848,29 +15899,14 @@ class WealthbridgeDB:
                         f"TXN-LON-{member_id}-{ts_batch}", member_id, Decimal(str(alloc_loan)),
                         payment_method, clean_ref, f"Loan Principal Repayment ({clean_narration})", clean_date
                     ))
-                    cursor.execute("""
-                        SELECT id, monthly_installment, outstanding_balance, total_paid
-                        FROM loans
-                        WHERE member_id = %s AND status = 'ACTIVE'
-                        LIMIT 1;
-                    """, (member_id,))
-                    ln = cursor.fetchone()
-                    if ln:
-                        new_out = max(Decimal("0.00"), ln["outstanding_balance"] - Decimal(str(alloc_loan)))
-                        new_pd = ln["total_paid"] + Decimal(str(alloc_loan))
-                        st = "COMPLETED" if new_out <= 0 else "ACTIVE"
-                        cursor.execute("""
-                            UPDATE loans
-                            SET outstanding_balance = %s, total_paid = %s, status = %s
-                            WHERE id = %s;
-                        """, (new_out, new_pd, st, ln["id"]))
-                        cursor.execute("""
-                            INSERT INTO loan_repayments (
-                                loan_id, installment_number, due_date, amount_due, amount_paid, paid_date, transaction_ref, status
-                            ) VALUES (
-                                %s, 1, %s, %s, %s, NOW(), %s, 'PAID'
-                            );
-                        """, (ln["id"], clean_date, Decimal(str(alloc_loan)), Decimal(str(alloc_loan)), clean_ref))
+                    self._apply_loan_repayment_allocation(
+                        cursor=cursor,
+                        member_id=member_id,
+                        alloc_amount=Decimal(str(alloc_loan)),
+                        clean_ref=clean_ref,
+                        clean_date=clean_date,
+                        target_loan_id=loan_id,
+                    )
 
                 if alloc_welfare > 0:
                     cursor.execute("""
@@ -15099,6 +16135,8 @@ class WealthbridgeDB:
                         je_lines.append({"account_code": "4030", "line_type": "CREDIT", "amount": Decimal(str(pass_part)), "memo": f"Passbook/ID Card Income ({member['member_code']})"})
                 if alloc_fines > 0:
                     je_lines.append({"account_code": "4040", "line_type": "CREDIT", "amount": Decimal(str(alloc_fines)), "memo": f"Disciplinary Fines Collected ({member['member_code']})"})
+                if alloc_bank_chg > 0:
+                    je_lines.append({"account_code": "1035", "line_type": "CREDIT", "amount": Decimal(str(alloc_bank_chg)), "memo": f"Bank Charges Receivable Cleared ({member['member_code']})"})
                 if alloc_loan > 0:
                     je_lines.append({"account_code": "1030", "line_type": "CREDIT", "amount": Decimal(str(alloc_loan)), "memo": f"Loan Principal Repayment ({member['member_code']})"})
                 if alloc_welfare > 0:
@@ -15140,46 +16178,262 @@ class WealthbridgeDB:
                     """, (officer_id_clean, json.dumps(alloc_cleaned), linked_payment_id))
 
             else:
-                cursor.execute("SELECT id, total_balance, encumbered_balance FROM savings_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
-                sav_row = cursor.fetchone()
-                curr_bal = float(sav_row["total_balance"]) if sav_row else 0.0
-                enc_bal = float(sav_row["encumbered_balance"]) if sav_row else 0.0
-                avail_bal = max(0.0, curr_bal - enc_bal)
-
-                if amt > avail_bal:
-                    raise ValueError(f"Insufficient funds: Cooperator available savings (NGN {avail_bal:,.2f}) cannot cover debit of NGN {amt:,.2f}.")
-
-                cursor.execute("""
-                    UPDATE savings_accounts
-                    SET total_balance = total_balance - %s
-                    WHERE member_id = %s;
-                """, (Decimal(str(amt)), member_id))
-
-                ts_batch = f"{int(time.time()*1000)}-{secrets.token_hex(3).upper()}"
+                d_cat = str(debit_category or "SAVINGS_WITHDRAWAL").strip().upper()
+                amt_dec = Decimal(str(amt))
                 payment_method = "INTERNAL_SET_OFF" if source_acc_code == "1020" else "POLARIS_BANK_TRANSFER"
+                idem_suffix = f" [IDEM:{idempotency_key}]" if idempotency_key else ""
+
+                disbursed_loan_id = None
+                extra_disb_je_lines = []
+                posted_form_fee_gl = False
+                if d_cat == "LOAN_DISBURSEMENT":
+                    if loan_id:
+                        cursor.execute("""
+                            SELECT l.*, COALESCE(lp.form_fee, 1000.00) AS product_form_fee,
+                                   COALESCE(lp.admin_cost_fee_percent, 0.00) AS product_profit_pct
+                            FROM loans l
+                            LEFT JOIN loan_products lp ON l.product_id = lp.id
+                            WHERE l.id = %s AND l.member_id = %s AND l.status = 'APPROVED'
+                            FOR UPDATE OF l;
+                        """, (int(loan_id), member_id))
+                        ln = cursor.fetchone()
+                        if not ln:
+                            raise ValueError(
+                                f"Selected loan (ID {loan_id}) is not an APPROVED loan for this cooperator."
+                            )
+                    else:
+                        cursor.execute("""
+                            SELECT l.*, COALESCE(lp.form_fee, 1000.00) AS product_form_fee,
+                                   COALESCE(lp.admin_cost_fee_percent, 0.00) AS product_profit_pct
+                            FROM loans l
+                            LEFT JOIN loan_products lp ON l.product_id = lp.id
+                            WHERE l.member_id = %s AND l.status = 'APPROVED'
+                            ORDER BY l.id DESC LIMIT 1 FOR UPDATE OF l;
+                        """, (member_id,))
+                        ln = cursor.fetchone()
+                    if not ln:
+                        raise ValueError(
+                            "No APPROVED loan application found for this cooperator. "
+                            "Please approve a loan in the Loans module before disbursing."
+                        )
+                    disbursed_loan_id = ln["id"]
+                    approved_principal = float(ln["principal_amount"] or 0.0)
+                    if amt > approved_principal + 0.01:
+                        raise ValueError(
+                            f"Disbursement amount (NGN {amt:,.2f}) exceeds approved loan principal "
+                            f"(NGN {approved_principal:,.2f}) on {ln['loan_reference']}."
+                        )
+                    disb_dt = datetime.strptime(clean_date, "%Y-%m-%d").date() if isinstance(clean_date, str) else clean_date
+                    t_mos = max(1, int(ln.get("tenure_months") or 1))
+                    m_mat = disb_dt.month + t_mos
+                    mat_dt = date(disb_dt.year + (m_mat - 1) // 12, ((m_mat - 1) % 12) + 1, min(disb_dt.day, 28))
+                    m_nxt = disb_dt.month + 1
+                    nxt_dt = date(disb_dt.year + (m_nxt - 1) // 12, ((m_nxt - 1) % 12) + 1, min(disb_dt.day, 28))
+                    cursor.execute("""
+                        UPDATE loans
+                        SET status = 'ACTIVE',
+                            current_approval_stage = 'DISBURSED',
+                            disbursement_date = %s,
+                            maturity_date = %s,
+                            next_due_date = %s,
+                            updated_at = NOW()
+                        WHERE id = %s;
+                    """, (clean_date, mat_dt, nxt_dt, ln["id"]))
+                    self._generate_loan_repayment_schedule(cursor, ln, disb_dt)
+
+                    # Recognize capitalized Form Fee (4015) and Profit (4020) in GL 1030 so sub-ledger matches 1:1
+                    cap_outstanding = Decimal(str(ln.get("outstanding_balance") or 0))
+                    cap_excess = max(Decimal("0.00"), cap_outstanding - Decimal(str(approved_principal)))
+                    if cap_excess > Decimal("0.00"):
+                        p_form = Decimal(str(ln.get("product_form_fee") or 0)).quantize(Decimal("0.01"))
+                        p_profit = (Decimal(str(approved_principal)) * Decimal(str(ln.get("product_profit_pct") or 0)) / Decimal("100.00")).quantize(Decimal("0.01"))
+                        rem_cap = cap_excess
+                        if p_form > Decimal("0.00") and rem_cap > Decimal("0.00"):
+                            rec_form = min(p_form, rem_cap)
+                            extra_disb_je_lines.append({"account_code": "1030", "line_type": "DEBIT", "amount": rec_form, "memo": f"Capitalized Loan Form Fee ({ln['loan_reference']})"})
+                            extra_disb_je_lines.append({"account_code": "4015", "line_type": "CREDIT", "amount": rec_form, "memo": f"Loan Form Fee Income ({ln['loan_reference']})"})
+                            rem_cap -= rec_form
+                            posted_form_fee_gl = True
+                        if p_profit > Decimal("0.00") and rem_cap > Decimal("0.00"):
+                            rec_prof = min(p_profit, rem_cap)
+                            extra_disb_je_lines.append({"account_code": "1030", "line_type": "DEBIT", "amount": rec_prof, "memo": f"Capitalized Loan Profit ({ln['loan_reference']})"})
+                            extra_disb_je_lines.append({"account_code": "4020", "line_type": "CREDIT", "amount": rec_prof, "memo": f"Loan Profit & Admin Income ({ln['loan_reference']})"})
+                            rem_cap -= rec_prof
+
+                    txn_cat = "LOAN_DISBURSEMENT"
+                    debit_gl_code = "1030"
+                    debit_memo = f"Loan Disbursement ({ln['loan_reference']}) — {member['member_code']}"
+                    txn_narration = f"Loan Disbursement ({ln['loan_reference']}): {clean_narration}"
+
+                elif d_cat == "TARGET_SAVINGS_WITHDRAWAL":
+                    cursor.execute("""
+                        SELECT id, title, current_balance
+                        FROM target_savings_accounts
+                        WHERE member_id = %s AND status = 'ACTIVE'
+                        ORDER BY id ASC FOR UPDATE;
+                    """, (member_id,))
+                    t_rows = cursor.fetchall()
+                    t_total = sum(float(r["current_balance"] or 0.0) for r in t_rows)
+                    if amt > t_total:
+                        raise ValueError(f"Insufficient Target Savings: Available balance (NGN {t_total:,.2f}) cannot cover withdrawal of NGN {amt:,.2f}.")
+                    rem = amt
+                    for tr in t_rows:
+                        if rem <= 0:
+                            break
+                        cur_t = float(tr["current_balance"] or 0.0)
+                        take = min(rem, cur_t)
+                        if take > 0:
+                            new_t = Decimal(str(round(cur_t - take, 2)))
+                            cursor.execute("UPDATE target_savings_accounts SET current_balance = %s WHERE id = %s;", (new_t, tr["id"]))
+                            cursor.execute("""
+                                INSERT INTO target_savings_transactions (
+                                    target_account_id, member_id, transaction_type, amount, balance_after,
+                                    payment_method, channel_reference, narration
+                                ) VALUES (%s, %s, 'WITHDRAWAL', %s, %s, %s, %s, %s);
+                            """, (tr["id"], member_id, Decimal(str(take)), new_t, payment_method, clean_ref, clean_narration))
+                            rem -= take
+                    txn_cat = "TARGET_SAVINGS"
+                    debit_gl_code = "2020"
+                    debit_memo = f"Target Savings Withdrawal — {member['member_code']}"
+                    txn_narration = f"Target Savings Withdrawal ({clean_narration})"
+
+                elif d_cat == "WELFARE_WITHDRAWAL":
+                    cursor.execute("SELECT id, cumulative_contributions FROM welfare_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
+                    wf = cursor.fetchone()
+                    wf_bal = float(wf["cumulative_contributions"] or 0.0) if wf else 0.0
+                    if amt > wf_bal:
+                        raise ValueError(f"Insufficient Welfare balance (NGN {wf_bal:,.2f}) cannot cover withdrawal of NGN {amt:,.2f}.")
+                    cursor.execute("UPDATE welfare_accounts SET cumulative_contributions = cumulative_contributions - %s WHERE member_id = %s;", (amt_dec, member_id))
+                    txn_cat = "WELFARE_FUND"
+                    debit_gl_code = "2030"
+                    debit_memo = f"Welfare Withdrawal — {member['member_code']}"
+                    txn_narration = f"Welfare Withdrawal ({clean_narration})"
+
+                elif d_cat == "SHARE_CAPITAL_ADJUSTMENT":
+                    cursor.execute("SELECT id, paid_up_amount FROM share_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
+                    sh = cursor.fetchone()
+                    sh_bal = float(sh["paid_up_amount"] or 0.0) if sh else 0.0
+                    if amt > sh_bal:
+                        raise ValueError(f"Insufficient Share Capital (NGN {sh_bal:,.2f}) cannot cover adjustment of NGN {amt:,.2f}.")
+                    new_sh = Decimal(str(round(sh_bal - amt, 2)))
+                    new_units = int(new_sh // 1000)
+                    cursor.execute("""
+                        UPDATE share_accounts
+                        SET paid_up_amount = %s, units_held = %s, is_minimum_met = %s, benefits_qualified = %s
+                        WHERE member_id = %s;
+                    """, (new_sh, new_units, new_units >= 5, new_units >= 5, member_id))
+                    txn_cat = "SHARE_CAPITAL"
+                    debit_gl_code = "3010"
+                    debit_memo = f"Share Capital Adjustment — {member['member_code']}"
+                    txn_narration = f"Share Capital Adjustment ({clean_narration})"
+
+                else:
+                    # SAVINGS_WITHDRAWAL or OTHER_DEBIT
+                    cursor.execute("SELECT id, total_balance, encumbered_balance FROM savings_accounts WHERE member_id = %s FOR UPDATE;", (member_id,))
+                    sav_row = cursor.fetchone()
+                    curr_bal = float(sav_row["total_balance"]) if sav_row else 0.0
+                    enc_bal = float(sav_row["encumbered_balance"]) if sav_row else 0.0
+                    avail_bal = max(0.0, curr_bal - enc_bal)
+
+                    if amt > avail_bal:
+                        raise ValueError(f"Insufficient funds: Cooperator available savings (NGN {avail_bal:,.2f}) cannot cover debit of NGN {amt:,.2f}.")
+
+                    cursor.execute("""
+                        UPDATE savings_accounts
+                        SET total_balance = total_balance - %s
+                        WHERE member_id = %s;
+                    """, (amt_dec, member_id))
+                    txn_cat = "SAVINGS" if d_cat == "SAVINGS_WITHDRAWAL" else d_cat
+                    debit_gl_code = "2010"
+                    debit_memo = f"Member Savings Debit ({d_cat}) — {member['member_code']}"
+                    txn_narration = f"{d_cat.replace('_', ' ').title()} ({clean_narration})"
+
                 cursor.execute("""
                     INSERT INTO transactions (
                         transaction_ref, member_id, transaction_type, ledger_category,
                         amount, payment_method, channel_reference, narration, status, transaction_date
                     ) VALUES (
-                        %s, %s, 'DEBIT', 'SAVINGS', %s, %s, %s, %s, 'VERIFIED', %s
+                        %s, %s, 'DEBIT', %s, %s, %s, %s, %s, 'VERIFIED', %s
                     );
                 """, (
-                    f"TXN-DEB-{member_id}-{ts_batch}", member_id, Decimal(str(amt)),
-                    payment_method, clean_ref, f"Direct Savings Debit ({clean_narration})", clean_date
+                    f"TXN-DEB-{member_id}-{ts_batch}", member_id, txn_cat, amt_dec,
+                    payment_method, clean_ref, txn_narration, clean_date
                 ))
 
                 je_lines = [
-                    {"account_code": "2010", "line_type": "DEBIT", "amount": Decimal(str(amt)), "memo": f"Member Savings Debit — {member['member_code']}"},
-                    {"account_code": source_acc_code, "line_type": "CREDIT", "amount": Decimal(str(amt)), "memo": f"Outflow via {clean_source} ({clean_ref})"}
-                ]
+                    {"account_code": debit_gl_code, "line_type": "DEBIT", "amount": amt_dec, "memo": debit_memo},
+                    {"account_code": source_acc_code, "line_type": "CREDIT", "amount": amt_dec, "memo": f"Outflow via {clean_source} ({clean_ref})"}
+                ] + extra_disb_je_lines
+
+                if apply_bank_charges and not is_internal_channel:
+                    chg = self.calculate_bank_debit_charges(amt_dec)
+                    tot_chg = Decimal(str(chg.get("total_bank_charges") or 0.0))
+                    if tot_chg > 0:
+                        chg_desc = (
+                            f"Bank Charges Billed (CAMF ₦{chg['camf_amount']:,.2f}, "
+                            f"Stamp ₦{chg['stamp_duty_amount']:,.2f}, VAT ₦{chg['vat_amount']:,.2f}, "
+                            f"NIP ₦{chg['transfer_fee']:,.2f}) — {clean_ref}"
+                        )
+                        cursor.execute("""
+                            INSERT INTO transactions (
+                                transaction_ref, member_id, transaction_type, ledger_category,
+                                amount, payment_method, channel_reference, narration, status, transaction_date
+                            ) VALUES (
+                                %s, %s, 'DEBIT', 'BANK_CHARGE_RECOVERY', %s, 'INTERNAL_SET_OFF', %s, %s, 'VERIFIED', %s
+                            );
+                        """, (
+                            f"TXN-BCG-{member_id}-{ts_batch}", member_id, tot_chg,
+                            clean_ref, chg_desc, clean_date
+                        ))
+                        je_lines.append({"account_code": "1035", "line_type": "DEBIT", "amount": tot_chg, "memo": f"Bank Charges Billed to {member['member_code']} ({clean_ref})"})
+                        je_lines.append({"account_code": "4018", "line_type": "CREDIT", "amount": tot_chg, "memo": f"Bank Charge Recovery Income ({member['member_code']})"})
+
+                # Apply any active Linked Ledger Fee Rules (e.g., Loan Form Fee attached to LOAN_DISBURSEMENT)
+                cursor.execute("""
+                    SELECT id, rule_name, fee_gl_code, receivable_gl_code, calc_mode, fee_value, collection_mode
+                    FROM ledger_fee_rules
+                    WHERE trigger_category = %s AND is_active = TRUE
+                    ORDER BY id ASC;
+                """, (d_cat,))
+                fee_rules = cursor.fetchall() or []
+                for fr in fee_rules:
+                    if d_cat == "LOAN_DISBURSEMENT" and posted_form_fee_gl and str(fr.get("fee_gl_code")) == "4015":
+                        continue
+                    f_val = Decimal(str(fr["fee_value"] or 0))
+                    if str(fr["calc_mode"]).upper() == "PERCENTAGE":
+                        f_amt = (amt_dec * f_val / Decimal("100")).quantize(Decimal("0.01"))
+                    else:
+                        f_amt = f_val.quantize(Decimal("0.01"))
+                    if f_amt <= 0:
+                        continue
+                    cursor.execute("""
+                        INSERT INTO transactions (
+                            transaction_ref, member_id, transaction_type, ledger_category,
+                            amount, payment_method, channel_reference, narration, status, transaction_date
+                        ) VALUES (
+                            %s, %s, 'DEBIT', 'LINKED_FEE', %s, 'INTERNAL_SET_OFF', %s, %s, 'VERIFIED', %s
+                        );
+                    """, (
+                        f"TXN-FEE-{fr['id']}-{member_id}-{ts_batch}", member_id, f_amt,
+                        clean_ref, f"{fr['rule_name']} ({d_cat}) — {clean_ref}", clean_date
+                    ))
+                    if d_cat == "LOAN_DISBURSEMENT" and fr["collection_mode"] == "ADD_TO_RECEIVABLE":
+                        cursor.execute("""
+                            UPDATE loans
+                            SET outstanding_balance = outstanding_balance + %s,
+                                total_amount_payable = total_amount_payable + %s,
+                                updated_at = NOW()
+                            WHERE member_id = %s AND status = 'ACTIVE' AND disbursement_date = %s;
+                        """, (f_amt, f_amt, member_id, clean_date))
+                    je_lines.append({"account_code": fr["receivable_gl_code"], "line_type": "DEBIT", "amount": f_amt, "memo": f"{fr['rule_name']} Receivable ({member['member_code']})"})
+                    je_lines.append({"account_code": fr["fee_gl_code"], "line_type": "CREDIT", "amount": f_amt, "memo": f"{fr['rule_name']} Income ({member['member_code']})"})
 
                 self._post_journal_entry_with_cursor(
                     cursor=cursor,
                     entry_date=clean_date,
                     source_module="REMITTANCE_WATERFALL",
                     source_reference=clean_ref,
-                    narration=f"Treasury Direct Debit — {member['first_name']} {member['last_name']} ({clean_ref})",
+                    narration=f"Treasury {d_cat.replace('_', ' ').title()} — {member['first_name']} {member['last_name']} ({clean_ref}){idem_suffix}",
                     lines=je_lines,
                     created_by=officer_id_clean,
                     approved_by=officer_id_clean,

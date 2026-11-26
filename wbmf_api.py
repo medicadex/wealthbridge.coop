@@ -733,9 +733,31 @@ class ReviewAdjustmentRequest(BaseModel):
     action: str = Field(..., description="'APPROVE' or 'REJECT'")
     rejection_reason: Optional[str] = Field(default=None, description="Mandatory if action is REJECT")
 
+class LoanProductRequest(BaseModel):
+    product_name: str = Field(..., min_length=2)
+    product_code: str = Field(..., min_length=2)
+    min_membership_months: int = Field(default=0, ge=0)
+    max_multiplier_of_savings: float = Field(default=2.0, ge=0)
+    max_principal_ceiling: float = Field(default=5000000.0, gt=0)
+    admin_cost_fee_percent: float = Field(default=0.0, ge=0)
+    form_fee: float = Field(default=1000.0, ge=0)
+    min_tenure_months: int = Field(default=1, ge=1)
+    max_tenure_months: int = Field(default=12, ge=1)
+    is_active: bool = Field(default=True)
+    description: Optional[str] = Field(default="")
+
+class LedgerFeeRuleRequest(BaseModel):
+    rule_name: str = Field(..., min_length=2)
+    trigger_category: str = Field(..., min_length=2)
+    fee_gl_code: str = Field(..., min_length=2)
+    receivable_gl_code: str = Field(default="1030")
+    calc_mode: str = Field(default="FIXED")
+    fee_value: float = Field(..., gt=0)
+    collection_mode: str = Field(default="ADD_TO_RECEIVABLE")
+
 class ProcessSimplifiedRemittanceRequest(BaseModel):
-    member_id: int = Field(..., description="Cooperator member ID")
-    source: str = Field(default="Polaris Bank Limited - 1140591312", description="Where the money was removed/transferred (Bank or Internal Transfer)")
+    member_id: Optional[int] = Field(default=None, description="Cooperator member ID (optional for Administrative or GL-to-GL transfers)")
+    source: str = Field(default="Polaris Bank Limited - 1140591312", description="Bank account or INTERNAL_TRANSFER")
     transaction_type: str = Field(default="CREDIT", description="CREDIT or DEBIT")
     payment_date: Optional[str] = Field(default=None, description="Transaction date (YYYY-MM-DD)")
     total_amount: float = Field(..., description="Total remittance amount")
@@ -743,6 +765,14 @@ class ProcessSimplifiedRemittanceRequest(BaseModel):
     narration: Optional[str] = Field(default=None, description="Audit narration")
     allocations: Optional[Dict[str, float]] = Field(default=None, description="Granular row allocation amounts")
     linked_payment_id: Optional[int] = Field(default=None, description="Optional manual_bank_payments row ID to reconcile")
+    debit_category: Optional[str] = Field(default=None, description="Debit category: LOAN_DISBURSEMENT, SAVINGS_WITHDRAWAL, TARGET_SAVINGS_WITHDRAWAL, WELFARE_WITHDRAWAL, SHARE_CAPITAL_ADJUSTMENT, OTHER_DEBIT")
+    is_administrative: bool = Field(default=False, description="True for non-member Administrative GL transactions")
+    admin_gl_code: Optional[str] = Field(default=None, description="Target General Ledger account code for administrative transactions")
+    transfer_source_account: Optional[str] = Field(default=None, description="Source ledger/GL code for Internal Transfer")
+    transfer_dest_account: Optional[str] = Field(default=None, description="Destination ledger/GL code for Internal Transfer")
+    idempotency_key: Optional[str] = Field(default=None, description="Client-generated idempotency key to prevent duplicate posting")
+    apply_bank_charges: bool = Field(default=False, description="Bill statutory bank charges (CAMF, Stamp Duty, VAT, NIP) to member (GL 1035 / 4018)")
+    loan_id: Optional[int] = Field(default=None, description="Specific APPROVED loan ID to disburse for LOAN_DISBURSEMENT")
 
 class ModifyRemittanceRequest(BaseModel):
     member_id: int = Field(..., description="Cooperator member ID")
@@ -3253,6 +3283,48 @@ def get_loan_products():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+# ── Loan Products Admin CRUD ─────────────────────────────────────────────────
+
+@app.get("/api/admin/loan-products")
+def get_all_loan_products_admin(user: Dict[str, Any] = Depends(get_current_user)):
+    """Return ALL loan products (active + inactive) for executive management."""
+    allowed = {"manage_loans", "configure_system", "manage_accounting"}
+    if not (user.get("is_executive") or allowed.intersection(user.get("permissions", []))):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    try:
+        products = db.get_active_loan_products(include_inactive=True)
+        return {"status": "success", "data": products}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/admin/loan-products", status_code=201)
+def create_loan_product_endpoint(payload: LoanProductRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Create a new loan product. Executive / manage_loans permission required."""
+    allowed = {"manage_loans", "configure_system"}
+    if not (user.get("is_executive") or allowed.intersection(user.get("permissions", []))):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    try:
+        result = db.create_loan_product(**payload.model_dump())
+        return result
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.put("/api/admin/loan-products/{product_id}")
+def update_loan_product_endpoint(product_id: int, payload: LoanProductRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Update an existing loan product. Executive / manage_loans permission required."""
+    allowed = {"manage_loans", "configure_system"}
+    if not (user.get("is_executive") or allowed.intersection(user.get("permissions", []))):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    try:
+        result = db.update_loan_product(product_id=product_id, **payload.model_dump())
+        return result
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/api/members/guarantor-candidates")
 def get_guarantor_candidates(user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves active cooperators eligible to guarantee a loan."""
@@ -3561,7 +3633,15 @@ def process_simplified_remittance_endpoint(payload: ProcessSimplifiedRemittanceR
             narration=payload.narration,
             allocations=payload.allocations or {},
             linked_payment_id=payload.linked_payment_id,
-            officer_id=officer_id_clean
+            officer_id=officer_id_clean,
+            debit_category=payload.debit_category,
+            is_administrative=payload.is_administrative,
+            admin_gl_code=payload.admin_gl_code,
+            transfer_source_account=payload.transfer_source_account,
+            transfer_dest_account=payload.transfer_dest_account,
+            idempotency_key=payload.idempotency_key,
+            apply_bank_charges=payload.apply_bank_charges,
+            loan_id=payload.loan_id
         )
         return res
     except ValueError as ve:
@@ -4233,12 +4313,81 @@ def get_chart_of_accounts(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Retrieves standard Chart of Accounts with live posted debit/credit/net balances."""
-    if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", []) or "view_financial_statements" in user.get("permissions", [])):
+    if not (
+        user.get("is_executive")
+        or {"manage_accounting", "view_financial_statements", "verify_contributions", "manage_inward_remittances"}.intersection(user.get("permissions", []))
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required to view general ledger accounts.")
     try:
         return {"status": "success", "data": db.get_chart_of_accounts(account_type=account_type)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/accounting/ledger-fee-rules")
+def list_ledger_fee_rules(
+    trigger_category: Optional[str] = Query(None),
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    if not (user.get("is_executive") or {"manage_accounting", "manage_inward_remittances", "verify_contributions"}.intersection(user.get("permissions", []))):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    return {"status": "success", "data": db.get_ledger_fee_rules(trigger_category=trigger_category)}
+
+@app.post("/api/accounting/ledger-fee-rules")
+def create_ledger_fee_rule_endpoint(
+    payload: LedgerFeeRuleRequest,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", [])):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accounting executive clearance required.")
+    try:
+        return db.create_ledger_fee_rule(
+            rule_name=payload.rule_name,
+            trigger_category=payload.trigger_category,
+            fee_gl_code=payload.fee_gl_code,
+            receivable_gl_code=payload.receivable_gl_code,
+            calc_mode=payload.calc_mode,
+            fee_value=payload.fee_value,
+            collection_mode=payload.collection_mode,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+@app.delete("/api/accounting/ledger-fee-rules/{rule_id}")
+def delete_ledger_fee_rule_endpoint(rule_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", [])):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accounting executive clearance required.")
+    return db.delete_ledger_fee_rule(rule_id)
+
+@app.get("/api/loans/{loan_id}/offer-schedule/pdf")
+def get_loan_offer_schedule_pdf(
+    loan_id: int,
+    request: Request,
+    token: Optional[str] = Query(None)
+):
+    """Generates official Loan Offer & Repayment Schedule PDF after approval."""
+    auth_token = None
+    auth_hdr = request.headers.get("authorization", "")
+    if auth_hdr.lower().startswith("bearer "):
+        auth_token = auth_hdr[7:].strip()
+    elif token:
+        auth_token = token.strip()
+    if not auth_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication is required.")
+    with _auth_lock:
+        session = _sessions.get(auth_token)
+        if not session or session["expires_at"] <= time.time():
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired.")
+    user = db.get_member_authorization_context(session["member_id"])
+    loan_data = db.get_loan_offer_schedule_data(loan_id)
+    if loan_data["member_id"] != user["id"] and not user.get("is_executive"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    pdf_bytes = AdvicePdfService.generate_loan_offer_schedule_pdf(loan_data)
+    filename = f"Wealthbridge_Loan_Offer_{loan_data['loan_reference']}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+    )
 
 @app.post("/api/accounting/chart-of-accounts")
 def create_chart_of_accounts_account(
@@ -4271,7 +4420,10 @@ def list_administrative_ledgers(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Lists all collective administrative ledgers and special purpose funds."""
-    if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", []) or "view_financial_statements" in user.get("permissions", [])):
+    if not (
+        user.get("is_executive")
+        or {"manage_accounting", "view_financial_statements", "verify_contributions", "manage_inward_remittances"}.intersection(user.get("permissions", []))
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required to view administrative ledgers.")
     try:
         ledgers = db.get_administrative_ledgers(status=status)
@@ -4378,7 +4530,10 @@ def get_trial_balance(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Generates standard Trial Balance verifying double-entry Debits == Credits."""
-    if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", []) or "view_financial_statements" in user.get("permissions", [])):
+    if not (
+        user.get("is_executive")
+        or {"manage_accounting", "view_financial_statements", "verify_contributions", "manage_inward_remittances"}.intersection(user.get("permissions", []))
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required to view trial balance.")
     try:
         return {"status": "success", "data": db.get_trial_balance(as_of_date=as_of_date)}
@@ -4393,7 +4548,10 @@ def get_income_expenditure_statement(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Generates Statement of Comprehensive Income (Operational Surplus and 50% statutory reserve)."""
-    if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", []) or "view_financial_statements" in user.get("permissions", [])):
+    if not (
+        user.get("is_executive")
+        or {"manage_accounting", "view_financial_statements", "verify_contributions", "manage_inward_remittances"}.intersection(user.get("permissions", []))
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required to view income statements.")
     try:
         return {"status": "success", "data": db.get_income_and_expenditure(date_from=date_from, date_to=date_to)}
@@ -4407,7 +4565,10 @@ def get_balance_sheet(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Generates Statement of Financial Position (Balance Sheet: Assets == Liabilities + Equity)."""
-    if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", []) or "view_financial_statements" in user.get("permissions", [])):
+    if not (
+        user.get("is_executive")
+        or {"manage_accounting", "view_financial_statements", "verify_contributions", "manage_inward_remittances"}.intersection(user.get("permissions", []))
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required to view balance sheet.")
     try:
         return {"status": "success", "data": db.get_balance_sheet(as_of_date=as_of_date)}
@@ -4422,7 +4583,10 @@ def get_cash_flow_statement(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Generates Cash Flow Statement (Operating, Investing, Financing activities)."""
-    if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", []) or "view_financial_statements" in user.get("permissions", [])):
+    if not (
+        user.get("is_executive")
+        or {"manage_accounting", "view_financial_statements", "verify_contributions", "manage_inward_remittances"}.intersection(user.get("permissions", []))
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required to view cash flows.")
     try:
         return {"status": "success", "data": db.get_cash_flow_statement(date_from=date_from, date_to=date_to)}
@@ -4438,7 +4602,10 @@ def get_journal_entries(
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Lists General Ledger journal entries with full line items."""
-    if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", []) or "view_financial_statements" in user.get("permissions", [])):
+    if not (
+        user.get("is_executive")
+        or {"manage_accounting", "view_financial_statements", "verify_contributions", "manage_inward_remittances"}.intersection(user.get("permissions", []))
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required to view journal entries.")
     try:
         return {"status": "success", "data": db.get_journal_entries(status=status_filter, limit=limit, offset=offset)}

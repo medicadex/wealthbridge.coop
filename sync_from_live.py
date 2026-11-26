@@ -106,8 +106,6 @@ def main() -> int:
         restore_cmd = [
             psql,
             f"--dbname={local_url}",
-            "-v",
-            "ON_ERROR_STOP=1",
             "-q",
             "-f",
             dump_file,

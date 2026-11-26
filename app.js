@@ -15,36 +15,36 @@ var EXECUTIVE_DESKS = {
     label: "Treasury & Banking",
     icon: "🏛️",
     subtabs: [
-      { key: "fin", label: "💰 Financial Secretary Desk" },
-      { key: "polaris", label: "💳 Remittance & Inward Payments Desk", badgeId: "tab-polaris-badge" },
-      { key: "reconciliation", label: "📑 Bank Statement Reconciliation", badgeId: "tab-reconciliation-badge" }
+      { key: "fin", label: "💰 Finance Desk" },
+      { key: "polaris", label: "💳 Payments Desk", badgeId: "tab-polaris-badge" },
+      { key: "reconciliation", label: "📑 Bank Reconciliation", badgeId: "tab-reconciliation-badge" }
     ]
   },
   credit: {
     label: "Credit & Facilities",
     icon: "💳",
     subtabs: [
-      { key: "loans", label: "💳 Multi-Tier Loans & Appeals", badgeId: "tab-loans-badge" },
-      { key: "targets", label: "🎯 Target Savings Desk", badgeId: "tab-targets-badge" }
+      { key: "loans", label: "💳 Loans & Appeals", badgeId: "tab-loans-badge" },
+      { key: "targets", label: "🎯 Target Savings", badgeId: "tab-targets-badge" }
     ]
   },
   accounting: {
     label: "Accounting & Audit",
     icon: "📊",
     subtabs: [
-      { key: "accounting", label: "📊 General Ledger & Accounts" },
-      { key: "audit", label: "📜 Forensic Audit Trail" },
-      { key: "dividends", label: "💎 Dividends & Annual Surplus" },
-      { key: "reports", label: "📑 Statutory Reports & Backups", badgeId: "tab-reports-badge" }
+      { key: "accounting", label: "📊 General Ledger" },
+      { key: "audit", label: "📜 Audit Trail" },
+      { key: "dividends", label: "💎 Dividends & Surplus" },
+      { key: "reports", label: "📑 Reports & Backups", badgeId: "tab-reports-badge" }
     ]
   },
   governance: {
     label: "Governance & Config",
     icon: "⚙️",
     subtabs: [
-      { key: "pres", label: "👑 Presidential & Board Desk" },
-      { key: "rbac", label: "🛡️ RBAC & Governance Roles" },
-      { key: "admin", label: "💻 Systems & Statutory Config" }
+      { key: "pres", label: "👑 President & Board" },
+      { key: "rbac", label: "🛡️ Roles & Access" },
+      { key: "admin", label: "💻 System Config" }
     ]
   }
 };
@@ -732,7 +732,7 @@ class WMCInactivityManager {
           Session Inactivity Warning
         </h3>
         <p class="mt-2 text-xs text-slate-500 leading-relaxed px-2">
-          For your account security and statutory cooperative data protection (NDPA 2023), your active Wealthbridge session is about to expire due to inactivity.
+          For your account security and data protection (NDPA 2023), your Wealthbridge session is about to expire due to inactivity.
         </p>
 
         <!-- Countdown Visual -->
@@ -1107,7 +1107,7 @@ function openMobileDrawer() {
   
   const nameEl = document.getElementById("mobile-drawer-member-name");
   if (nameEl && currentUser) {
-    nameEl.textContent = `${currentUser.full_name || 'Cooperator'} (${currentUser.member_code || ''})`;
+    nameEl.textContent = `${currentUser.full_name || 'Member'} (${currentUser.member_code || ''})`;
   }
 }
 
@@ -1207,7 +1207,7 @@ function updateAuthNavUI() {
   if (authBox) authBox.classList.remove("hidden");
 
   // Initials
-  const names = (currentUser.full_name || "Cooperator").split(" ");
+  const names = (currentUser.full_name || "Member").split(" ");
   const initials = names.length > 1 ? (names[0][0] + names[1][0]).toUpperCase() : names[0].substring(0, 2).toUpperCase();
   if (avatar) avatar.textContent = initials;
 
@@ -1244,10 +1244,10 @@ function updateAuthNavUI() {
   const sidebarExecSection = document.getElementById("sidebar-exec-section");
   const kycPct = currentUser.kyc_completion_percent || 0;
 
-  if (sideUserName) sideUserName.textContent = currentUser.full_name || "Cooperator";
+  if (sideUserName) sideUserName.textContent = currentUser.full_name || "Member";
   if (sideAvatarInitials) sideAvatarInitials.textContent = initials;
   if (topbarUserAvatar) topbarUserAvatar.textContent = initials;
-  if (topbarUserName) topbarUserName.textContent = currentUser.full_name || "Cooperator";
+  if (topbarUserName) topbarUserName.textContent = currentUser.full_name || "Member";
   if (topbarUserCode) topbarUserCode.textContent = currentUser.member_code || "WMC-MEMBER";
   if (topbarKycText) topbarKycText.textContent = `KYC: ${kycPct}%`;
   if (sidebarKycBadge) sidebarKycBadge.textContent = `${kycPct}%`;
@@ -1343,16 +1343,16 @@ function updateAuthNavUI() {
   const profileSecBadge = document.getElementById("profile-security-badge");
 
   if (ddAvatar) ddAvatar.textContent = initials;
-  if (ddName) ddName.textContent = currentUser.full_name || "Cooperator";
+  if (ddName) ddName.textContent = currentUser.full_name || "Member";
   if (ddCode) ddCode.textContent = currentUser.member_code || "WMC-MEMBER";
   if (ddRole) ddRole.textContent = (currentUser.primary_role || "MEMBER").replace(/_/g, " ");
   if (ddEmail) ddEmail.textContent = currentUser.email || "No email";
   if (ddKyc) ddKyc.textContent = `KYC ${kycPct}%`;
   if (ddPortalTitle) ddPortalTitle.textContent = currentUser.is_executive ? "Executive Desk" : "Member Portal";
-  if (ddPortalDesc) ddPortalDesc.textContent = currentUser.is_executive ? "Administrative control center" : "Cooperative accounts & loans";
+  if (ddPortalDesc) ddPortalDesc.textContent = currentUser.is_executive ? "Administrative control center" : "Member accounts & loans";
 
   if (topbarDdAvatar) topbarDdAvatar.textContent = initials;
-  if (topbarDdName) topbarDdName.textContent = currentUser.full_name || "Cooperator";
+  if (topbarDdName) topbarDdName.textContent = currentUser.full_name || "Member";
   if (topbarDdCode) topbarDdCode.textContent = currentUser.member_code || "WMC-MEMBER";
   if (topbarDdRole) topbarDdRole.textContent = (currentUser.primary_role || "MEMBER").replace(/_/g, " ");
   if (topbarDdPortalTitle) topbarDdPortalTitle.textContent = "Public Site";
@@ -1370,7 +1370,7 @@ function updateAuthNavUI() {
   // Mobile Drawer Sync
   const drawerMemberName = document.getElementById("mobile-drawer-member-name");
   if (drawerMemberName) {
-    drawerMemberName.textContent = currentUser ? `${currentUser.full_name || 'Cooperator'} (${currentUser.member_code || ''})` : "WMC Cooperator";
+    drawerMemberName.textContent = currentUser ? `${currentUser.full_name || 'Member'} (${currentUser.member_code || ''})` : "WMC Member";
   }
   const drawerExecSec = document.getElementById("mobile-drawer-exec-section");
   if (drawerExecSec) {
@@ -1621,7 +1621,7 @@ function handleRoute() {
     }
     // Gating for unconfirmed registration fee
     if (!currentUser.is_admin_only && !currentUser.registration_fee_paid && ["dashboard", "dues", "targets", "loans", "health"].includes(route)) {
-      alert(`⚠️ Statutory Onboarding Required: Your entrance & passbook fee is pending confirmation. All financial services remain restricted until verified. You may complete your KYC biodata on your Profile page.`);
+      alert(`⚠️ Onboarding Pending: Your entrance & passbook fee is pending confirmation. Complete your KYC on the Profile page.`);
       window.location.hash = "#/profile";
       return;
     }
@@ -1731,13 +1731,13 @@ function updateAppHeaderTitle(route) {
   const title = document.getElementById("app-page-title");
   
   const map = {
-    dashboard: { bc: "Cooperator Workspace", title: "📊 Member Dashboard" },
-    dues: { bc: "Billing & Remittances", title: "💳 Dues & Payments" },
-    targets: { bc: "Goal Vaults", title: "🎯 Dynamic Target Savings" },
-    loans: { bc: "Financing & Solidarity", title: "🤝 0% Interest Loans & Welfare" },
-    health: { bc: "Standing & Valuation", title: "🩺 Cooperator Financial Health & Net Worth" },
+    dashboard: { bc: "Member Workspace", title: "📊 Member Dashboard" },
+    dues: { bc: "Billing & Payments", title: "💳 Dues & Payments" },
+    targets: { bc: "Goal Vaults", title: "🎯 Target Savings" },
+    loans: { bc: "Loans & Welfare", title: "🤝 0% Interest Loans & Welfare" },
+    health: { bc: "Standing & Valuation", title: "🩺 Financial Health & Net Worth" },
     profile: { bc: "KYC & Identity", title: "👤 My Profile & Verification" },
-    executive: { bc: "Board & Secretarial Console", title: "🏛️ Executive Governance Desks" }
+    executive: { bc: "Board & Secretariat", title: "🏛️ Executive Desks" }
   };
 
   const item = map[route] || { bc: "Workspace", title: "Member Dashboard" };
@@ -1891,7 +1891,7 @@ function populateProfilePageData() {
       idKycNotice.innerHTML = `
         <div class="flex items-center gap-2 text-xs text-amber-300">
           <span>🔒</span>
-          <span><strong>Statutory Rule:</strong> Your Official Electronic Membership ID Card is accessible only <strong>after formal Secretariat approval</strong> and admission into active Society standing. Profile KYC completion is currently at <strong>${kycVal}%</strong>.</span>
+          <span><strong>Note:</strong> Your Membership ID Card unlocks <strong>after Secretariat approval</strong>. Your KYC is at <strong>${kycVal}%</strong>.</span>
         </div>
       `;
     }
@@ -2389,7 +2389,7 @@ async function approveKYC(memberId) {
 }
 
 async function rejectKYC(memberId) {
-  const reason = prompt("Please provide statutory reason for rejecting/suspending this application:");
+  const reason = prompt("Please provide a reason for rejecting/suspending this application:");
   if (!reason) return;
 
   try {
@@ -2458,7 +2458,7 @@ async function loadExecMembersRegistry() {
           <td class="p-3">
             ${m.executive_portfolio 
               ? `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-200">${m.executive_portfolio.replace(/_/g, " ")}</span>` 
-              : `<span class="text-slate-400">Cooperator</span>`}
+              : `<span class="text-slate-400">Member</span>`}
           </td>
           <td class="p-3 font-semibold text-slate-800">${m.share_units} Units (₦${parseFloat(m.share_equity_paid).toLocaleString()})</td>
           <td class="p-3 font-bold text-blue-700">₦${parseFloat(m.savings_balance).toLocaleString()}</td>
@@ -2487,7 +2487,7 @@ function renderMembersManagementTable(list) {
   if (!tbody) return;
 
   if (!list || list.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400 font-semibold">🔍 No cooperator records found matching your filters.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400 font-semibold">🔍 No members found matching your filters.</td></tr>`;
     return;
   }
 
@@ -2503,7 +2503,7 @@ function renderMembersManagementTable(list) {
           <div class="font-mono font-bold text-slate-900 text-xs">${m.member_code}</div>
           ${m.executive_portfolio 
             ? `<span class="inline-block px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-1">${m.executive_portfolio.replace(/_/g, " ")}</span>` 
-            : `<span class="text-[10px] text-slate-400">Cooperator</span>`}
+            : `<span class="text-[10px] text-slate-400">Member</span>`}
         </td>
 
         <!-- 2. Biodata -->
@@ -2552,11 +2552,11 @@ function renderMembersManagementTable(list) {
         <!-- 7. Action Suite -->
         <td class="p-3 text-right align-middle">
           <div class="flex items-center justify-end gap-1.5">
-            <button type="button" onclick="openAdminMemberFinancialHealth(${m.id})" title="Inspect Cooperator Financial Health &amp; Net Worth" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 font-bold text-[11px] transition flex items-center gap-1 shadow-sm">
+            <button type="button" onclick="openAdminMemberFinancialHealth(${m.id})" title="Inspect Member Financial Health &amp; Net Worth" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 font-bold text-[11px] transition flex items-center gap-1 shadow-sm">
               <span>🩺</span>
               <span class="hidden sm:inline">Health</span>
             </button>
-            <button type="button" onclick="openApplicantDossier(${m.id})" title="Inspect Cooperator Registration Dossier" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 font-bold text-[11px] transition flex items-center gap-1 shadow-sm">
+            <button type="button" onclick="openApplicantDossier(${m.id})" title="Inspect Member Registration Dossier" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 font-bold text-[11px] transition flex items-center gap-1 shadow-sm">
               <span>🔍</span>
               <span class="hidden sm:inline">Dossier</span>
             </button>
@@ -2667,7 +2667,7 @@ async function handleAdminAddMemberSubmit(e) {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "Enroll Cooperator →";
+      btn.textContent = "Enroll Member →";
     }
   }
 }
@@ -2869,7 +2869,7 @@ const CONFIG_CATEGORIES = {
     ]
   },
   dues_welfare: {
-    name: "Statutory Dues & Welfare",
+    name: "Dues & Welfare",
     icon: "💳",
     badgeClass: "bg-rose-100 text-rose-900 border-rose-200",
     keys: [
@@ -3010,7 +3010,7 @@ function renderConfigRows() {
   tbody.innerHTML = items.map(item => {
     const key = item.config_key;
     const val = item.config_value;
-    const desc = item.description || "Statutory system parameter";
+    const desc = item.description || "System parameter";
     const updated = item.updated_at ? item.updated_at.slice(0, 16) : "System Default";
     const cat = getConfigCategoryMeta(key);
 
@@ -3080,7 +3080,7 @@ function openEditConfigModal(configKey) {
   const desc = item ? item.description : "";
 
   keyInput.value = configKey;
-  if (descEl) descEl.textContent = desc || "Statutory cooperative parameter loaded from database.";
+  if (descEl) descEl.textContent = desc || "Parameter loaded from database.";
   if (curValEl) curValEl.textContent = currentVal;
   if (newValInput) {
     newValInput.value = currentVal;
@@ -3129,7 +3129,7 @@ function openEditConfigModal(configKey) {
 
   if (configKey === "OFFICIAL_EMAIL") {
     if (invariantAlert) invariantAlert.classList.remove("hidden");
-    if (hintEl) hintEl.textContent = "Invariant: Must remain wealthbridge.coopsociety@gmail.com";
+    if (hintEl) hintEl.textContent = "Must always be wealthbridge.coopsociety@gmail.com";
   } else {
     if (invariantAlert) invariantAlert.classList.add("hidden");
     if (["SHARE_UNIT_PRICE", "MIN_SHARE_UNITS", "MAX_SHARE_UNITS", "TARGET_SHARE_CAPITAL", "WELFARE_MONTHLY_LEVY", "REGISTRATION_FEE", "PASSBOOK_FEE"].includes(configKey)) {
@@ -3137,7 +3137,7 @@ function openEditConfigModal(configKey) {
     } else if (configKey === "MONTHLY_DUE_DAY") {
       if (hintEl) hintEl.textContent = "Calendar day between 1 and 31 (e.g., 28)";
     } else {
-      if (hintEl) hintEl.textContent = "Enter updated statutory setting";
+      if (hintEl) hintEl.textContent = "Enter updated setting";
     }
   }
 
@@ -3541,7 +3541,7 @@ function renderStatementLinesTable() {
     } else if (status === "CONFIRMED_MATCH") {
       statusBadge = `
         <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-100 text-blue-900 border border-blue-200">
-          <span>🟢</span><span>Confirmed Cooperator Match</span>
+          <span>🟢</span><span>Confirmed Member Match</span>
         </span>
         <div class="text-[10px] text-blue-900 font-bold mt-0.5">
           ${line.matched_cooperator_name} (${line.matched_cooperator_code})
@@ -3585,7 +3585,7 @@ function renderStatementLinesTable() {
     } else if (status === "BOOKED_TO_SUSPENSE") {
       statusBadge = `
         <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-purple-100 text-purple-900 border border-purple-200">
-          <span>📦</span><span>In Floating Suspense (GL 2040)</span>
+          <span>📦</span><span>In Suspense (GL 2040)</span>
         </span>
       `;
       actionBtn = `
@@ -3616,7 +3616,7 @@ function renderStatementLinesTable() {
 }
 
 async function approveStatementLineFast(lineId, memberId) {
-  if (!confirm("Confirm 1-click reconciliation and Priority Waterfall distribution?")) return;
+  if (!confirm("Confirm reconciliation and payment distribution?")) return;
   try {
     const res = await fetch(`${API_BASE_URL}/treasury/bank-statements/lines/${lineId}/approve`, {
       method: "POST",
@@ -3625,7 +3625,7 @@ async function approveStatementLineFast(lineId, memberId) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Approval failed.");
-    alert("✅ Statement line successfully reconciled and distributed across member ledgers!");
+    alert("✅ Payment reconciled and distributed.");
     if (cachedActiveStatement) {
       await loadSelectedStatement(cachedActiveStatement.id);
     }
@@ -3636,7 +3636,7 @@ async function approveStatementLineFast(lineId, memberId) {
 window.approveStatementLineFast = approveStatementLineFast;
 
 async function bookLineToSuspenseFast(lineId) {
-  if (!confirm("Book this unidentified credit to Floating Suspense (GL 2040 Liability) until claimed by a cooperator?")) return;
+  if (!confirm("Move this deposit to Suspense until claimed?")) return;
   try {
     const res = await fetch(`${API_BASE_URL}/treasury/bank-statements/lines/${lineId}/suspense`, {
       method: "POST",
@@ -3676,7 +3676,7 @@ function openMatchStatementLineModal(lineId) {
   if (narrEl) narrEl.textContent = line.narration;
 
   if (select) {
-    select.innerHTML = '<option value="">Select Cooperator...</option>' +
+    select.innerHTML = '<option value="">Select Member...</option>' +
       (cachedAllMembersList || []).map(m => {
         const isSelected = line.matched_member_id === m.id ? 'selected' : '';
         return `<option value="${m.id}" ${isSelected}>${m.first_name} ${m.last_name} (${m.member_code})</option>`;
@@ -3701,7 +3701,7 @@ async function handleApproveStatementMatchSubmit(e) {
   const btn = document.getElementById("btn-confirm-match-line");
 
   if (!memberId) {
-    alert("Please select a cooperator to assign this remittance to.");
+    alert("Select a member for this payment.");
     return;
   }
 
@@ -3719,7 +3719,7 @@ async function handleApproveStatementMatchSubmit(e) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Approval failed.");
     closeMatchStatementLineModal();
-    alert("✅ Remittance successfully distributed through Priority Waterfall and ledger accounts updated!");
+    alert("✅ Payment recorded and member accounts updated.");
     if (cachedActiveStatement) {
       await loadSelectedStatement(cachedActiveStatement.id);
     }
@@ -3879,13 +3879,13 @@ async function handleStatementUploadSubmit(e) {
 
     const summary = data.summary || {};
     alert(
-      `✅ Bank Statement Processed Successfully!\n\n` +
-      `• Total Inflow Lines: ${summary.total_lines}\n` +
-      `• Total Inward Remittances: ${formatNaira(summary.total_credit_amount || 0)}\n` +
-      `• 🛡️ Already Reconciled (Duplicate Prevented): ${summary.already_reconciled}\n` +
+      `✅ Bank statement processed.\n\n` +
+      `• Inflow Lines: ${summary.total_lines}\n` +
+      `• Total Inflow: ${formatNaira(summary.total_credit_amount || 0)}\n` +
+      `• 🛡️ Already Reconciled: ${summary.already_reconciled}\n` +
       `• 🟢 Confirmed Matches: ${summary.confirmed_matches}\n` +
       `• 🟡 Suggested Matches: ${summary.suggested_matches}\n` +
-      `• ⚪ Unmatched Deposits: ${summary.unmatched}`
+      `• ⚪ Unmatched: ${summary.unmatched}`
     );
 
     await loadBankStatementsList();
@@ -4006,7 +4006,7 @@ function openAllocateSuspenseModal(depositId) {
   if (narrEl) narrEl.textContent = d.narration;
 
   if (select) {
-    select.innerHTML = '<option value="">Select Cooperator who claimed this deposit...</option>' +
+    select.innerHTML = '<option value="">Select the member who claimed this deposit...</option>' +
       (cachedAllMembersList || []).map(m => {
         return `<option value="${m.id}">${m.first_name} ${m.last_name} (${m.member_code})</option>`;
       }).join("");
@@ -4030,17 +4030,17 @@ async function handleAllocateSuspenseSubmit(e) {
   const btn = document.getElementById("btn-confirm-alloc-suspense");
 
   if (!memberId) {
-    alert("Please select the claimant cooperator.");
+    alert("Select the member claiming this deposit.");
     return;
   }
   if (!notes) {
-    alert("Please specify claim verification evidence (e.g. teller counterfoil, SMS alert reference).");
+    alert("Add proof of claim (e.g. teller slip, SMS alert reference).");
     return;
   }
 
   if (btn) {
     btn.disabled = true;
-    btn.innerHTML = `<span>↻</span><span>Allocating &amp; Clearing GL 2040...</span>`;
+    btn.innerHTML = `<span>↻</span><span>Allocating...</span>`;
   }
 
   try {
@@ -4052,7 +4052,7 @@ async function handleAllocateSuspenseSubmit(e) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Allocation failed.");
     closeAllocateSuspenseModal();
-    alert("✅ Floating deposit claimed and allocated! Priority waterfall executed and Suspense GL 2040 cleared.");
+    alert("✅ Floating deposit claimed and allocated! Suspense GL 2040 cleared.");
     await loadFloatingSuspenseRegistry();
     await loadFloatingSuspenseCount();
     if (cachedActiveStatement) {
@@ -4206,6 +4206,39 @@ async function populateGuarantorCandidates() {
 }
 window.populateGuarantorCandidates = populateGuarantorCandidates;
 
+window.cachedLoanProducts = [];
+
+async function loadLoanProductsDropdown() {
+  const select = document.getElementById("loan-product");
+  if (!select) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/loan-products`);
+    const json = await res.json();
+    const products = Array.isArray(json) ? json : (json.data || []);
+    window.cachedLoanProducts = products;
+
+    if (products.length === 0) {
+      select.innerHTML = `<option value="">— No active loan products configured —</option>`;
+      return;
+    }
+
+    const prevVal = select.value;
+    select.innerHTML = products.map((p, idx) =>
+      `<option value="${p.id}">${idx + 1}. ${p.product_name}${p.max_multiplier_of_savings > 0 ? ` (${p.max_multiplier_of_savings}× savings)` : ""}</option>`
+    ).join("");
+
+    if (prevVal && products.some(p => String(p.id) === String(prevVal))) {
+      select.value = prevVal;
+    } else {
+      select.value = String(products[0].id);
+    }
+    handleLoanProductChange();
+  } catch (err) {
+    console.error("Failed to load loan products:", err);
+  }
+}
+window.loadLoanProductsDropdown = loadLoanProductsDropdown;
+
 function handleLoanProductChange() {
   const select = document.getElementById("loan-product");
   const hint = document.getElementById("loan-product-hint");
@@ -4214,57 +4247,50 @@ function handleLoanProductChange() {
   if (!select) return;
 
   const val = select.value;
+  const products = window.cachedLoanProducts || [];
+  const product = products.find(p => String(p.id) === String(val));
 
-  if (val === "1") {
-    // Ordinary loan (*2 of savings)
-    if (hint) hint.textContent = "Maximum 2× your current unencumbered savings balance per statutory bye-laws.";
-    if (marketplaceNotice) marketplaceNotice.classList.add("hidden");
-    if (tenureSelect) {
-      tenureSelect.innerHTML = `
-        <option value="1">1 Month</option>
-        <option value="3">3 Months</option>
-        <option value="6" selected>6 Months</option>
-        <option value="12">12 Months</option>
-        <option value="18">18 Months</option>
-        <option value="24">24 Months</option>
-      `;
+  if (product) {
+    const multText = product.max_multiplier_of_savings > 0
+      ? `Max ${product.max_multiplier_of_savings}× savings`
+      : "Not tied to savings";
+    const ceilingText = `₦${Number(product.max_principal_ceiling || 0).toLocaleString()} ceiling`;
+    const profitText = Number(product.admin_cost_fee_percent || 0) > 0
+      ? `${product.admin_cost_fee_percent}% profit/admin`
+      : "0% non-interest";
+    const formFeeVal = Number(product.form_fee ?? 1000);
+    const formFeeText = formFeeVal > 0 ? ` • ₦${formFeeVal.toLocaleString()} form fee` : " • Free form";
+    const minMemText = product.min_membership_months > 0
+      ? ` • Min ${product.min_membership_months} mo membership`
+      : "";
+
+    if (hint) {
+      hint.textContent = `${multText} • ${ceilingText} • ${profitText}${formFeeText}${minMemText}${product.description ? ` — ${product.description}` : ""}`;
     }
-  } else if (val === "2") {
-    // Investment Loan
-    if (hint) hint.textContent = "Up to 3× savings collateral for capital projects, enterprise development, and high-yield cooperative investments.";
-    if (marketplaceNotice) marketplaceNotice.classList.add("hidden");
-    if (tenureSelect) {
-      tenureSelect.innerHTML = `
-        <option value="3">3 Months</option>
-        <option value="6">6 Months</option>
-        <option value="12" selected>12 Months</option>
-        <option value="18">18 Months</option>
-        <option value="24">24 Months</option>
-        <option value="36">36 Months</option>
-      `;
+
+    const isMarketplace = (product.product_code || "").toUpperCase() === "GENERAL_PURCHASE_LOAN" || String(val) === "4";
+    if (marketplaceNotice) {
+      marketplaceNotice.classList.toggle("hidden", !isMarketplace);
     }
-  } else if (val === "3") {
-    // Salary Advance Loan
-    if (hint) hint.textContent = "Short-term payroll liquidity advance facility (capped at 1x savings/salary, max 3 months).";
-    if (marketplaceNotice) marketplaceNotice.classList.add("hidden");
+
     if (tenureSelect) {
-      tenureSelect.innerHTML = `
-        <option value="1" selected>1 Month</option>
-        <option value="2">2 Months</option>
-        <option value="3">3 Months</option>
-      `;
+      const minT = Math.max(1, parseInt(product.min_tenure_months || 1, 10));
+      const maxT = Math.max(minT, parseInt(product.max_tenure_months || 12, 10));
+      const defaultSelected = (6 >= minT && 6 <= maxT) ? 6 : minT;
+      let opts = "";
+      for (let m = minT; m <= maxT; m++) {
+        opts += `<option value="${m}"${m === defaultSelected ? " selected" : ""}>${m} Month${m > 1 ? "s" : ""}</option>`;
+      }
+      tenureSelect.innerHTML = opts;
     }
-  } else if (val === "4") {
-    // General Purchase Loan
-    if (hint) hint.textContent = "Direct consumer finance facility powered by the CO-CARE Marketplace portal.";
-    if (marketplaceNotice) marketplaceNotice.classList.remove("hidden");
-    if (tenureSelect) {
-      tenureSelect.innerHTML = `
-        <option value="1">1 Month</option>
-        <option value="3">3 Months</option>
-        <option value="6" selected>6 Months</option>
-        <option value="12">12 Months</option>
-      `;
+  } else {
+    if (marketplaceNotice) marketplaceNotice.classList.toggle("hidden", String(val) !== "4");
+    if (tenureSelect && tenureSelect.options.length === 0) {
+      let opts = "";
+      for (let m = 1; m <= 12; m++) {
+        opts += `<option value="${m}"${m === 6 ? " selected" : ""}>${m} Month${m > 1 ? "s" : ""}</option>`;
+      }
+      tenureSelect.innerHTML = opts;
     }
   }
 }
@@ -4362,8 +4388,8 @@ function openLoanModal() {
   const modal = document.getElementById("modal-loan");
   if (modal) {
     modal.classList.remove("hidden");
+    loadLoanProductsDropdown();
     populateGuarantorCandidates();
-    handleLoanProductChange();
 
     const container = document.getElementById("loan-guarantors-container");
     if (container && container.children.length === 0) {
@@ -4382,7 +4408,7 @@ window.closeLoanModal = closeLoanModal;
 async function handleLoanSubmit(e) {
   e.preventDefault();
   if (!currentUser || !currentUser.id) {
-    alert("Please log in as an active cooperator to apply for a loan.");
+    alert("Log in to apply for a loan.");
     return;
   }
   const amount = parseFloat(document.getElementById("loan-request-amount").value);
@@ -4415,7 +4441,7 @@ async function handleLoanSubmit(e) {
 
     if (memberId && gAmount > 0) {
       if (memberId === currentUser.id) {
-        alert("You cannot add yourself as your own guarantor. Please select another cooperator.");
+        alert("You can't be your own guarantor. Select another member.");
         return;
       }
       guarantors.push({
@@ -4426,7 +4452,7 @@ async function handleLoanSubmit(e) {
   }
 
   if (guarantors.length === 0) {
-    alert("Please add at least one valid cooperator guarantor with a guaranteed amount.");
+    alert("Add at least one guarantor with an amount.");
     return;
   }
 
@@ -4450,7 +4476,7 @@ async function handleLoanSubmit(e) {
     const result = await res.json();
     if (res.ok) {
       const loanData = result.data || result;
-      alert(`✅ Loan Application Lodged Successfully!\n\nLoan Reference: ${loanData.loan_reference}\nProduct: ${loanData.product_name || 'Cooperative Facility'}\nAmount: ₦${parseFloat(loanData.principal_amount).toLocaleString()}\nGuarantors: ${guarantors.length} co-signers attached\nStatus: Stage 1 Credit Committee Vetting (0% Progress)`);
+      alert(`✅ Loan Application Submitted Successfully!\n\nLoan Reference: ${loanData.loan_reference}\nProduct: ${loanData.product_name || 'Cooperative Facility'}\nAmount: ₦${parseFloat(loanData.principal_amount).toLocaleString()}\nGuarantors: ${guarantors.length} co-signers attached\nStatus: Stage 1 Credit Committee Vetting (0% Progress)`);
       window.editingLoanId = null;
       closeLoanModal();
       document.getElementById("loan-form").reset();
@@ -4572,7 +4598,7 @@ async function handleRegistrationSubmit(e) {
     }, 1500);
 
   } catch (err) {
-    showRegAlert("⚠️ Cooperative servers are temporarily unreachable. Please check your internet connection and try again in a few moments, or contact the Secretariat (wealthbridge.coopsociety@gmail.com).", "error");
+    showRegAlert("⚠️ Servers unreachable. Check your internet and try again, or contact the Secretariat (wealthbridge.coopsociety@gmail.com).", "error");
     submitBtn.disabled = false;
     submitBtn.textContent = "Submit Application & Generate Member ID";
   }
@@ -4653,7 +4679,7 @@ async function handleContributionSubmit(e) {
         if (typeof loadPendingManualPayments === "function") loadPendingManualPayments();
       }
     } else {
-      alert(`Error: ${data.detail || "Remittance processing failed."}`);
+      alert(`Error: ${data.detail || "Payment processing failed."}`);
     }
   } catch (err) {
     alert("Connection error while recording contribution.");
@@ -4677,7 +4703,7 @@ function renderTransactionsTable(txns) {
   if (!tbody) return;
 
   if (!txns || txns.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" class="py-4 text-center text-slate-400">No transactions recorded yet in ledger.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="py-4 text-center text-slate-400">No transactions recorded yet.</td></tr>`;
     return;
   }
 
@@ -4704,9 +4730,9 @@ function renderTransactionsTable(txns) {
             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
               ${t.status || 'VERIFIED'}
             </span>
-            <button type="button" onclick="openPaymentWaterfallModal('${t.channel_reference || t.transaction_ref}', '${t.amount}')" class="px-2 py-0.5 rounded text-[10px] font-extrabold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition flex items-center gap-1" title="Inspect Priority Waterfall Breakdown">
+            <button type="button" onclick="openPaymentWaterfallModal('${t.channel_reference || t.transaction_ref}', '${t.amount}')" class="px-2 py-0.5 rounded text-[10px] font-extrabold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition flex items-center gap-1" title="View payment breakdown">
               <span>💧</span>
-              <span>Waterfall</span>
+              <span>Breakdown</span>
             </button>
           </div>
         </td>
@@ -5249,7 +5275,7 @@ function handlePassportPhotoUpload(event) {
   if (!file) return;
 
   if (file.size > 3 * 1024 * 1024) {
-    alert("Photograph exceeds the 3MB statutory file size limit. Please upload an optimized passport image.");
+    alert("Photograph exceeds the 3MB file size limit. Please upload an optimized passport image.");
     event.target.value = "";
     return;
   }
@@ -5338,10 +5364,10 @@ async function handleProfileSubmit(e) {
     }
 
     // Success Handling
-    let successMsg = `✅ <strong>Profile Saved Successfully!</strong> KYC Completion is now at <strong>${data.kyc_completion_percent}%</strong>.`;
+    let successMsg = `✅ <strong>Profile saved.</strong> KYC completion: <strong>${data.kyc_completion_percent}%</strong>.`;
     if (data.contact_changes_pending) {
       successMsg += `<div class="mt-2 text-[11px] p-2 bg-amber-100/60 rounded border border-amber-300 text-amber-950 font-normal">
-        <strong>⚖️ Statutory Dual Sign-Off Notice:</strong> Your modifications to <em>${data.pending_fields.join(", ")}</em> have been queued for statutory approval by the President and General Secretary before overwriting live records.
+        <strong>⚖️ Dual Sign-Off:</strong> Changes to <em>${data.pending_fields.join(", ")}</em> need approval by the President and General Secretary before going live.
       </div>`;
       showProfileAlert(successMsg, "warning");
     } else {
@@ -5592,7 +5618,7 @@ async function loadPendingContactChanges() {
 
     const renderContent = (isPres) => {
       if (!items || items.length === 0) {
-        return `<tr><td colspan="6" class="p-4 text-center text-slate-400">✅ No pending contact modifications. All cooperator records are verified!</td></tr>`;
+        return `<tr><td colspan="6" class="p-4 text-center text-slate-400">✅ No pending contact changes.</td></tr>`;
       }
 
       return items.map(item => {
@@ -5656,7 +5682,7 @@ async function loadPendingContactChanges() {
 }
 
 async function approveContactChange(memberId) {
-  if (!confirm(`Are you sure you want to approve and promote these statutory contact modifications to the live cooperator record?`)) return;
+  if (!confirm(`Approve these contact changes and update the member record?`)) return;
 
   try {
     const res = await fetch(`${API_BASE_URL}/admin/approve-contact-change`, {
@@ -6124,7 +6150,7 @@ async function handleBreakTargetSavingsSubmit(e) {
     } else {
       if (statusEl) {
         statusEl.className = "p-3 rounded-xl text-xs font-semibold bg-red-50 text-red-800 border border-red-200 block";
-        statusEl.textContent = `⚠️ Error: ${data.detail || data.message || "Could not liquidate target savings."}`;
+        statusEl.textContent = `⚠️ Error: ${data.detail || data.message || "Could not withdraw target savings."}`;
         statusEl.classList.remove("hidden");
       }
       if (btn) {
@@ -6505,7 +6531,7 @@ async function loadMemberDedicatedAccount(memberId) {
           numEl.setAttribute("title", "Sandbox test account - direct transfers disabled");
         }
         if (bankEl) bankEl.textContent = "Guaranty Trust Bank (Squad DVA - Test)";
-        if (nameEl) nameEl.textContent = dva.account_name || `Wealthbridge / ${currentUser ? currentUser.full_name : 'Cooperator'} (Sandbox)`;
+        if (nameEl) nameEl.textContent = dva.account_name || `Wealthbridge / ${currentUser ? currentUser.full_name : 'Member'} (Sandbox)`;
       }
     } else {
       if (numEl) {
@@ -6693,7 +6719,7 @@ function SquadPay(options = {}) {
 
   const customerName = (options && options.customer_name)
     || (typeof currentUser !== "undefined" && currentUser ? `${currentUser.first_name || ''} ${currentUser.last_name || ''}`.trim() : "")
-    || "Wealthbridge Cooperator";
+    || "Wealthbridge Member";
 
   const transRef = (options && options.transaction_ref)
     || `WMC-SQD-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -6951,7 +6977,7 @@ function renderMemberPaymentAdvice(adv) {
       {
         priority: "P1",
         label: "Disciplinary Fines",
-        cat: "Statutory Compliance",
+        cat: "Compliance",
         expected: adv.breakdown.fines ? adv.breakdown.fines.expected : 0,
         paid: adv.breakdown.fines ? adv.breakdown.fines.paid : 0,
         remaining: adv.breakdown.fines ? adv.breakdown.fines.remaining : 0
@@ -6963,7 +6989,7 @@ function renderMemberPaymentAdvice(adv) {
       items.push({
         priority: `P${pIdx++}`,
         label: "Entrance / Registration Fee",
-        cat: "Statutory Onboarding (Article 7)",
+        cat: "Onboarding (Article 7)",
         expected: adv.breakdown.registration_fee.expected,
         paid: adv.breakdown.registration_fee.paid,
         remaining: adv.breakdown.registration_fee.remaining
@@ -6981,8 +7007,8 @@ function renderMemberPaymentAdvice(adv) {
       },
       {
         priority: `P${pIdx++}`,
-        label: "Welfare Solidarity Pool",
-        cat: "Mandatory Welfare (Article 13)",
+        label: "Welfare Pool",
+        cat: "Welfare (Article 13)",
         expected: adv.breakdown.welfare ? adv.breakdown.welfare.expected : 0,
         paid: adv.breakdown.welfare ? adv.breakdown.welfare.paid : 0,
         remaining: adv.breakdown.welfare ? adv.breakdown.welfare.remaining : 0
@@ -7000,7 +7026,7 @@ function renderMemberPaymentAdvice(adv) {
       items.push({
         priority: `P${pIdx++}`,
         label: it.title || "Developmental Due",
-        cat: `Compulsory Due (${it.code || 'DEV-LEVY'})`,
+        cat: `Due (${it.code || 'DEV-LEVY'})`,
         expected: it.amount || 0,
         paid: it.total_paid || 0,
         remaining: Math.max(0, (it.amount || 0) - (it.total_paid || 0))
@@ -7010,16 +7036,16 @@ function renderMemberPaymentAdvice(adv) {
     items.push(
       {
         priority: `P${pIdx++}`,
-        label: "Share Capital Equity",
-        cat: "Cooperative Equity (Article 12)",
+        label: "Share Capital",
+        cat: "Share Capital (Article 12)",
         expected: adv.breakdown.share_capital ? adv.breakdown.share_capital.expected : 0,
         paid: adv.breakdown.share_capital ? adv.breakdown.share_capital.paid : 0,
         remaining: adv.breakdown.share_capital ? adv.breakdown.share_capital.remaining : 0
       },
       {
         priority: `P${pIdx++}`,
-        label: "Regular Co-op Savings",
-        cat: "Liquid Collateral Savings",
+        label: "Regular Savings",
+        cat: "Regular Savings",
         expected: adv.breakdown.regular_savings ? adv.breakdown.regular_savings.expected : 0,
         paid: adv.breakdown.regular_savings ? adv.breakdown.regular_savings.paid : 0,
         remaining: adv.breakdown.regular_savings ? adv.breakdown.regular_savings.remaining : 0,
@@ -7027,8 +7053,8 @@ function renderMemberPaymentAdvice(adv) {
       },
       {
         priority: `P${pIdx++}`,
-        label: "Target Savings Commitments",
-        cat: "Voluntary Project Targets",
+        label: "Target Savings",
+        cat: "Target Savings",
         expected: adv.breakdown.target_savings ? adv.breakdown.target_savings.expected : 0,
         paid: adv.breakdown.target_savings ? adv.breakdown.target_savings.paid : 0,
         remaining: adv.breakdown.target_savings ? adv.breakdown.target_savings.remaining : 0
@@ -7106,11 +7132,11 @@ async function openPaymentAdviceSlipModal() {
 
   const adv = cachedCurrentAdvice;
   if (!adv) {
-    alert("Please wait a moment while your payment advice is compiling from the server.");
+    alert("Please wait while your payment advice loads.");
     return;
   }
 
-  const memberName = (currentUser && currentUser.full_name) || "Cooperator";
+  const memberName = (currentUser && currentUser.full_name) || "Member";
   const memberCode = (currentUser && currentUser.member_code) || "";
 
   // Set Cooperator & Advice details
@@ -7232,7 +7258,7 @@ function printAdviceSlip() {
 async function downloadCurrentAdvicePDF(targetMemberId) {
   const memberId = targetMemberId || (currentUser ? currentUser.id : null);
   if (!memberId) {
-    alert("Please sign in as a cooperator to preview your payment advice PDF.");
+    alert("Sign in to preview your payment advice PDF.");
     return;
   }
   const period = (cachedCurrentAdvice && cachedCurrentAdvice.billing_period) || currentAdviceBillingPeriod || "2026-11";
@@ -7399,7 +7425,7 @@ async function generateCurrentReport() {
 }
 
 function renderPassbookLedgerView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, tfoot) {
-  if (bannerEl) bannerEl.textContent = `STATUTORY ANNUAL PASSBOOK LEDGER STATEMENT • ${data.period_label.toUpperCase()}`;
+  if (bannerEl) bannerEl.textContent = `ANNUAL PASSBOOK STATEMENT • ${data.period_label.toUpperCase()}`;
   if (periodLbl) periodLbl.textContent = data.period_label;
 
   const op = data.opening_balances || {};
@@ -7441,7 +7467,7 @@ function renderPassbookLedgerView(data, bannerEl, periodLbl, kpiGrid, thead, tbo
     thead.innerHTML = `
       <tr>
         <th class="p-3">Date / Ref</th>
-        <th class="p-3">Ledger Category</th>
+        <th class="p-3">Category</th>
         <th class="p-3">Narration &amp; Channel</th>
         <th class="p-3 text-right">Inward (CR)</th>
         <th class="p-3 text-right">Outward (DR)</th>
@@ -7502,7 +7528,7 @@ function renderPassbookLedgerView(data, bannerEl, periodLbl, kpiGrid, thead, tbo
 }
 
 function renderAllCreditsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, tfoot) {
-  if (bannerEl) bannerEl.textContent = `INWARD REMITTANCES & CREDITS AUDIT • ${data.period_label.toUpperCase()}`;
+  if (bannerEl) bannerEl.textContent = `INWARD PAYMENTS & CREDITS • ${data.period_label.toUpperCase()}`;
   if (periodLbl) periodLbl.textContent = data.period_label;
 
   const summ = data.summary || {};
@@ -7512,9 +7538,9 @@ function renderAllCreditsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, 
     kpiGrid.className = "grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs";
     kpiGrid.innerHTML = `
       <div class="bg-emerald-50/70 p-3 rounded-xl border border-emerald-200">
-        <span class="text-[10px] uppercase font-bold text-emerald-800 block">Total Remitted</span>
+        <span class="text-[10px] uppercase font-bold text-emerald-800 block">Total Inflow</span>
         <h4 class="text-base font-black text-emerald-700 mt-1">${formatNaira(summ.total_remitted || 0)}</h4>
-        <span class="text-[10px] text-emerald-600 block mt-0.5">100% Inward Settlement</span>
+        <span class="text-[10px] text-emerald-600 block mt-0.5">Fully Settled</span>
       </div>
       <div class="bg-slate-50 p-3 rounded-xl border border-slate-200">
         <span class="text-[10px] uppercase font-bold text-slate-500 block">Inward Entries</span>
@@ -7524,17 +7550,17 @@ function renderAllCreditsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, 
       <div class="bg-blue-50/70 p-3 rounded-xl border border-blue-200">
         <span class="text-[10px] uppercase font-bold text-blue-800 block">Regular Savings</span>
         <h4 class="text-base font-black text-blue-700 mt-1">${formatNaira(catBd.SAVINGS || 0)}</h4>
-        <span class="text-[10px] text-blue-600 block mt-0.5">Liquid Cash Collateral</span>
+        <span class="text-[10px] text-blue-600 block mt-0.5">Cash Savings</span>
       </div>
       <div class="bg-amber-50/70 p-3 rounded-xl border border-amber-200">
-        <span class="text-[10px] uppercase font-bold text-amber-800 block">Share Capital Equity</span>
+        <span class="text-[10px] uppercase font-bold text-amber-800 block">Share Capital</span>
         <h4 class="text-base font-black text-amber-700 mt-1">${formatNaira(catBd.SHARE_CAPITAL || 0)}</h4>
-        <span class="text-[10px] text-amber-600 block mt-0.5">Permanent Co-op Equity</span>
+        <span class="text-[10px] text-amber-600 block mt-0.5">Share Capital</span>
       </div>
       <div class="bg-purple-50/70 p-3 rounded-xl border border-purple-200">
-        <span class="text-[10px] uppercase font-bold text-purple-800 block">Welfare Solidarity</span>
+        <span class="text-[10px] uppercase font-bold text-purple-800 block">Welfare Pool</span>
         <h4 class="text-base font-black text-purple-700 mt-1">${formatNaira(catBd.WELFARE_FUND || 0)}</h4>
-        <span class="text-[10px] text-purple-600 block mt-0.5">Mutual Aid Scheme Pool</span>
+        <span class="text-[10px] text-purple-600 block mt-0.5">Welfare Pool</span>
       </div>
     `;
   }
@@ -7543,10 +7569,10 @@ function renderAllCreditsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, 
     thead.innerHTML = `
       <tr>
         <th class="p-3">Date / Ref</th>
-        <th class="p-3">Ledger Category</th>
+        <th class="p-3">Category</th>
         <th class="p-3">Payment Channel</th>
-        <th class="p-3">Narration / Session ID</th>
-        <th class="p-3 text-right">Amount Remitted</th>
+        <th class="p-3">Narration / Ref</th>
+        <th class="p-3 text-right">Amount</th>
         <th class="p-3 text-center">Status</th>
       </tr>
     `;
@@ -7555,7 +7581,7 @@ function renderAllCreditsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, 
   const entries = data.entries || [];
   if (tbody) {
     if (entries.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-slate-400">No inward remittances recorded in this financial period.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-slate-400">No payments recorded this period.</td></tr>`;
     } else {
       tbody.innerHTML = entries.map(e => `
         <tr class="hover:bg-slate-50 transition">
@@ -7589,7 +7615,7 @@ function renderAllCreditsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, 
   if (tfoot) {
     tfoot.innerHTML = `
       <tr>
-        <td colspan="4" class="p-3">TOTAL INWARD REMITTANCES (${entries.length} Deposits)</td>
+        <td colspan="4" class="p-3">TOTAL INWARD PAYMENTS (${entries.length} Deposits)</td>
         <td class="p-3 text-right text-emerald-300 font-mono">${formatNaira(summ.total_remitted || 0)}</td>
         <td class="p-3 text-center text-emerald-400 font-mono text-[11px]">100% AUDITED</td>
       </tr>
@@ -7598,7 +7624,7 @@ function renderAllCreditsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, 
 }
 
 function renderAllDebitsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, tfoot) {
-  if (bannerEl) bannerEl.textContent = `OUTWARD DISBURSEMENTS & CLAIMS AUDIT • ${data.period_label.toUpperCase()}`;
+  if (bannerEl) bannerEl.textContent = `OUTWARD PAYMENTS & CLAIMS AUDIT • ${data.period_label.toUpperCase()}`;
   if (periodLbl) periodLbl.textContent = data.period_label;
 
   const summ = data.summary || {};
@@ -7608,12 +7634,12 @@ function renderAllDebitsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, t
     kpiGrid.className = "grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs";
     kpiGrid.innerHTML = `
       <div class="bg-rose-50/70 p-3 rounded-xl border border-rose-200">
-        <span class="text-[10px] uppercase font-bold text-rose-800 block">Total Disbursed</span>
+        <span class="text-[10px] uppercase font-bold text-rose-800 block">Total Paid</span>
         <h4 class="text-base font-black text-rose-700 mt-1">${formatNaira(summ.total_disbursed || 0)}</h4>
         <span class="text-[10px] text-rose-600 block mt-0.5">Approved Outflows</span>
       </div>
       <div class="bg-slate-50 p-3 rounded-xl border border-slate-200">
-        <span class="text-[10px] uppercase font-bold text-slate-500 block">Disbursement Count</span>
+        <span class="text-[10px] uppercase font-bold text-slate-500 block">Payout Count</span>
         <h4 class="text-base font-black text-slate-800 mt-1">${summ.disbursement_count || 0}</h4>
         <span class="text-[10px] text-slate-400 block mt-0.5">Payout Vouchers</span>
       </div>
@@ -7623,7 +7649,7 @@ function renderAllDebitsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, t
         <span class="text-[10px] text-blue-600 block mt-0.5">Member Principal Payouts</span>
       </div>
       <div class="bg-teal-50/70 p-3 rounded-xl border border-teal-200">
-        <span class="text-[10px] uppercase font-bold text-teal-800 block">Loan Disbursements</span>
+        <span class="text-[10px] uppercase font-bold text-teal-800 block">Loan Payouts</span>
         <h4 class="text-base font-black text-teal-700 mt-1">${formatNaira(catBd.LOAN_DISBURSEMENT || 0)}</h4>
         <span class="text-[10px] text-teal-600 block mt-0.5">Direct NUBAN Credits</span>
       </div>
@@ -7634,10 +7660,10 @@ function renderAllDebitsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, t
     thead.innerHTML = `
       <tr>
         <th class="p-3">Date / Ref</th>
-        <th class="p-3">Disbursement Category</th>
+        <th class="p-3">Withdrawal Category</th>
         <th class="p-3">Purpose / Narration</th>
         <th class="p-3">Beneficiary / Channel</th>
-        <th class="p-3 text-right">Amount Disbursed</th>
+        <th class="p-3 text-right">Amount</th>
         <th class="p-3 text-center">Status</th>
       </tr>
     `;
@@ -7660,7 +7686,7 @@ function renderAllDebitsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, t
             </span>
           </td>
           <td class="p-3 text-slate-700 text-[11px]">
-            ${e.narration || 'Disbursement Outflow'}
+            ${e.narration || 'Withdrawal Outflow'}
           </td>
           <td class="p-3 text-slate-600 text-[11px]">
             <div>${e.channel_reference || e.payment_method || '-'}</div>
@@ -7679,7 +7705,7 @@ function renderAllDebitsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, t
   if (tfoot) {
     tfoot.innerHTML = `
       <tr>
-        <td colspan="4" class="p-3">TOTAL OUTWARD DISBURSEMENTS (${entries.length} Payouts)</td>
+        <td colspan="4" class="p-3">TOTAL OUTWARD WITHDRAWALS (${entries.length} Payouts)</td>
         <td class="p-3 text-right text-rose-300 font-mono">${formatNaira(summ.total_disbursed || 0)}</td>
         <td class="p-3 text-center text-slate-300 font-mono text-[11px]">SETTLED</td>
       </tr>
@@ -7688,7 +7714,7 @@ function renderAllDebitsView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, t
 }
 
 function renderPaymentAdviceHistoryView(advices, bannerEl, periodLbl, kpiGrid, thead, tbody, tfoot) {
-  if (bannerEl) bannerEl.textContent = `MONTHLY PAYMENT ADVICES & REMITTANCES HISTORY`;
+  if (bannerEl) bannerEl.textContent = `MONTHLY PAYMENT ADVICES HISTORY`;
   if (periodLbl) periodLbl.textContent = "All Monthly Assessments";
 
   let totalAdv = 0;
@@ -7711,7 +7737,7 @@ function renderPaymentAdviceHistoryView(advices, bannerEl, periodLbl, kpiGrid, t
       <div class="bg-emerald-50/70 p-4 rounded-xl border border-emerald-200">
         <span class="text-[10px] uppercase font-bold text-emerald-800 block">Total Paid So Far</span>
         <h4 class="text-xl font-black text-emerald-700 mt-1">${formatNaira(totalPaid)}</h4>
-        <span class="text-[10px] text-emerald-600 block mt-0.5">Settled via waterfall allocations</span>
+        <span class="text-[10px] text-emerald-600 block mt-0.5">Settled via payment allocations</span>
       </div>
       <div class="bg-amber-50/70 p-4 rounded-xl border border-amber-200">
         <span class="text-[10px] uppercase font-bold text-amber-800 block">Current Outstanding Balance</span>
@@ -7773,14 +7799,14 @@ function renderPaymentAdviceHistoryView(advices, bannerEl, periodLbl, kpiGrid, t
         <td class="p-3 text-right text-slate-200 font-mono">${formatNaira(totalAdv)}</td>
         <td class="p-3 text-right text-emerald-300 font-mono">${formatNaira(totalPaid)}</td>
         <td class="p-3 text-right text-amber-300 font-mono">${formatNaira(totalOut)}</td>
-        <td colspan="2" class="p-3 text-center text-slate-400 text-[10px]">WATERFALL AUDITED</td>
+        <td colspan="2" class="p-3 text-center text-slate-400 text-[10px]">ALLOCATIONS AUDITED</td>
       </tr>
     `;
   }
 }
 
 function renderLoansStatementView(data, bannerEl, periodLbl, kpiGrid, thead, tbody, tfoot) {
-  if (bannerEl) bannerEl.textContent = `LOAN FACILITIES & AMORTIZATION STATEMENT • 0.0% STATUTORY INTEREST`;
+  if (bannerEl) bannerEl.textContent = `LOAN FACILITIES & AMORTIZATION STATEMENT • 0.0% INTEREST`;
   if (periodLbl) periodLbl.textContent = "Active & Historical Loan Facilities";
 
   const summ = data.summary || {};
@@ -7793,7 +7819,7 @@ function renderLoansStatementView(data, bannerEl, periodLbl, kpiGrid, thead, tbo
       <div class="bg-indigo-50/70 p-3 rounded-xl border border-indigo-200">
         <span class="text-[10px] uppercase font-bold text-indigo-900 block">Total Borrowed</span>
         <h4 class="text-base font-black text-indigo-950 mt-1">${formatNaira(summ.total_principal_borrowed || 0)}</h4>
-        <span class="text-[10px] text-indigo-700 block mt-0.5">Principal Disbursed</span>
+        <span class="text-[10px] text-indigo-700 block mt-0.5">Principal Withdrawn</span>
       </div>
       <div class="bg-emerald-50/70 p-3 rounded-xl border border-emerald-200">
         <span class="text-[10px] uppercase font-bold text-emerald-800 block">Total Repaid</span>
@@ -7834,7 +7860,7 @@ function renderLoansStatementView(data, bannerEl, periodLbl, kpiGrid, thead, tbo
 
   if (tbody) {
     if (loans.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400">No active or historical loan facilities found for this cooperator.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400">No loans found for this member.</td></tr>`;
     } else {
       tbody.innerHTML = loans.map(l => `
         <tr class="hover:bg-slate-50 transition">
@@ -7947,7 +7973,7 @@ async function openElectronicIdModal() {
 
   const isApproved = ["ACTIVE", "SYSTEM_ADMINISTRATOR"].includes(currentUser.membership_status) || currentUser.is_executive;
   if (!isApproved) {
-    alert("Official Electronic Membership ID Card is accessible only after formal Secretariat approval and admission into active Society standing.\n\nOnce your cooperator admission has been formally approved by the Secretariat, your digital card and downloadable vector PDF will be accessible here.");
+    alert("Your Membership ID Card is available after Secretariat approval.\n\nOnce approved, your digital card and downloadable PDF are accessible here.");
     return;
   }
 
@@ -7963,7 +7989,7 @@ async function openElectronicIdModal() {
   const photoInitials = document.getElementById("modal-id-photo-initials");
   const photoImg = document.getElementById("modal-id-photo-img");
 
-  if (nameEl) nameEl.textContent = currentUser.full_name || "Cooperator";
+  if (nameEl) nameEl.textContent = currentUser.full_name || "Member";
   if (codeEl) codeEl.textContent = currentUser.member_code || "WMC-2026-001";
   if (tierEl) tierEl.textContent = currentUser.contribution_tier || "STANDARD";
   if (dateEl) {
@@ -8041,7 +8067,7 @@ async function downloadMemberIdCardPDF() {
 
   const isApproved = ["ACTIVE", "SYSTEM_ADMINISTRATOR"].includes(currentUser.membership_status) || currentUser.is_executive;
   if (!isApproved) {
-    alert("Statutory Notice: Your Electronic Membership ID Card is currently locked pending formal Secretariat approval. Once approved into active Society standing, your official card can be downloaded.");
+    alert("Your Membership ID Card is locked pending Secretariat approval.");
     return;
   }
 
@@ -8100,7 +8126,7 @@ async function openApplicantDossier(memberId) {
     const kyc = payload.compulsory_kyc || payload.kyc || {};
 
     // Header Quick Identity
-    const fullName = `${m.first_name || ''} ${m.last_name || ''}`.trim() || 'Cooperator Applicant';
+    const fullName = `${m.first_name || ''} ${m.last_name || ''}`.trim() || 'Member Applicant';
     const nameEl = document.getElementById("dossier-full-name") || document.getElementById("dossier-name");
     const codeEl = document.getElementById("dossier-member-code") || document.getElementById("dossier-code");
     const tierEl = document.getElementById("dossier-tier");
@@ -8234,7 +8260,7 @@ window.closeApplicantDossierModal = closeApplicantDossier;
 
 async function approveApplicantDossier() {
   if (!currentInspectingMemberId) return;
-  if (!confirm(`Are you sure you want to approve cooperator membership for ID #${currentInspectingMemberId}?`)) return;
+  if (!confirm(`Approve membership for ID #${currentInspectingMemberId}?`)) return;
 
   try {
     const res = await fetch(`${API_BASE_URL}/admin/approve-member`, {
@@ -8247,7 +8273,7 @@ async function approveApplicantDossier() {
     });
     const data = await res.json();
     if (res.ok) {
-      alert("✅ Membership Approved! Welcome package and dedicated NUBAN unlocked.");
+      alert("✅ Membership approved! Account details unlocked.");
       closeApplicantDossier();
       loadPendingMembers();
       loadExecMembersRegistry();
@@ -8263,7 +8289,7 @@ window.approveApplicantDossier = approveApplicantDossier;
 
 async function rejectApplicantDossier() {
   if (!currentInspectingMemberId) return;
-  const reason = prompt("Enter statutory reason for declining this membership application:");
+  const reason = prompt("Enter a reason for declining this membership application:");
   if (!reason) return;
 
   try {
@@ -8349,7 +8375,7 @@ function renderMemberLoanApplications() {
           <span class="text-3xl">🗄️</span>
           <h4 class="font-bold text-slate-700 text-sm">No Cancelled or Archived Applications</h4>
           <p class="text-xs text-slate-500 max-w-md mx-auto">
-            You currently have no cancelled or withdrawn loan applications on file. All historical cancellations are archived here for statutory recordkeeping.
+            You currently have no cancelled or withdrawn loan applications on file. All past cancellations are archived here.
           </p>
         </div>
       `;
@@ -8359,7 +8385,7 @@ function renderMemberLoanApplications() {
           <span class="text-3xl">🤝</span>
           <h4 class="font-bold text-slate-700 text-sm">${currentLoanApplicationsTab === 'active' ? 'No Active Loan Applications' : 'No Loan Applications on File'}</h4>
           <p class="text-xs text-slate-500 max-w-md mx-auto">
-            ${currentLoanApplicationsTab === 'active' ? 'You currently have no active or pending loan requests in progress. Qualified cooperators can apply for statutory credit facilities governed by Cooperative Bye-Laws.' : 'You currently have no loan applications on file.'}
+            ${currentLoanApplicationsTab === 'active' ? 'You have no active or pending loan requests. Qualified members can apply for credit facilities.' : 'You have no loan applications on file.'}
           </p>
           <button onclick="openLoanModal()" class="px-4 py-2 rounded-xl btn-primary font-bold text-xs shadow-md">
             Apply for Loan Facility
@@ -8423,7 +8449,7 @@ function renderMemberLoanApplications() {
           </button>
           <button type="button" onclick="openLoanAppealModal(${l.id}, '${l.loan_reference}', '${(l.decline_reason || '').replace(/'/g, "\'")}')" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-indigo-600 hover:from-rose-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md transition flex items-center gap-1.5 active:scale-95">
             <span>⚖️</span>
-            <span>File Statutory Appeal</span>
+            <span>File Appeal</span>
           </button>
           <button type="button" onclick="cancelLoanRequest(${l.id})" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-bold text-xs transition flex items-center gap-1.5 active:scale-95">
             <span>🗑️</span>
@@ -8454,8 +8480,11 @@ function renderMemberLoanApplications() {
           <div>
             ${isApproved ? `
               <span class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                ✅ 100% Disbursed &amp; Active
+                ✅ 100% Paid Out &amp; Active
               </span>
+              <button type="button" onclick="downloadLoanOfferSchedulePdf(${l.id}, '${l.loan_reference}')" class="ml-2 px-3 py-1 rounded-full text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition shadow-sm">
+                📄 Offer &amp; Schedule PDF
+              </button>
             ` : isCancelled ? `
               <span class="px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-300">
                 🗑️ Application Cancelled
@@ -8497,7 +8526,7 @@ function renderMemberLoanApplications() {
               <span>66% FinSec</span>
             </div>
             <div class="text-center ${pct >= 100 ? 'text-emerald-600 font-bold' : 'text-slate-400'}">
-              <span>100% Disbursed</span>
+              <span>100% Paid Out</span>
             </div>
           </div>
         </div>
@@ -8603,7 +8632,7 @@ async function handleLoanAppealSubmit(e) {
   const fileInput = document.getElementById("appeal-document") || document.getElementById("appeal-document-file");
 
   if (!grounds) {
-    alert("Please provide the statutory grounds for contesting this decision.");
+    alert("Please provide the grounds for contesting this decision.");
     return;
   }
 
@@ -8661,6 +8690,7 @@ window.handleLoanAppealSubmit = handleLoanAppealSubmit;
 // 4. EXECUTIVE LOAN PIPELINE & APPEALS DESK (DESK-LOANS)
 // -----------------------------------------------------------------------------
 async function loadExecutiveLoans() {
+  loadAdminLoanProducts();
   const tbody = document.getElementById("pending-loans-tbody");
   if (!tbody) return;
 
@@ -8760,7 +8790,11 @@ async function loadExecutiveLoans() {
             </div>
           </td>
           <td class="p-3 text-right space-x-1 whitespace-nowrap">
-            ${stage === "CREDIT_COMMITTEE" ? `
+            ${stage === "GUARANTOR_CONSENT" ? `
+              <span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 font-bold text-[10px] inline-block" title="Peer guarantors must digitally sign before committee review">
+                ⏳ Awaiting Guarantors
+              </span>
+            ` : stage === "CREDIT_COMMITTEE" ? `
               <button onclick="reviewLoanStage(${l.id}, 'APPROVE', false)" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] transition shadow-sm">
                 Pass Stage 1 (33%)
               </button>
@@ -8770,13 +8804,19 @@ async function loadExecutiveLoans() {
               </button>
             ` : `
               <button onclick="reviewLoanStage(${l.id}, 'APPROVE', false)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] transition shadow-sm">
-                Disburse (100%)
+                Approve (100%)
               </button>
             `}
 
-            <!-- Presidential Superior Override (100% Direct Disbursement) -->
-            <button onclick="reviewLoanStage(${l.id}, 'APPROVE', true)" class="px-2 py-1 rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-[10px] transition shadow-sm" title="Presidential / Super Admin Superior Override to 100% direct disbursement">
-              👑 Override 100%
+            ${stage !== "GUARANTOR_CONSENT" ? `
+              <!-- Presidential Override (100% Approval) -->
+              <button onclick="reviewLoanStage(${l.id}, 'APPROVE', true)" class="px-2 py-1 rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-[10px] transition shadow-sm" title="Presidential / Super Admin Override to 100% Approved (ready for payout)">
+                👑 Override 100%
+              </button>
+            ` : ``}
+
+            <button onclick="downloadLoanOfferSchedulePdf(${l.id}, '${l.loan_reference}')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-[10px] transition shadow-sm" title="Download Loan Offer &amp; Repayment Schedule PDF">
+              📄 Offer PDF
             </button>
 
             <button onclick="reviewLoanStage(${l.id}, 'DECLINE', false)" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-rose-100 hover:text-rose-700 text-slate-700 font-bold text-[10px] transition">
@@ -8794,15 +8834,22 @@ async function loadExecutiveLoans() {
 }
 window.loadExecutiveLoans = loadExecutiveLoans;
 
+function downloadLoanOfferSchedulePdf(loanId, loanRef) {
+  const token = localStorage.getItem("wmc_token") || localStorage.getItem("token") || localStorage.getItem("wbmf_session_token") || "";
+  const url = `${API_BASE_URL}/loans/${loanId}/offer-schedule/pdf?token=${encodeURIComponent(token)}`;
+  window.open(url, "_blank");
+}
+window.downloadLoanOfferSchedulePdf = downloadLoanOfferSchedulePdf;
+
 async function reviewLoanStage(loanId, action, override) {
   let comment = "";
   if (action === "DECLINE") {
-    comment = prompt("Enter mandatory statutory reason for declining this loan application:");
+    comment = prompt("Enter reason for declining this loan application:");
     if (!comment) return;
   } else {
     comment = prompt(override 
-      ? "Enter Presidential Superior Override justification (Immediate 100% Disbursement):" 
-      : "Enter committee vetting comments (optional):") || (override ? "Presidential Superior Override" : "Approved per Bye-Laws");
+      ? "Enter override justification (immediate 100% payout):" 
+      : "Enter committee vetting comments (optional):") || (override ? "Presidential Override" : "Approved per Bye-Laws");
   }
 
   try {
@@ -8838,7 +8885,8 @@ async function loadExecutiveLoanAppeals() {
   try {
     const res = await fetch(`${API_BASE_URL}/admin/loan-appeals`);
     if (!res.ok) throw new Error("Could not load appeals");
-    const appeals = await res.json();
+    const json = await res.json();
+    const appeals = Array.isArray(json) ? json : (json.data || []);
 
     if (!appeals || appeals.length === 0) {
       tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-slate-400">No contested loan decisions or appeals on record.</td></tr>`;
@@ -8847,20 +8895,20 @@ async function loadExecutiveLoanAppeals() {
 
     tbody.innerHTML = appeals.map(a => `
       <tr class="hover:bg-slate-50 transition border-b border-slate-100">
-        <td class="p-3 font-mono font-bold text-slate-800">${a.appeal_reference}</td>
+        <td class="p-3 font-mono font-bold text-slate-800">${a.appeal_reference || ('APL-' + a.id)}</td>
         <td class="p-3 font-bold text-slate-900">
           <div>${a.first_name} ${a.last_name}</div>
           <span class="text-[10px] font-mono text-indigo-700">${a.loan_reference}</span>
         </td>
         <td class="p-3 text-slate-600 max-w-xs">
-          <div class="text-rose-700 font-semibold text-[11px]">${a.original_decline_reason || 'N/A'}</div>
+          <div class="text-rose-700 font-semibold text-[11px]">${a.original_decline_reason || a.review_response || 'N/A'}</div>
           <div class="text-[10px] text-slate-400">By: ${a.declined_by_role || 'Executive'}</div>
         </td>
         <td class="p-3 text-slate-700 max-w-xs">
-          <p class="text-xs">${a.contest_grounds}</p>
-          ${a.supporting_document_url ? `
+          <p class="text-xs">${a.contest_grounds || a.appeal_comments || ''}</p>
+          ${(a.supporting_document_url || a.attached_document_path) ? `
             <div class="mt-1">
-              <a href="${a.supporting_document_url}" target="_blank" class="text-[10px] font-bold text-indigo-600 hover:underline flex items-center gap-1">
+              <a href="${a.supporting_document_url || a.attached_document_path}" target="_blank" class="text-[10px] font-bold text-indigo-600 hover:underline flex items-center gap-1">
                 <span>📎</span><span>Open Attached Proof</span>
               </a>
             </div>
@@ -8874,7 +8922,7 @@ async function loadExecutiveLoanAppeals() {
         <td class="p-3 text-right space-x-1">
           ${a.status === 'PENDING' ? `
             <button onclick="resolveLoanAppeal(${a.id}, 'OVERTURNED_APPROVED')" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] transition shadow-sm">
-              Overturn &amp; Disburse
+              Overturn &amp; Pay Out
             </button>
             <button onclick="resolveLoanAppeal(${a.id}, 'UPHELD_DECLINED')" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-rose-100 hover:text-rose-700 text-slate-700 font-bold text-[10px] transition">
               Uphold Decline
@@ -9000,7 +9048,7 @@ async function handleManualBankPaymentSubmit(e) {
 
     const data = await res.json();
     if (res.ok) {
-      alert(`✅ Transfer Logged Successfully!\nReference: ${data.payment_reference}\nTreasury Officers (FinSec, Treasurer) have received notification for auto-waterfall verification.`);
+      alert(`✅ Transfer Logged Successfully!\nReference: ${data.payment_reference}\nTreasury Officers (FinSec, Treasurer) have received notification for automatic verification.`);
       closeLogManualBankPaymentModal();
       document.getElementById("form-log-manual-payment").reset();
     } else {
@@ -9108,7 +9156,8 @@ async function populateRemittanceBankSources() {
       } else {
         opts += `<option value="Polaris Bank Limited - 1140591312">Polaris Bank Limited - 1140591312</option>`;
       }
-      opts += `<option value="INTERNAL_TRANSFER">Internal Transfer / Cash Clearing</option>`;
+      opts += `<option value="SUSPENSE_2040">Clear from Unallocated Suspense (GL 2040)</option>`;
+      opts += `<option value="INTERNAL_TRANSFER">Internal Transfer (Account-to-Account)</option>`;
       sel.innerHTML = opts;
     }
   } catch (e) {
@@ -9119,17 +9168,33 @@ async function populateRemittanceBankSources() {
 async function populateRemittanceMembersDropdown(selectedMemberId) {
   const sel = document.getElementById("remit-member");
   if (!sel) return;
+
+  const renderOptions = (mems) => {
+    let html = '<option value="">-- Choose Member --</option>';
+    (mems || []).forEach(m => {
+      const isSel = selectedMemberId && (m.id === parseInt(selectedMemberId)) ? 'selected' : '';
+      const stLabel = m.status || m.membership_status || "ACTIVE";
+      html += `<option value="${m.id}" ${isSel}>${m.member_code} - ${m.first_name} ${m.last_name} (${stLabel})</option>`;
+    });
+    sel._allOptions = null;
+    sel.innerHTML = html;
+    const searchEl = document.getElementById("remit-member-search");
+    if (searchEl) searchEl.value = "";
+  };
+
+  if (Array.isArray(cachedMembers) && cachedMembers.length > 0) {
+    renderOptions(cachedMembers);
+    return;
+  }
+
   sel.innerHTML = '<option value="">Loading members...</option>';
   try {
     const res = await authenticatedFetch(`${API_BASE_URL}/members`);
     if (res.ok) {
-      const mems = await res.json();
-      let html = '<option value="">-- Choose Cooperator --</option>';
-      (mems || []).forEach(m => {
-        const isSel = selectedMemberId && (m.id === parseInt(selectedMemberId)) ? 'selected' : '';
-        html += `<option value="${m.id}" ${isSel}>${m.member_code} - ${m.first_name} ${m.last_name} (${m.status})</option>`;
-      });
-      sel.innerHTML = html;
+      const memData = await res.json();
+      const mems = Array.isArray(memData) ? memData : (memData.data || memData.members || []);
+      cachedMembers = mems;
+      renderOptions(mems);
     }
   } catch (e) {
     console.warn("Error populating members:", e);
@@ -9154,19 +9219,19 @@ function setRemittanceModalMode(modifyRef) {
 
   if (isModify) {
     if (banner) { banner.classList.remove("hidden"); banner.classList.add("flex"); }
-    if (bannerText) bannerText.textContent = `Correcting remittance ${modifyRef}. The original ledger lines & GL journal will be reversed, and a corrected balanced remittance posted under the same reference.`;
+    if (bannerText) bannerText.textContent = `Correcting payment ${modifyRef}. The original entries will be reversed and the corrected payment posted under the same reference.`;
     if (eyebrow) eyebrow.textContent = "Chairman Authority Desk";
-    if (title) title.textContent = "Modify Remittance (Reverse & Repost)";
-    if (subtitle) subtitle.textContent = "Correct the date, amount, type or allocation. Reversal & repost preserve the audit trail and GL balance.";
+    if (title) title.textContent = "Modify Payment (Reverse & Repost)";
+    if (subtitle) subtitle.textContent = "Correct the date, amount, type or allocation.";
     if (submitLabel) submitLabel.textContent = "💾 Save Modification";
     if (footerLabel) footerLabel.textContent = "💾 Save Modification";
   } else {
     if (banner) { banner.classList.add("hidden"); banner.classList.remove("flex"); }
-    if (eyebrow) eyebrow.textContent = "Treasury Remittance Desk";
-    if (title) title.textContent = "Record / Process Remittance";
-    if (subtitle) subtitle.textContent = "Credit or Debit cooperator accounts with real-time advice allocation and balance check.";
-    if (submitLabel) submitLabel.textContent = "💾 Submit Remittance";
-    if (footerLabel) footerLabel.textContent = "💾 Submit Remittance";
+    if (eyebrow) eyebrow.textContent = "Treasury Payments Desk";
+    if (title) title.textContent = "Record / Process Payment";
+    if (subtitle) subtitle.textContent = "Credit or debit member accounts with real-time allocation and balance check.";
+    if (submitLabel) submitLabel.textContent = "💾 Submit Payment";
+    if (footerLabel) footerLabel.textContent = "💾 Submit Payment";
   }
 
   const memberSel = document.getElementById("remit-member");
@@ -9227,14 +9292,14 @@ async function openSimplifiedRemittanceModal(prefillData = null) {
   document.getElementById("remit-linked-payment-id").value = (prefillData && prefillData.id) ? prefillData.id : "";
   document.getElementById("remit-total-amount").value = (prefillData && prefillData.amount !== undefined && prefillData.amount !== null) ? prefillData.amount : "";
   document.getElementById("remit-reference").value = (prefillData && (prefillData.payment_reference || prefillData.group_ref)) ? (prefillData.payment_reference || prefillData.group_ref) : "";
-  document.getElementById("remit-narration").value = (prefillData && prefillData.narration) ? prefillData.narration : (prefillData && prefillData.member_name ? `Remittance reconciliation for ${prefillData.member_name}` : "");
+  document.getElementById("remit-narration").value = (prefillData && prefillData.narration) ? prefillData.narration : (prefillData && prefillData.member_name ? `Payment reconciliation for ${prefillData.member_name}` : "");
 
   // If member is provided, immediately set the dropdown option synchronously so it NEVER says "Loading members..."
   const memberSel = document.getElementById("remit-member");
   if (prefillData && prefillData.member_id && memberSel) {
     const memLabel = prefillData.member_name 
       ? `${prefillData.member_code ? prefillData.member_code + ' - ' : ''}${prefillData.member_name}`
-      : `Cooperator #${prefillData.member_id}`;
+      : `Member #${prefillData.member_id}`;
     memberSel.innerHTML = `<option value="${prefillData.member_id}" selected>${memLabel}</option>`;
   }
 
@@ -9275,6 +9340,16 @@ async function openSimplifiedRemittanceModal(prefillData = null) {
   }
 
   // === 3. POPULATE DROPDOWNS IN BACKGROUND ===
+  window.activeRemitIdempotencyKey = `IDEM-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+  const adminChk = document.getElementById("remit-is-admin");
+  if (adminChk) adminChk.checked = false;
+  const bankChgChk = document.getElementById("remit-apply-bank-charges");
+  if (bankChgChk) bankChgChk.checked = false;
+  const bankChgBreak = document.getElementById("remit-bank-charges-breakdown");
+  if (bankChgBreak) bankChgBreak.classList.add("hidden");
+  const memBankBox = document.getElementById("remit-member-bank-box");
+  if (memBankBox) memBankBox.classList.add("hidden");
+
   populateRemittanceBankSources().then(() => {
     if (prefillData && prefillData.source) {
       const srcSel = document.getElementById("remit-source");
@@ -9283,11 +9358,18 @@ async function openSimplifiedRemittanceModal(prefillData = null) {
         if (match) srcSel.value = match.value;
       }
     }
+    handleRemittanceChannelOrModeChange();
+  }).catch(e => console.warn(e));
+
+  loadRemittanceChartOfAccounts().then(() => {
+    populateAdminGlDropdown();
+    handleInternalTransferScopeChange();
   }).catch(e => console.warn(e));
 
   if (!isModify) {
     populateRemittanceMembersDropdown(prefillData ? prefillData.member_id : null).catch(e => console.warn(e));
   }
+  handleRemittanceChannelOrModeChange();
 }
 window.openSimplifiedRemittanceModal = openSimplifiedRemittanceModal;
 
@@ -9312,15 +9394,229 @@ function closeSimplifiedRemittanceModal() {
 }
 window.closeSimplifiedRemittanceModal = closeSimplifiedRemittanceModal;
 
-function handleRemittanceTypeChange() {
-  const type = document.getElementById("remit-type").value;
-  const adviceContainer = document.getElementById("remit-advice-container");
-  if (type === "DEBIT") {
-    if (adviceContainer) adviceContainer.classList.add("hidden");
-  } else {
-    if (adviceContainer) adviceContainer.classList.remove("hidden");
+async function loadRemittanceChartOfAccounts() {
+  if (window.cachedRemitChartOfAccounts && window.cachedRemitChartOfAccounts.length > 0) {
+    return window.cachedRemitChartOfAccounts;
   }
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/accounting/chart-of-accounts`);
+    if (!res.ok) return [];
+    const json = await res.json();
+    window.cachedRemitChartOfAccounts = (json && json.data) ? json.data : [];
+    return window.cachedRemitChartOfAccounts;
+  } catch (err) {
+    console.warn("Could not load chart of accounts:", err);
+    return [];
+  }
+}
+
+function filterRemitSelect(selectId, query) {
+  const sel = document.getElementById(selectId);
+  if (!sel) return;
+  if (!sel._allOptions) {
+    sel._allOptions = Array.from(sel.options).map(o => ({ value: o.value, text: o.text }));
+  }
+  const q = (query || "").trim().toLowerCase();
+  const prevVal = sel.value;
+  const filtered = sel._allOptions.filter((opt, idx) => {
+    if (idx === 0 && !opt.value) return true;
+    return !q || opt.text.toLowerCase().includes(q);
+  });
+  sel.innerHTML = filtered.map(o => `<option value="${o.value}">${o.text}</option>`).join("");
+  if (filtered.some(o => o.value === prevVal)) {
+    sel.value = prevVal;
+  } else {
+    const firstNonEmpty = filtered.find(o => o.value);
+    if (q && firstNonEmpty && filtered.filter(o => o.value).length === 1) {
+      sel.value = firstNonEmpty.value;
+      sel.dispatchEvent(new Event("change"));
+    }
+  }
+}
+window.filterRemitSelect = filterRemitSelect;
+
+function populateAdminGlDropdown() {
+  const sel = document.getElementById("remit-admin-gl");
+  if (!sel) return;
+  const type = document.getElementById("remit-type") ? document.getElementById("remit-type").value : "DEBIT";
+  const targetType = type === "DEBIT" ? "EXPENSE" : "INCOME";
+  const accounts = (window.cachedRemitChartOfAccounts || []).filter(
+    a => a.is_active !== false && (a.account_type === targetType || a.account_code === "2040")
+  );
+  const currentVal = sel.value;
+  sel._allOptions = null;
+  sel.innerHTML = `<option value="">-- Select ${targetType === "EXPENSE" ? "Expense / Suspense" : "Income / Suspense"} GL Account --</option>` +
+    accounts.map(a => `<option value="${a.account_code}">${a.account_code} - ${a.account_name} (${a.account_type})</option>`).join("");
+  const searchEl = document.getElementById("remit-admin-gl-search");
+  if (searchEl) searchEl.value = "";
+  if (currentVal && accounts.some(a => a.account_code === currentVal)) {
+    sel.value = currentVal;
+  }
+}
+
+function handleInternalTransferScopeChange() {
+  const scope = document.getElementById("remit-transfer-scope") ? document.getElementById("remit-transfer-scope").value : "MEMBER";
+  const srcSel = document.getElementById("remit-transfer-source");
+  const dstSel = document.getElementById("remit-transfer-dest");
+  if (!srcSel || !dstSel) return;
+
+  if (scope === "MEMBER") {
+    const srcOpts = [
+      { v: "TARGET_SAVINGS", l: "Target Savings (GL 2020)" },
+      { v: "SAVINGS", l: "Regular / General Savings (GL 2010)" },
+      { v: "WELFARE", l: "Welfare Solidarity Pool (GL 2030)" },
+      { v: "SHARE_CAPITAL", l: "Share Capital Equity (GL 3010)" }
+    ];
+    const dstOpts = [
+      { v: "SAVINGS", l: "Regular / General Savings (GL 2010)" },
+      { v: "LOAN_REPAYMENT", l: "Loan Repayment (GL 1030)" },
+      { v: "TARGET_SAVINGS", l: "Target Savings (GL 2020)" },
+      { v: "SHARE_CAPITAL", l: "Share Capital Equity (GL 3010)" },
+      { v: "WELFARE", l: "Welfare Solidarity Pool (GL 2030)" }
+    ];
+    srcSel.innerHTML = srcOpts.map(o => `<option value="${o.v}">${o.l}</option>`).join("");
+    dstSel.innerHTML = dstOpts.map(o => `<option value="${o.v}">${o.l}</option>`).join("");
+    if (srcSel.value === dstSel.value) dstSel.value = "SAVINGS";
+  } else {
+    const accounts = (window.cachedRemitChartOfAccounts || []).filter(a => a.is_active !== false);
+    const optsHtml = accounts.map(a => `<option value="${a.account_code}">${a.account_code} - ${a.account_name} (${a.account_type})</option>`).join("");
+    srcSel.innerHTML = optsHtml || `<option value="1020">1020 - DVA Clearing</option><option value="1010">1010 - Polaris Bank</option>`;
+    dstSel.innerHTML = optsHtml || `<option value="1010">1010 - Polaris Bank</option><option value="1020">1020 - DVA Clearing</option>`;
+    if (srcSel.options.length > 1 && srcSel.value === dstSel.value) {
+      dstSel.selectedIndex = 1;
+    }
+  }
+  srcSel._allOptions = null;
+  dstSel._allOptions = null;
+  const s1 = document.getElementById("remit-transfer-source-search");
+  const s2 = document.getElementById("remit-transfer-dest-search");
+  if (s1) s1.value = "";
+  if (s2) s2.value = "";
+  handleRemittanceChannelOrModeChange();
+}
+window.handleInternalTransferScopeChange = handleInternalTransferScopeChange;
+
+function handleRemittanceChannelOrModeChange() {
+  const source = document.getElementById("remit-source") ? document.getElementById("remit-source").value : "";
+  const isInternal = source === "INTERNAL_TRANSFER";
+  const isSuspenseClearing = source === "SUSPENSE_2040";
+  const adminChk = document.getElementById("remit-is-admin");
+  const typeEl = document.getElementById("remit-type");
+  if (isSuspenseClearing && typeEl) {
+    typeEl.value = "CREDIT";
+  }
+  const type = typeEl ? typeEl.value : "CREDIT";
+
+  const adminToggleBar = document.getElementById("remit-admin-toggle-bar");
+  const typeBox = document.getElementById("remit-type-box");
+  if (isInternal || isSuspenseClearing) {
+    if (adminChk) adminChk.checked = false;
+    if (adminToggleBar) adminToggleBar.classList.add("hidden");
+    if (typeBox) typeBox.classList.add("opacity-50", "pointer-events-none");
+  } else {
+    if (adminToggleBar) adminToggleBar.classList.remove("hidden");
+    if (typeBox) typeBox.classList.remove("opacity-50", "pointer-events-none");
+  }
+
+  const isAdmin = !!(adminChk && adminChk.checked && !isInternal);
+  const transferScope = document.getElementById("remit-transfer-scope") ? document.getElementById("remit-transfer-scope").value : "MEMBER";
+  const needsMember = !isAdmin && !(isInternal && transferScope === "COOP_GL");
+
+  const adminGlBox = document.getElementById("remit-admin-gl-box");
+  const debitCatBox = document.getElementById("remit-debit-category-box");
+  const internalBox = document.getElementById("remit-internal-transfer-box");
+  const memberBox = document.getElementById("remit-member-box");
+  const memberSel = document.getElementById("remit-member");
+  const adviceContainer = document.getElementById("remit-advice-container");
+
+  if (adminGlBox) adminGlBox.classList.toggle("hidden", !isAdmin);
+  if (internalBox) internalBox.classList.toggle("hidden", !isInternal);
+  if (debitCatBox) debitCatBox.classList.toggle("hidden", isInternal || isAdmin || type !== "DEBIT");
+  if (memberBox) memberBox.classList.toggle("hidden", !needsMember);
+  if (memberSel) memberSel.required = needsMember;
+  if (adviceContainer) adviceContainer.classList.toggle("hidden", isInternal || isAdmin || type !== "CREDIT");
+
+  if (isAdmin) populateAdminGlDropdown();
+  handleRemitDebitCategoryChange();
+  updateRemitBankChargesPreview();
   recalculateRemittanceBalance();
+}
+window.handleRemittanceChannelOrModeChange = handleRemittanceChannelOrModeChange;
+
+function handleRemitDebitCategoryChange() {
+  const debitBox = document.getElementById("remit-debit-category-box");
+  const catSel = document.getElementById("remit-debit-category");
+  const loanBox = document.getElementById("remit-approved-loan-box");
+  if (!loanBox || !catSel) return;
+  const isDebitVisible = debitBox && !debitBox.classList.contains("hidden");
+  const showLoan = isDebitVisible && catSel.value === "LOAN_DISBURSEMENT";
+  loanBox.classList.toggle("hidden", !showLoan);
+  if (showLoan) populateRemitApprovedLoansDropdown();
+  recalculateRemittanceBalance();
+}
+window.handleRemitDebitCategoryChange = handleRemitDebitCategoryChange;
+
+function populateRemitApprovedLoansDropdown() {
+  const sel = document.getElementById("remit-loan-id");
+  const hint = document.getElementById("remit-approved-loan-hint");
+  if (!sel) return;
+  const loans = window.activeRemitApprovedLoans || [];
+  if (loans.length === 0) {
+    sel.innerHTML = `<option value="">-- No APPROVED loan found for this member --</option>`;
+    if (hint) hint.textContent = "Approve a loan application in the Credit/Loans Desk before payout.";
+    return;
+  }
+  sel.innerHTML = loans.map(l =>
+    `<option value="${l.id}">${l.loan_reference} — ${l.product_name} — ₦${Number(l.principal_amount).toLocaleString(undefined, {minimumFractionDigits:2})} (${l.tenure_months} mo)</option>`
+  ).join("");
+  if (hint) hint.textContent = `${loans.length} approved loan${loans.length > 1 ? "s" : ""} ready for withdrawal.`;
+  onRemitApprovedLoanChanged();
+}
+window.populateRemitApprovedLoansDropdown = populateRemitApprovedLoansDropdown;
+
+function onRemitApprovedLoanChanged() {
+  const sel = document.getElementById("remit-loan-id");
+  const amtEl = document.getElementById("remit-total-amount");
+  if (!sel || !amtEl) return;
+  const loans = window.activeRemitApprovedLoans || [];
+  const chosen = loans.find(l => String(l.id) === String(sel.value));
+  if (chosen && (!amtEl.value || parseFloat(amtEl.value) === 0 || amtEl.dataset.autoLoanFill === "1")) {
+    amtEl.value = Number(chosen.principal_amount).toFixed(2);
+    amtEl.dataset.autoLoanFill = "1";
+    updateRemitBankChargesPreview();
+    recalculateRemittanceBalance();
+  }
+}
+window.onRemitApprovedLoanChanged = onRemitApprovedLoanChanged;
+
+async function updateRemitBankChargesPreview() {
+  const chk = document.getElementById("remit-apply-bank-charges");
+  const box = document.getElementById("remit-bank-charges-breakdown");
+  const debitBox = document.getElementById("remit-debit-category-box");
+  if (!chk || !box) return;
+  const isDebitVisible = debitBox && !debitBox.classList.contains("hidden");
+  const amt = parseFloat(document.getElementById("remit-total-amount") ? document.getElementById("remit-total-amount").value : 0) || 0;
+  if (!chk.checked || !isDebitVisible || amt <= 0) {
+    box.classList.add("hidden");
+    return;
+  }
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/accounting/bank-debit-charges?amount=${encodeURIComponent(amt)}`);
+    if (!res.ok) return;
+    const json = await res.json();
+    const c = json && json.data ? json.data : null;
+    if (!c) return;
+    box.classList.remove("hidden");
+    box.innerHTML = `CAMF (0.1%): ₦${Number(c.camf_amount).toLocaleString(undefined, {minimumFractionDigits:2})} &bull; Stamp Duty: ₦${Number(c.stamp_duty_amount).toLocaleString(undefined, {minimumFractionDigits:2})} &bull; VAT (7.5%): ₦${Number(c.vat_amount).toLocaleString(undefined, {minimumFractionDigits:2})} &bull; NIP Fee: ₦${Number(c.transfer_fee).toLocaleString(undefined, {minimumFractionDigits:2})}<br><strong class="text-amber-900">Total Billed to Member (DR 1035 / CR 4018): ₦${Number(c.total_bank_charges).toLocaleString(undefined, {minimumFractionDigits:2})}</strong>`;
+  } catch (err) {
+    console.warn("Could not preview bank debit charges:", err);
+  }
+}
+window.updateRemitBankChargesPreview = updateRemitBankChargesPreview;
+
+function handleRemittanceTypeChange() {
+  populateAdminGlDropdown();
+  handleRemittanceChannelOrModeChange();
 }
 window.handleRemittanceTypeChange = handleRemittanceTypeChange;
 
@@ -9333,6 +9629,7 @@ function handleRemittanceAmountInput(e) {
     return;
   }
   recalculateRemittanceBalance();
+  updateRemitBankChargesPreview();
 }
 window.handleRemittanceAmountInput = handleRemittanceAmountInput;
 
@@ -9353,15 +9650,27 @@ async function handleRemittanceMemberChange() {
     const modifyRef = (document.getElementById("remit-modify-ref") ? document.getElementById("remit-modify-ref").value : "").trim();
     const excludeParam = modifyRef ? `?exclude_reference=${encodeURIComponent(modifyRef)}` : "";
     const res = await authenticatedFetch(`${API_BASE_URL}/members/${memberId}/remittance-advice${excludeParam}`);
-    if (!res.ok) throw new Error("Could not load member remittance advice");
+    if (!res.ok) throw new Error("Could not load member payment advice");
     const json = await res.json();
     const data = json.data;
     window.activeRemittanceAdvice = data;
+    window.activeRemitApprovedLoans = data.approved_loans || [];
+    populateRemitApprovedLoansDropdown();
 
     if (infoEl && data.member) {
       infoEl.classList.remove("hidden");
       const regBadge = data.member.registration_fee_paid ? '<span class="text-emerald-600 font-bold">✓ Registration Paid</span>' : '<span class="text-amber-600 font-bold">⚠️ Registration Unpaid (₦3,000 Due)</span>';
       infoEl.innerHTML = `Tier: <strong>${data.member.tier}</strong> &bull; Status: <strong>${data.member.status}</strong> &bull; ${regBadge}`;
+    }
+    const memBankBox = document.getElementById("remit-member-bank-box");
+    const memBankDetails = document.getElementById("remit-member-bank-details");
+    if (memBankBox && memBankDetails && data.member) {
+      memBankBox.classList.remove("hidden");
+      if (data.member.bank_account_number) {
+        memBankDetails.textContent = `${data.member.bank_name || 'Bank'} • ${data.member.bank_account_number} (${data.member.bank_account_name || data.member.full_name})`;
+      } else {
+        memBankDetails.textContent = "No payout bank account saved in member biodata yet.";
+      }
     }
 
     const items = data.items || [];
@@ -9411,13 +9720,13 @@ window.handleRemittanceMemberChange = handleRemittanceMemberChange;
 function handleAutoShareRemittance() {
   const totalAmount = parseFloat(document.getElementById("remit-total-amount").value || 0);
   if (totalAmount <= 0) {
-    alert("Please enter a total remittance amount greater than zero first.");
+    alert("Enter a payment amount greater than zero first.");
     return;
   }
 
   const inputs = Array.from(document.querySelectorAll(".remit-alloc-input"));
   if (!inputs || inputs.length === 0) {
-    alert("Please select a cooperator to load their payment advice before auto sharing.");
+    alert("Select a member to load their payment advice first.");
     return;
   }
 
@@ -9474,6 +9783,9 @@ function handleAutoShareRemittance() {
 window.handleAutoShareRemittance = handleAutoShareRemittance;
 
 function recalculateRemittanceBalance() {
+  const source = document.getElementById("remit-source") ? document.getElementById("remit-source").value : "";
+  const isInternal = source === "INTERNAL_TRANSFER";
+  const isAdmin = !!(document.getElementById("remit-is-admin") && document.getElementById("remit-is-admin").checked && !isInternal);
   const type = document.getElementById("remit-type") ? document.getElementById("remit-type").value : "CREDIT";
   const totalInputted = parseFloat(document.getElementById("remit-total-amount") ? document.getElementById("remit-total-amount").value : 0) || 0;
   const submitBtn = document.getElementById("btn-submit-simplified-remittance");
@@ -9486,16 +9798,34 @@ function recalculateRemittanceBalance() {
 
   if (inputtedEl) inputtedEl.textContent = `₦${totalInputted.toLocaleString(undefined, { minimumFractionDigits: 2 })}`;
 
+  if (isInternal) {
+    const trSrc = document.getElementById("remit-transfer-source") ? document.getElementById("remit-transfer-source").value : "";
+    const trDst = document.getElementById("remit-transfer-dest") ? document.getElementById("remit-transfer-dest").value : "";
+    const sameAcc = !!(trSrc && trDst && trSrc === trDst);
+    const disabled = totalInputted <= 0 || !trSrc || !trDst || sameAcc;
+    if (submitBtn) submitBtn.disabled = disabled;
+    if (footerBtn) { footerBtn.disabled = disabled; footerBtn.classList.toggle("opacity-50", disabled); footerBtn.classList.toggle("cursor-not-allowed", disabled); }
+    return;
+  }
+
+  if (isAdmin) {
+    const glCode = document.getElementById("remit-admin-gl") ? document.getElementById("remit-admin-gl").value : "";
+    const disabled = totalInputted <= 0 || !glCode;
+    if (submitBtn) submitBtn.disabled = disabled;
+    if (footerBtn) { footerBtn.disabled = disabled; footerBtn.classList.toggle("opacity-50", disabled); footerBtn.classList.toggle("cursor-not-allowed", disabled); }
+    return;
+  }
+
   if (type === "DEBIT") {
     if (allocatedEl) allocatedEl.textContent = `₦${totalInputted.toLocaleString(undefined, { minimumFractionDigits: 2 })}`;
     if (varianceEl) varianceEl.textContent = "₦0.00";
-    if (statusEl) statusEl.innerHTML = `<span class="text-amber-700">📤 Direct Savings Debit of ₦${totalInputted.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>`;
+    if (statusEl) statusEl.innerHTML = `<span class="text-amber-700">📤 Member Debit of ₦${totalInputted.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>`;
     if (barEl) {
       barEl.className = "p-3.5 rounded-2xl border transition-all text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-amber-50/70 border-amber-200";
     }
     const disabled = totalInputted <= 0;
     if (submitBtn) submitBtn.disabled = disabled;
-    if (footerBtn) footerBtn.disabled = disabled;
+    if (footerBtn) { footerBtn.disabled = disabled; footerBtn.classList.toggle("opacity-50", disabled); footerBtn.classList.toggle("cursor-not-allowed", disabled); }
     return;
   }
 
@@ -9535,10 +9865,18 @@ window.recalculateRemittanceBalance = recalculateRemittanceBalance;
 async function handleSimplifiedRemittanceSubmit(e) {
   e.preventDefault();
   const submitBtn = document.getElementById("btn-submit-simplified-remittance");
+  const footerBtn = document.getElementById("btn-submit-simplified-remittance-footer");
   const modifyRef = (document.getElementById("remit-modify-ref") ? document.getElementById("remit-modify-ref").value : "").trim();
   const isModify = !!modifyRef;
-  const memberId = parseInt(document.getElementById("remit-member").value);
+
   const source = document.getElementById("remit-source").value;
+  const isInternal = source === "INTERNAL_TRANSFER";
+  const isAdmin = !!(document.getElementById("remit-is-admin") && document.getElementById("remit-is-admin").checked && !isInternal);
+  const transferScope = document.getElementById("remit-transfer-scope") ? document.getElementById("remit-transfer-scope").value : "MEMBER";
+  const needsMember = !isAdmin && !(isInternal && transferScope === "COOP_GL");
+
+  const rawMemberVal = document.getElementById("remit-member").value;
+  const memberId = (needsMember && rawMemberVal) ? parseInt(rawMemberVal) : null;
   const type = document.getElementById("remit-type").value;
   const date = document.getElementById("remit-date").value;
   const totalAmount = parseFloat(document.getElementById("remit-total-amount").value || 0);
@@ -9546,17 +9884,51 @@ async function handleSimplifiedRemittanceSubmit(e) {
   const narration = document.getElementById("remit-narration").value;
   const linkedPaymentId = document.getElementById("remit-linked-payment-id").value ? parseInt(document.getElementById("remit-linked-payment-id").value) : null;
 
-  if (!memberId) {
-    alert("Please select a cooperator.");
+  const debitCategory = (!isInternal && !isAdmin && type === "DEBIT" && document.getElementById("remit-debit-category"))
+    ? document.getElementById("remit-debit-category").value
+    : null;
+  const loanId = (debitCategory === "LOAN_DISBURSEMENT" && document.getElementById("remit-loan-id") && document.getElementById("remit-loan-id").value)
+    ? parseInt(document.getElementById("remit-loan-id").value, 10)
+    : null;
+  const adminGlCode = (isAdmin && document.getElementById("remit-admin-gl"))
+    ? document.getElementById("remit-admin-gl").value
+    : null;
+  const transferSource = (isInternal && document.getElementById("remit-transfer-source"))
+    ? document.getElementById("remit-transfer-source").value
+    : null;
+  const transferDest = (isInternal && document.getElementById("remit-transfer-dest"))
+    ? document.getElementById("remit-transfer-dest").value
+    : null;
+
+  if (needsMember && !memberId) {
+    alert("Please select a member.");
     return;
   }
+  if (debitCategory === "LOAN_DISBURSEMENT" && !loanId) {
+    alert("Please select an APPROVED loan to withdraw.");
+    return;
+  }
+  if (isAdmin && !adminGlCode) {
+    alert("Please select an admin GL account.");
+    return;
+  }
+  if (isInternal) {
+    if (!transferSource || !transferDest) {
+      alert("Please select both Source and Destination accounts for the Internal Transfer.");
+      return;
+    }
+    if (transferSource === transferDest) {
+      alert("Source and Destination accounts cannot be the same for an Internal Transfer.");
+      return;
+    }
+  }
   if (totalAmount <= 0) {
-    alert("Please enter a valid remittance amount.");
+    alert("Please enter a valid transaction amount greater than zero.");
     return;
   }
 
   const allocations = {};
-  if (type === "CREDIT") {
+  if (!isInternal && !isAdmin && type === "CREDIT") {
     const inputs = document.querySelectorAll(".remit-alloc-input");
     inputs.forEach(inp => {
       allocations[inp.dataset.key] = parseFloat(inp.value || 0) || 0;
@@ -9566,6 +9938,10 @@ async function handleSimplifiedRemittanceSubmit(e) {
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.innerHTML = "<span>⏳ Processing...</span>";
+  }
+  if (footerBtn) {
+    footerBtn.disabled = true;
+    footerBtn.innerHTML = "<span>⏳ Processing...</span>";
   }
 
   try {
@@ -9595,7 +9971,17 @@ async function handleSimplifiedRemittanceSubmit(e) {
           payment_reference: reference,
           narration: narration,
           allocations: allocations,
-          linked_payment_id: linkedPaymentId
+          linked_payment_id: linkedPaymentId,
+          debit_category: debitCategory,
+          loan_id: loanId,
+          is_administrative: isAdmin,
+          admin_gl_code: adminGlCode,
+          transfer_source_account: transferSource,
+          transfer_dest_account: transferDest,
+          idempotency_key: window.activeRemitIdempotencyKey || null,
+          apply_bank_charges: (!isInternal && !isAdmin && type === "DEBIT" && document.getElementById("remit-apply-bank-charges"))
+            ? document.getElementById("remit-apply-bank-charges").checked
+            : false
         };
 
     const res = await authenticatedFetch(endpoint, {
@@ -9606,10 +9992,10 @@ async function handleSimplifiedRemittanceSubmit(e) {
 
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.detail || data.message || "Failed to process remittance");
+      throw new Error(data.detail || data.message || "Failed to process transaction");
     }
 
-    alert(`✅ ${isModify ? "Remittance Modified Successfully!" : "Remittance Processed Successfully!"}\n\n${data.message || 'Ledgers updated and balanced GL journal posted.'}`);
+    alert(`✅ ${isModify ? "Payment Modified Successfully!" : "Payment Posted Successfully!"}\n\n${data.message || 'Payment saved successfully.'}`);
     closeSimplifiedRemittanceModal();
     loadInwardUploadsQueue();
     if (typeof loadFinancialDeskAdvices === "function") loadFinancialDeskAdvices();
@@ -9618,18 +10004,22 @@ async function handleSimplifiedRemittanceSubmit(e) {
 
   } catch (err) {
     console.error("Remittance error:", err);
-    alert(`❌ Remittance Error: ${err.message}`);
+    alert(`❌ Transaction Error: ${err.message}`);
   } finally {
     if (submitBtn) {
       submitBtn.disabled = false;
-      submitBtn.innerHTML = `<span id="remit-submit-label">${isModify ? "💾 Save Modification" : "💾 Submit Remittance"}</span>`;
+      submitBtn.innerHTML = `<span id="remit-submit-label">${isModify ? "💾 Save Modification" : "💾 Submit Payment"}</span>`;
+    }
+    if (footerBtn) {
+      footerBtn.disabled = false;
+      footerBtn.innerHTML = `<span id="remit-footer-submit-label">${isModify ? "💾 Save Modification" : "💾 Submit Payment"}</span>`;
     }
   }
 }
 window.handleSimplifiedRemittanceSubmit = handleSimplifiedRemittanceSubmit;
 
 async function verifyManualBankPayment(paymentId) {
-  if (!confirm("Confirm Polaris bank deposit verification? This will automatically distribute funds via the statutory waterfall (Ordinary Savings, Shares, Welfare).")) return;
+  if (!confirm("Confirm Polaris bank deposit verification? Funds will be distributed automatically (Ordinary Savings, Shares, Welfare).")) return;
 
   try {
     const res = await fetch(`${API_BASE_URL}/admin/manual-payments/${paymentId}/verify`, {
@@ -9656,7 +10046,7 @@ async function verifyManualBankPayment(paymentId) {
 window.verifyManualBankPayment = verifyManualBankPayment;
 
 async function rejectManualBankPayment(paymentId) {
-  const reason = prompt("Enter statutory reason for rejecting this deposit receipt:");
+  const reason = prompt("Enter a reason for rejecting this deposit receipt:");
   if (!reason) return;
 
   try {
@@ -9690,7 +10080,7 @@ async function populateDirectCreditMembers() {
     const res = await fetch(`${API_BASE_URL}/members`);
     if (res.ok) {
       const members = await res.json();
-      select.innerHTML = '<option value="">Select Cooperator...</option>' + 
+      select.innerHTML = '<option value="">Select Member...</option>' + 
         members.map(m => `<option value="${m.id}">${m.first_name} ${m.last_name} (${m.member_code})</option>`).join("");
     }
   } catch (e) {
@@ -9725,7 +10115,7 @@ async function handleDirectCreditSubmit(e) {
 
     const data = await res.json();
     if (res.ok) {
-      alert(`✅ Direct credit adjustment drafted successfully (Draft #${data.request_id || ''})!\nStatus: PENDING_APPROVAL.\n\nUnder statutory Maker-Checker rules, a different authorized executive must review and approve this transaction before ledgers are credited.`);
+      alert(`✅ Direct credit adjustment drafted successfully (Draft #${data.request_id || ''})!\nStatus: PENDING_APPROVAL.\n\nUnder Maker-Checker rules, a different authorized executive must review and approve this transaction before accounts are credited.`);
       document.getElementById("form-direct-credit").reset();
       if (typeof loadPendingExecutiveAdjustments === "function") loadPendingExecutiveAdjustments();
       loadExecutiveMetrics();
@@ -9750,7 +10140,7 @@ async function populateDirectDebitMembers() {
     if (res.ok) {
       const data = await res.json();
       const members = Array.isArray(data) ? data : (data.data || []);
-      select.innerHTML = '<option value="">Select Cooperator...</option>' + 
+      select.innerHTML = '<option value="">Select Member...</option>' + 
         members.map(m => `<option value="${m.id}">${m.first_name} ${m.last_name} (${m.member_code})</option>`).join("");
     }
   } catch (e) {
@@ -9832,7 +10222,7 @@ async function handleDirectDebitSubmit(e) {
     return;
   }
 
-  if (!confirm(`Confirm disbursing direct debit payout of ₦${amount.toLocaleString()} from ${category}? Polaris Bank debit charges will be automatically posted.`)) return;
+  if (!confirm(`Confirm paying out direct debit of ₦${amount.toLocaleString()} from ${category}? Polaris Bank debit charges will be automatically posted.`)) return;
 
   const btn = document.getElementById("btn-submit-direct-debit");
   if (btn) btn.disabled = true;
@@ -9854,7 +10244,7 @@ async function handleDirectDebitSubmit(e) {
     const data = await res.json();
     if (res.ok) {
       const netStr = data.net_payout != null ? `\nNet Payout: ₦${Number(data.net_payout).toLocaleString('en-NG', {minimumFractionDigits: 2})}` : '';
-      alert(`✅ Direct debit payout drafted successfully (Draft #${data.request_id || ''})!\nStatus: PENDING_APPROVAL.${netStr}\n\nUnder statutory Maker-Checker rules, a different authorized executive must review and approve this transaction before funds are disbursed.`);
+      alert(`✅ Direct debit payout drafted successfully (Draft #${data.request_id || ''})!\nStatus: PENDING_APPROVAL.${netStr}\n\nUnder Maker-Checker rules, a different authorized executive must review and approve this transaction before funds are paid out.`);
       document.getElementById("form-direct-debit").reset();
       document.getElementById("direct-debit-charges-preview").classList.add("hidden");
       document.getElementById("direct-debit-member-bal").textContent = "";
@@ -9903,7 +10293,7 @@ async function loadPendingExecutiveAdjustments() {
 
       let actionCell = "";
       if (isMaker) {
-        actionCell = `<span class="px-2 py-1 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-300 inline-block" title="Dual-control invariant: Maker cannot approve their own adjustment">⏳ You are Maker (Awaiting Checker)</span>`;
+        actionCell = `<span class="px-2 py-1 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-300 inline-block" title="Maker cannot approve their own adjustment">⏳ You are Maker (Awaiting Checker)</span>`;
       } else {
         actionCell = `
           <div class="flex items-center justify-end gap-1.5">
@@ -9964,7 +10354,7 @@ async function handleApproveAdjustment(requestId) {
     });
     const data = await res.json();
     if (res.ok) {
-      alert(`✅ Adjustment #${requestId} approved and posted successfully! Both Maker and Checker have been recorded for statutory audit.`);
+      alert(`✅ Adjustment #${requestId} approved and posted successfully! Both Maker and Checker have been recorded for audit.`);
       loadPendingExecutiveAdjustments();
       loadExecutiveMetrics();
     } else {
@@ -9977,7 +10367,7 @@ async function handleApproveAdjustment(requestId) {
 window.handleApproveAdjustment = handleApproveAdjustment;
 
 async function handleRejectAdjustment(requestId) {
-  const reason = prompt("Enter a mandatory statutory rejection reason (min 5 chars):");
+  const reason = prompt("Enter a rejection reason (min 5 chars):");
   if (!reason || reason.trim().length < 5) {
     alert("Rejection cancelled: A valid rejection reason is mandatory.");
     return;
@@ -10038,7 +10428,7 @@ async function loadFinancialDeskAdvices() {
           ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">PARTIALLY PAID</span>`
           : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">DUE</span>`);
 
-      const escapedMemberName = (a.member_name || 'Cooperator').replace(/'/g, "\\'");
+      const escapedMemberName = (a.member_name || 'Member').replace(/'/g, "\\'");
 
       return `
         <tr class="hover:bg-slate-50 transition border-b border-slate-100">
@@ -10083,7 +10473,7 @@ function openModifyAdviceModal(adviceId, memberName, currSavings, currShares, cu
   const regInput = document.getElementById("mod-advice-registration");
 
   if (idInput) idInput.value = adviceId || 1;
-  if (memberDisplay) memberDisplay.textContent = memberName || "Cooperator";
+  if (memberDisplay) memberDisplay.textContent = memberName || "Member";
   if (savingsInput) savingsInput.value = currSavings !== undefined ? currSavings : 21500;
   if (sharesInput) sharesInput.value = currShares !== undefined ? currShares : 2500;
   if (welfareInput) welfareInput.value = currWelfare !== undefined ? currWelfare : 1000;
@@ -10140,7 +10530,7 @@ async function handleModifyAdviceSubmit(e) {
 
     const data = await res.json();
     if (res.ok) {
-      alert("✅ Payment advice modified successfully and logged in forensic audit trail.");
+      alert("✅ Payment advice modified successfully and logged in the audit trail.");
       closeModifyAdviceModal();
       loadFinancialDeskAdvices();
     } else {
@@ -10186,7 +10576,7 @@ async function loadRbacDesk() {
               <div class="flex justify-between items-start gap-2">
                 <div>
                   <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${r.is_system_role ? 'bg-indigo-100 text-indigo-900 border border-indigo-200' : 'bg-purple-100 text-purple-900 border border-purple-200'}">
-                    ${r.is_system_role ? 'Statutory System' : 'Custom Operational'}
+                    ${r.is_system_role ? 'Standard' : 'Custom'}
                   </span>
                   <h4 class="font-bold text-sm text-wmcNavy-950 mt-1.5">${escapeHTML(r.role_name || '')}</h4>
                   <span class="font-mono text-[10px] text-slate-400 block">${escapeHTML(r.role_code || '')}</span>
@@ -10195,7 +10585,7 @@ async function loadRbacDesk() {
                   ${r.permission_count || (r.permissions ? r.permissions.length : 0)} Perms
                 </span>
               </div>
-              <p class="text-xs text-slate-500 leading-relaxed min-h-[32px]">${escapeHTML(r.description || 'Statutory cooperative role.')}</p>
+              <p class="text-xs text-slate-500 leading-relaxed min-h-[32px]">${escapeHTML(r.description || 'Standard role.')}</p>
               
               <div class="pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
                 <div class="flex items-center gap-2 w-full justify-between">
@@ -10208,7 +10598,7 @@ async function loadRbacDesk() {
                     </button>
                   ` : `
                     <span class="text-[10px] text-slate-400 font-medium flex items-center gap-1">
-                      <span>🔒</span><span>Statutory Protected Role</span>
+                      <span>🔒</span><span>Protected System Role</span>
                     </span>
                   `}
                 </div>
@@ -10267,14 +10657,14 @@ async function loadRbacDesk() {
         const members = Array.isArray(memData) ? memData : (memData.data || memData.members || []);
         memberSelect.innerHTML = '<option value="">Choose a member...</option>' +
           members.map(m => {
-            const name = m.full_name || `${m.first_name || ''} ${m.last_name || ''}`.trim() || 'Cooperator';
+            const name = m.full_name || `${m.first_name || ''} ${m.last_name || ''}`.trim() || 'Member';
             return `<option value="${m.id}">${escapeHTML(name)} (${escapeHTML(m.member_code || '')})</option>`;
           }).join("");
       } else {
         if (memRes.status === 401) {
           memberSelect.innerHTML = '<option value="">Session expired - please sign in</option>';
         } else {
-          memberSelect.innerHTML = '<option value="">Failed to load cooperator list</option>';
+          memberSelect.innerHTML = '<option value="">Failed to load member list</option>';
         }
       }
     }
@@ -10319,10 +10709,10 @@ async function openCreateRoleModal(roleToEdit = null) {
   if (roleToEdit) {
     if (editIdInput) editIdInput.value = roleToEdit.id;
     const isStatutory = !!roleToEdit.is_system_role;
-    if (titleEl) titleEl.textContent = isStatutory ? `Modify Statutory Role: ${roleToEdit.role_name}` : `Modify Operational Role: ${roleToEdit.role_name}`;
+    if (titleEl) titleEl.textContent = isStatutory ? `Modify System Role: ${roleToEdit.role_name}` : `Modify Custom Role: ${roleToEdit.role_name}`;
     if (subtitleEl) subtitleEl.textContent = isStatutory 
-      ? `Update access rights and assigned capability permissions for statutory protected role ${roleToEdit.role_code}.`
-      : `Update access rights and assigned permissions for ${roleToEdit.role_code}.`;
+      ? `Update permissions for protected role ${roleToEdit.role_code}.`
+      : `Update permissions for ${roleToEdit.role_code}.`;
     if (codeInput) {
       codeInput.value = roleToEdit.role_code;
       codeInput.readOnly = true;
@@ -10430,7 +10820,7 @@ function toggleAllRolePerms(checkAll) {
 window.toggleAllRolePerms = toggleAllRolePerms;
 
 async function handleDeleteRole(roleId, roleName) {
-  if (!confirm(`⚠️ Are you sure you want to permanently delete the custom operational role '${roleName}'?\n\nAny cooperator currently assigned this role will immediately forfeit its specialized access capabilities.`)) {
+  if (!confirm(`⚠️ Delete the custom role '${roleName}'?\n\nMembers with this role lose its access immediately.`)) {
     return;
   }
 
@@ -10447,7 +10837,7 @@ async function handleDeleteRole(roleId, roleName) {
       alert(`Error deleting role: ${data.detail || "Action failed."}`);
     }
   } catch (err) {
-    alert("Connection error while deleting custom role.");
+    alert("Connection error while deleting role.");
   }
 }
 window.handleDeleteRole = handleDeleteRole;
@@ -10555,7 +10945,7 @@ async function loadMemberRoleBadges(memberId) {
       const rolesData = await res.json();
       const roles = Array.isArray(rolesData) ? rolesData : (rolesData.data || []);
       if (!roles || roles.length === 0) {
-        container.innerHTML = `<span class="text-slate-400 italic">No specialized operational roles assigned (Standard Cooperator).</span>`;
+        container.innerHTML = `<span class="text-slate-400 italic">No specialized operational roles assigned (Standard Member).</span>`;
         return;
       }
 
@@ -10578,7 +10968,7 @@ async function handleAssignRoleClick() {
   const notes = document.getElementById("rbac-assign-notes").value.trim();
 
   if (!memberId || !roleId) {
-    alert("Please select both a cooperator and a role to allocate.");
+    alert("Select a member and a role.");
     return;
   }
 
@@ -10611,7 +11001,7 @@ async function handleAssignRoleClick() {
 window.handleAssignRoleClick = handleAssignRoleClick;
 
 async function revokeRoleFromMember(memberId, roleId) {
-  if (!confirm("Are you sure you want to revoke this operational role from the cooperator?")) return;
+  if (!confirm("Revoke this role from the member?")) return;
 
   try {
     const res = await fetch(`${API_BASE_URL}/admin/members/${memberId}/roles/${roleId}`, {
@@ -10667,7 +11057,7 @@ async function loadAuditLogs() {
     if (countDisplay) countDisplay.textContent = `${resp.data?.total || cachedAuditLogs.length} Events Tracked`;
 
     if (!cachedAuditLogs || cachedAuditLogs.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-slate-400 font-sans">No forensic audit records match your filters.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-slate-400 font-sans">No audit records match your filters.</td></tr>`;
       return;
     }
 
@@ -10935,7 +11325,7 @@ async function loadPendingExitsDesk() {
       tbody.innerHTML = `
         <tr>
           <td colspan="6" class="p-6 text-center text-slate-400">
-            No pending cooperator exit requests or withdrawal settlements at this time.
+            No pending exit requests or settlements at this time.
           </td>
         </tr>
       `;
@@ -11043,7 +11433,7 @@ async function confirmApproveExitSettlement() {
   if (!activeApproveExitId) return;
   const refCode = document.getElementById("approve-exit-payout-ref")?.value?.trim() || "";
 
-  if (!confirm("Confirming this settlement will zero out the cooperator's accounts and transition status to EXITED. Proceed?")) {
+  if (!confirm("This will zero the member's accounts and set status to EXITED. Proceed?")) {
     return;
   }
 
@@ -11189,7 +11579,7 @@ async function downloadMembersDirectoryCsv() {
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `Wealthbridge_Cooperators_Directory_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `Wealthbridge_Members_Directory_${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -11233,7 +11623,7 @@ async function handleBulkMemberCsvUpload(event) {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
 
-  if (!confirm(`Upload and import cooperators from '${file.name}'?`)) {
+  if (!confirm(`Import members from '${file.name}'?`)) {
     event.target.value = "";
     return;
   }
@@ -11317,7 +11707,7 @@ window.loadAccountingDesk = loadAccountingDesk;
 async function loadChartOfAccounts() {
   const tbody = document.getElementById("coa-tbody");
   if (!tbody) return;
-  tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-slate-400">Loading statutory Chart of Accounts...</td></tr>`;
+  tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-slate-400">Loading Chart of Accounts...</td></tr>`;
 
   try {
     const res = await fetch(`${API_BASE_URL}/accounting/chart-of-accounts`);
@@ -11326,10 +11716,239 @@ async function loadChartOfAccounts() {
 
     cachedCoaAccounts = data.data || [];
     renderCoaRows(cachedCoaAccounts);
+    populateLedgerFeeGlSelect(cachedCoaAccounts);
+    loadLinkedLedgerFeeRules();
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-rose-500 font-semibold">Error: ${err.message}</td></tr>`;
   }
 }
+
+function populateLedgerFeeGlSelect(accounts) {
+  const sel = document.getElementById("lfr-fee-gl");
+  if (!sel || !accounts || accounts.length === 0) return;
+  const incAccounts = accounts.filter(a => a.account_type === "INCOME" && a.is_active !== false);
+  if (incAccounts.length > 0) {
+    sel.innerHTML = incAccounts.map(a => `<option value="${a.account_code}">${a.account_code} - ${a.account_name}</option>`).join("");
+  }
+}
+
+async function loadLinkedLedgerFeeRules() {
+  const tbody = document.getElementById("ledger-fee-rules-tbody");
+  if (!tbody) return;
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/accounting/ledger-fee-rules`);
+    if (!res.ok) return;
+    const json = await res.json();
+    const rules = json.data || [];
+    if (rules.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-slate-400">No linked fee rules configured yet.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = rules.map(r => `
+      <tr class="hover:bg-slate-50">
+        <td class="p-2.5 font-bold text-slate-800">${r.rule_name}</td>
+        <td class="p-2.5 font-mono text-[11px] text-indigo-700">${r.trigger_category}</td>
+        <td class="p-2.5 font-mono text-[11px] text-slate-600">DR ${r.receivable_gl_code} → CR ${r.fee_gl_code}</td>
+        <td class="p-2.5 text-right font-mono font-bold text-slate-900">${r.calc_mode === "PERCENTAGE" ? r.fee_value + "%" : "₦" + Number(r.fee_value).toLocaleString(undefined, {minimumFractionDigits:2})}</td>
+        <td class="p-2.5 text-right">
+          <button type="button" onclick="deleteLedgerFeeRule(${r.id})" class="px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[10px]">Remove</button>
+        </td>
+      </tr>
+    `).join("");
+  } catch (err) {
+    console.warn("Could not load ledger fee rules:", err);
+  }
+}
+
+async function handleCreateLedgerFeeRule(e) {
+  e.preventDefault();
+  const trigger = document.getElementById("lfr-trigger").value;
+  const recMap = {
+    "LOAN_DISBURSEMENT": "1030",
+    "SAVINGS_WITHDRAWAL": "2010",
+    "TARGET_SAVINGS_WITHDRAWAL": "2020",
+    "WELFARE_WITHDRAWAL": "2030"
+  };
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/accounting/ledger-fee-rules`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        rule_name: document.getElementById("lfr-name").value,
+        trigger_category: trigger,
+        fee_gl_code: document.getElementById("lfr-fee-gl").value,
+        receivable_gl_code: recMap[trigger] || "1030",
+        calc_mode: document.getElementById("lfr-calc-mode").value,
+        fee_value: parseFloat(document.getElementById("lfr-value").value || 0),
+        collection_mode: "ADD_TO_RECEIVABLE"
+      })
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.detail || "Failed to create rule");
+    document.getElementById("lfr-name").value = "";
+    document.getElementById("lfr-value").value = "";
+    loadLinkedLedgerFeeRules();
+  } catch (err) {
+    alert("Error creating linked fee rule: " + err.message);
+  }
+}
+window.handleCreateLedgerFeeRule = handleCreateLedgerFeeRule;
+
+async function deleteLedgerFeeRule(ruleId) {
+  if (!confirm("Remove this linked ledger fee rule?")) return;
+  const res = await authenticatedFetch(`${API_BASE_URL}/accounting/ledger-fee-rules/${ruleId}`, { method: "DELETE" });
+  if (res.ok) loadLinkedLedgerFeeRules();
+}
+window.deleteLedgerFeeRule = deleteLedgerFeeRule;
+
+// =============================================================================
+// LOAN PRODUCTS & PARAMETERS MANAGER (EXECUTIVE CREDIT DESK)
+// =============================================================================
+window.cachedAdminLoanProducts = [];
+
+async function loadAdminLoanProducts() {
+  const tbody = document.getElementById("loan-products-admin-tbody");
+  if (!tbody) return;
+
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/loan-products`);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.detail || "Failed to load loan products");
+    const products = Array.isArray(json) ? json : (json.data || []);
+    window.cachedAdminLoanProducts = products;
+
+    if (products.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="10" class="p-4 text-center text-slate-400">No loan products configured yet.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = products.map(p => {
+      const statusBadge = p.is_active
+        ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[10px]">ACTIVE</span>`
+        : `<span class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 font-bold text-[10px]">INACTIVE</span>`;
+      const multText = Number(p.max_multiplier_of_savings || 0) > 0 ? `${p.max_multiplier_of_savings}×` : "Fixed / 0×";
+      const formFeeText = `₦${Number(p.form_fee ?? 1000).toLocaleString()}`;
+      return `
+        <tr class="hover:bg-slate-50 transition">
+          <td class="p-3 font-mono font-bold text-indigo-700">${p.product_code}</td>
+          <td class="p-3 font-semibold text-slate-800">
+            ${p.product_name}
+            ${p.description ? `<div class="text-[10px] text-slate-400 font-normal">${p.description}</div>` : ""}
+          </td>
+          <td class="p-3 text-center font-medium">${p.min_membership_months} mo</td>
+          <td class="p-3 text-center font-bold">${multText}</td>
+          <td class="p-3 text-center font-mono font-semibold">₦${Number(p.max_principal_ceiling || 0).toLocaleString()}</td>
+          <td class="p-3 text-center font-bold text-amber-700">${Number(p.admin_cost_fee_percent || 0)}%</td>
+          <td class="p-3 text-center font-mono font-semibold text-slate-700">${formFeeText}</td>
+          <td class="p-3 text-center font-medium">${p.min_tenure_months}–${p.max_tenure_months} mo</td>
+          <td class="p-3 text-center">${statusBadge}</td>
+          <td class="p-3 text-right">
+            <button type="button" onclick="openEditLoanProductModal(${p.id})" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] transition">
+              Edit
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join("");
+  } catch (err) {
+    console.error("loadAdminLoanProducts error:", err);
+    tbody.innerHTML = `<tr><td colspan="10" class="p-4 text-center text-rose-500">Error loading loan products: ${err.message}</td></tr>`;
+  }
+}
+window.loadAdminLoanProducts = loadAdminLoanProducts;
+
+function openCreateLoanProductModal() {
+  const modal = document.getElementById("modal-loan-product");
+  if (!modal) return;
+  document.getElementById("loan-product-modal-title").textContent = "Create New Loan Product";
+  document.getElementById("lp-edit-id").value = "";
+  document.getElementById("lp-product-name").value = "";
+  document.getElementById("lp-product-code").value = "";
+  document.getElementById("lp-min-membership").value = "0";
+  document.getElementById("lp-max-multiplier").value = "2.0";
+  document.getElementById("lp-max-ceiling").value = "1000000";
+  document.getElementById("lp-profit-percent").value = "0.0";
+  document.getElementById("lp-form-fee").value = "1000";
+  document.getElementById("lp-min-tenure").value = "1";
+  document.getElementById("lp-max-tenure").value = "12";
+  document.getElementById("lp-description").value = "";
+  document.getElementById("lp-is-active").checked = true;
+  modal.classList.remove("hidden");
+}
+window.openCreateLoanProductModal = openCreateLoanProductModal;
+
+function openEditLoanProductModal(productId) {
+  const modal = document.getElementById("modal-loan-product");
+  const p = (window.cachedAdminLoanProducts || []).find(item => Number(item.id) === Number(productId));
+  if (!modal || !p) return;
+  document.getElementById("loan-product-modal-title").textContent = `Edit Loan Product: ${p.product_name}`;
+  document.getElementById("lp-edit-id").value = String(p.id);
+  document.getElementById("lp-product-name").value = p.product_name || "";
+  document.getElementById("lp-product-code").value = p.product_code || "";
+  document.getElementById("lp-min-membership").value = String(p.min_membership_months ?? 0);
+  document.getElementById("lp-max-multiplier").value = String(p.max_multiplier_of_savings ?? 0);
+  document.getElementById("lp-max-ceiling").value = String(p.max_principal_ceiling ?? 0);
+  document.getElementById("lp-profit-percent").value = String(p.admin_cost_fee_percent ?? 0);
+  document.getElementById("lp-form-fee").value = String(p.form_fee ?? 1000);
+  document.getElementById("lp-min-tenure").value = String(p.min_tenure_months ?? 1);
+  document.getElementById("lp-max-tenure").value = String(p.max_tenure_months ?? 12);
+  document.getElementById("lp-description").value = p.description || "";
+  document.getElementById("lp-is-active").checked = Boolean(p.is_active);
+  modal.classList.remove("hidden");
+}
+window.openEditLoanProductModal = openEditLoanProductModal;
+
+function closeLoanProductModal() {
+  const modal = document.getElementById("modal-loan-product");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeLoanProductModal = closeLoanProductModal;
+
+async function handleLoanProductSubmit(e) {
+  e.preventDefault();
+  const editId = document.getElementById("lp-edit-id").value.trim();
+  const minTenure = parseInt(document.getElementById("lp-min-tenure").value || "1", 10);
+  const maxTenure = parseInt(document.getElementById("lp-max-tenure").value || "12", 10);
+  if (minTenure > maxTenure) {
+    alert("Min Tenure cannot exceed Max Tenure.");
+    return;
+  }
+
+  const payload = {
+    product_name: document.getElementById("lp-product-name").value.trim(),
+    product_code: document.getElementById("lp-product-code").value.trim().toUpperCase(),
+    min_membership_months: parseInt(document.getElementById("lp-min-membership").value || "0", 10),
+    max_multiplier_of_savings: parseFloat(document.getElementById("lp-max-multiplier").value || "0"),
+    max_principal_ceiling: parseFloat(document.getElementById("lp-max-ceiling").value || "0"),
+    admin_cost_fee_percent: parseFloat(document.getElementById("lp-profit-percent").value || "0"),
+    form_fee: parseFloat(document.getElementById("lp-form-fee").value || "0"),
+    min_tenure_months: minTenure,
+    max_tenure_months: maxTenure,
+    description: document.getElementById("lp-description").value.trim(),
+    is_active: document.getElementById("lp-is-active").checked
+  };
+
+  const url = editId
+    ? `${API_BASE_URL}/admin/loan-products/${editId}`
+    : `${API_BASE_URL}/admin/loan-products`;
+  const method = editId ? "PUT" : "POST";
+
+  try {
+    const res = await authenticatedFetch(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.detail || "Failed to save loan product");
+    closeLoanProductModal();
+    loadAdminLoanProducts();
+    loadLoanProductsDropdown();
+  } catch (err) {
+    alert("Error saving loan product: " + err.message);
+  }
+}
+window.handleLoanProductSubmit = handleLoanProductSubmit;
 window.loadChartOfAccounts = loadChartOfAccounts;
 
 function renderCoaRows(accounts) {
@@ -11449,7 +12068,7 @@ async function loadIncomeExpenditure() {
     document.getElementById("ie-stat-income").textContent = formatNaira(ie.total_income);
     document.getElementById("ie-stat-expense").textContent = formatNaira(ie.total_expenditure);
     document.getElementById("ie-stat-surplus").textContent = formatNaira(ie.net_surplus);
-    document.getElementById("ie-stat-reserve-note").textContent = `50% Statutory Reserve: ${formatNaira(ie.statutory_reserve_50pct)}`;
+    document.getElementById("ie-stat-reserve-note").textContent = `50% Reserve: ${formatNaira(ie.statutory_reserve_50pct)}`;
 
     const incList = document.getElementById("ie-income-list");
     if (incList) {
@@ -12080,7 +12699,7 @@ async function approveAndPostLiveSimulation() {
     return;
   }
 
-  if (!confirm(`PRESIDENTIAL SIGN-OFF INITIATION:\n\nAre you sure you want to approve and execute this distribution?\n• Total Net Surplus: ${formatNaira(currentDividendSimulation.net_surplus_amount)}\n• 50% Statutory Reserve: ${formatNaira(currentDividendSimulation.statutory_reserve_amount)}\n• Total Allocated to Cooperators: ${formatNaira(currentDividendSimulation.summary.total_allocated_pool)}\n\nCooperator savings will be automatically credited and balanced General Ledger entries posted.`)) {
+  if (!confirm(`PRESIDENTIAL SIGN-OFF:\n\nApprove and execute this distribution?\n• Total Net Surplus: ${formatNaira(currentDividendSimulation.net_surplus_amount)}\n• 50% Reserve: ${formatNaira(currentDividendSimulation.statutory_reserve_amount)}\n• Total Allocated to Members: ${formatNaira(currentDividendSimulation.summary.total_allocated_pool)}\n\nMember savings will be credited and ledger entries posted.`)) {
     return;
   }
 
@@ -12101,7 +12720,7 @@ async function approveAndPostLiveSimulation() {
     const postData = await postRes.json();
     if (!postRes.ok) throw new Error(postData.detail || "Presidential sign-off execution failed.");
 
-    alert(`🎉 Presidential Sign-Off Successful!\n\n${postData.message}\n• Total Savings Credited: ${formatNaira(postData.total_savings_credited)}\n• Bank Disbursements Marked: ${formatNaira(postData.total_bank_disbursed)}\n• Statutory Reserve Retained: ${formatNaira(postData.statutory_reserve_retained)}`);
+    alert(`🎉 Sign-off complete!\n\n${postData.message}\n• Savings Credited: ${formatNaira(postData.total_savings_credited)}\n• Bank Payments: ${formatNaira(postData.total_bank_disbursed)}\n• Reserve Retained: ${formatNaira(postData.statutory_reserve_retained)}`);
     loadDividendPeriods();
     loadAccountingDesk();
   } catch (err) {
@@ -12418,7 +13037,7 @@ async function submitForeclosureOffset() {
     return;
   }
 
-  if (!confirm(`Are you sure you want to execute statutory foreclosure offset of ₦${(offsetBorrower + offsetGuarantor).toLocaleString()} against this loan? This action debits savings accounts and permanently updates the General Ledger.`)) {
+  if (!confirm(`Are you sure you want to execute a foreclosure offset of ₦${(offsetBorrower + offsetGuarantor).toLocaleString()} against this loan? This action debits savings accounts and permanently updates the General Ledger.`)) {
     return;
   }
 
@@ -12735,7 +13354,7 @@ async function handleCreateAdminLedger(event) {
 
     if (alertEl) {
       alertEl.className = "p-3 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200";
-      alertEl.textContent = `✅ Fund [${code}] created! ${data.enrolled_count || 0} active cooperators enrolled.`;
+      alertEl.textContent = `✅ Fund [${code}] created! ${data.enrolled_count || 0} active members enrolled.`;
       alertEl.classList.remove("hidden");
     }
 
@@ -12891,7 +13510,7 @@ async function loadMemberAdministrativeLedgers() {
               ${statusBadge}
             </div>
             <h5 class="text-sm font-bold text-slate-900 leading-snug">${a.title}</h5>
-            <p class="text-[11px] text-slate-500 mt-1 line-clamp-2">${a.description || 'Statutory cooperator fund.'}</p>
+            <p class="text-[11px] text-slate-500 mt-1 line-clamp-2">${a.description || 'Member fund.'}</p>
             <div class="mt-2 text-[10px] text-slate-400 font-semibold flex items-center gap-1.5">
               <span>📅 ${cadenceText}</span>
               <span>•</span>
@@ -13306,8 +13925,8 @@ async function downloadMemberRecord(category, format) {
 
   if (category === "lodgements") {
     endpoint = format === "csv" ? `/members/${currentUser.id}/reports/lodgements/csv` : `/members/${currentUser.id}/reports/credits/pdf`;
-    defFilename = `Wealthbridge_Lodgements_${mCode}.${format}`;
-    title = `All Lodgements & Inward Remittances (${mCode})`;
+    defFilename = `Wealthbridge_Deposits_${mCode}.${format}`;
+    title = `All Deposits & Incoming Payments (${mCode})`;
   } else if (category === "withdrawals") {
     endpoint = format === "csv" ? `/members/${currentUser.id}/reports/withdrawals/csv` : `/members/${currentUser.id}/reports/debits/pdf`;
     defFilename = `Wealthbridge_Withdrawals_${mCode}.${format}`;
@@ -13341,7 +13960,7 @@ window.downloadMemberRecord = downloadMemberRecord;
 async function downloadCurrentAdvicePDF(targetMemberId) {
   const memberId = targetMemberId || (currentUser ? currentUser.id : null);
   if (!memberId) {
-    alert("Please sign in as a cooperator to preview your payment advice PDF.");
+    alert("Sign in to preview your payment advice PDF.");
     return;
   }
 
@@ -13375,7 +13994,7 @@ async function openPaymentWaterfallModal(refOrId, totalAmount) {
 
   if (refBadge) refBadge.textContent = `REF: ${refOrId}`;
   if (totalAmountEl) totalAmountEl.textContent = `₦${parseFloat(totalAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}`;
-  if (tbody) tbody.innerHTML = `<tr><td colspan="2" class="p-4 text-center text-slate-400">Loading waterfall distribution...</td></tr>`;
+  if (tbody) tbody.innerHTML = `<tr><td colspan="2" class="p-4 text-center text-slate-400">Loading payment distribution...</td></tr>`;
 
   modal.classList.remove("hidden");
 
@@ -13383,7 +14002,7 @@ async function openPaymentWaterfallModal(refOrId, totalAmount) {
     const res = await fetch(`${API_BASE_URL}/members/${currentUser.id}/payments/${encodeURIComponent(refOrId)}/waterfall`, {
       headers: getAuthHeaders()
     });
-    if (!res.ok) throw new Error("Could not retrieve waterfall distribution.");
+    if (!res.ok) throw new Error("Could not retrieve payment distribution.");
     const json = await res.json();
     const data = json.data || {};
 
@@ -13578,9 +14197,9 @@ async function openAdminMemberFinancialHealth(memberId) {
   if (codeEl) codeEl.textContent = `Member #${mId}`;
   if (nameEl) nameEl.textContent = "Loading financial diagnostic metrics...";
   if (netEl) { netEl.textContent = "Calculating..."; netEl.className = "text-2xl sm:text-3xl font-black font-mono text-amber-400 mt-1"; }
-  if (takeEl) takeEl.textContent = "Querying live cooperator ledgers & statutory commitments...";
-  if (grid) grid.innerHTML = `<div class="col-span-full py-6 text-center text-slate-400 text-xs animate-pulse">Retrieving 12-month consistency matrix...</div>`;
-  if (ledgersContainer) ledgersContainer.innerHTML = `<div class="p-6 text-center text-slate-400 text-xs animate-pulse">Querying member ledger balances and lifecycle dates...</div>`;
+  if (takeEl) takeEl.textContent = "Querying live member accounts...";
+  if (grid) grid.innerHTML = `<div class="col-span-full py-6 text-center text-slate-400 text-xs animate-pulse">Loading 12-month payment history...</div>`;
+  if (ledgersContainer) ledgersContainer.innerHTML = `<div class="p-6 text-center text-slate-400 text-xs animate-pulse">Loading member balances...</div>`;
 
   const yearSelect = document.getElementById("admin-health-year-select");
   const fy = yearSelect ? yearSelect.value : "2027";
@@ -13605,7 +14224,7 @@ async function openAdminMemberFinancialHealth(memberId) {
       netEl.className = val >= 0 ? "text-2xl sm:text-3xl font-black font-mono text-emerald-400 mt-1" : "text-2xl sm:text-3xl font-black font-mono text-rose-400 mt-1";
     }
 
-    if (takeEl) takeEl.textContent = (data.net_worth && data.net_worth.takeaway_label) || "Cooperator in good standing";
+    if (takeEl) takeEl.textContent = (data.net_worth && data.net_worth.takeaway_label) || "Member in good standing";
 
     // 1. Fiscal Consistency Matrix (Calendar)
     if (grid) {
@@ -13658,7 +14277,7 @@ async function openAdminMemberFinancialHealth(memberId) {
                 <span class="font-mono font-black text-sm text-slate-900">₦${parseFloat(sav.total_balance || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
               </div>
               <div>
-                <span class="text-[10px] text-slate-400 uppercase font-bold block">Available (Unencumbered)</span>
+                <span class="text-[10px] text-slate-400 uppercase font-bold block">Available</span>
                 <span class="font-mono font-bold text-xs text-emerald-700">₦${parseFloat(sav.available_balance || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
               </div>
             </div>
@@ -13685,7 +14304,7 @@ async function openAdminMemberFinancialHealth(memberId) {
                 <span class="font-mono font-black text-sm text-amber-950">₦${parseFloat(sh.total_value || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
               </div>
               <div>
-                <span class="text-[10px] text-amber-800/70 uppercase font-bold block">Statutory Minimum</span>
+                <span class="text-[10px] text-amber-800/70 uppercase font-bold block">Minimum</span>
                 <span class="font-bold text-xs ${sh.is_minimum_met ? 'text-emerald-700' : 'text-amber-700'}">
                   ${sh.is_minimum_met ? '✓ Met (Min 20 Units)' : 'Pending (Min 20 Units)'}
                 </span>
@@ -13744,7 +14363,7 @@ async function openAdminMemberFinancialHealth(memberId) {
             </div>
           ` : `
             <div class="p-3 rounded-xl bg-white border border-slate-200 text-center text-slate-400 text-xs">
-              ✓ No active or outstanding loans on this cooperator portfolio.
+              ✓ No active or outstanding loans.
             </div>
           `}
         </div>
@@ -14382,7 +15001,7 @@ function openRegistrationBankPromptModal(memberCode, bankDetails) {
     const breakdownEl = document.getElementById("prompt-fee-breakdown");
     if (feeEl && total) feeEl.textContent = `₦${Number(total).toLocaleString(undefined, {minimumFractionDigits: 2})}`;
     if (breakdownEl && ent && pass) {
-      breakdownEl.innerHTML = `Your cooperator membership activates upon payment of the <strong>₦${Number(ent).toLocaleString()} Entrance Fee</strong> and <strong>₦${Number(pass).toLocaleString()} Passbook/Digital ID Fee</strong>.`;
+      breakdownEl.innerHTML = `Your membership activates upon payment of the <strong>₦${Number(ent).toLocaleString()} Entrance Fee</strong> and <strong>₦${Number(pass).toLocaleString()} Passbook/Digital ID Fee</strong>.`;
     }
   }
 
@@ -14469,7 +15088,7 @@ async function hydrateOnboardingStatusCard() {
       }
       if (detailBox) {
         detailBox.innerHTML = `
-          <p class="font-bold text-emerald-700">✅ Statutory Standing Confirmed</p>
+          <p class="font-bold text-emerald-700">✅ Standing Confirmed</p>
           <p class="text-[11px] text-slate-500">Your ₦${Number(totalFee).toLocaleString()} onboarding fee (₦${Number(entFee).toLocaleString()} Entrance + ₦${Number(passFee).toLocaleString()} Passbook/ID) has been verified. All cooperative facilities are active.</p>
         `;
       }
@@ -14534,7 +15153,7 @@ function updateNavigationLockingUI(isLocked) {
     if (sideLink) {
       if (isLocked) {
         sideLink.classList.add("nav-locked");
-        sideLink.title = "Locked: Statutory Onboarding Fee Required";
+        sideLink.title = "Locked: Onboarding Fee Required";
       } else {
         sideLink.classList.remove("nav-locked");
         sideLink.title = "";
@@ -14548,7 +15167,7 @@ function updateNavigationLockingUI(isLocked) {
       if (bBtn) {
         if (isLocked) {
           bBtn.classList.add("nav-locked");
-          bBtn.title = "Locked: Statutory Onboarding Fee Required";
+          bBtn.title = "Locked: Onboarding Fee Required";
         } else {
           bBtn.classList.remove("nav-locked");
           bBtn.title = "";
@@ -14582,7 +15201,7 @@ function openUploadRegistrationReceiptModal() {
       amtInput.min = total;
     }
     if (helperEl) {
-      helperEl.textContent = `Statutory ₦${Number(ent).toLocaleString()} entrance fee + ₦${Number(pass).toLocaleString()} passbook/ID = ₦${Number(total).toLocaleString()}`;
+      helperEl.textContent = `₦${Number(ent).toLocaleString()} entrance fee + ₦${Number(pass).toLocaleString()} passbook/ID = ₦${Number(total).toLocaleString()}`;
     }
   }
   const alertBox = document.getElementById("receipt-upload-alert");
@@ -14828,7 +15447,7 @@ async function loadPendingRegistrationPayments() {
     if (badge) badge.textContent = rows.length;
 
     if (rows.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="8" class="p-5 text-center text-slate-400 font-medium">No pending registration payments. All cooperators are verified!</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="p-5 text-center text-slate-400 font-medium">No pending registration payments.</td></tr>`;
       return;
     }
 
@@ -15422,7 +16041,7 @@ async function loadVerifiedRemittancesTable() {
       const amt = parseFloat(t.amount || 0);
       const ref = t.channel_reference || t.group_key || `TXN-${t.id}`;
       const memCode = t.member_code || `ID-${t.member_id}`;
-      const memName = t.member_name || "Cooperator";
+      const memName = t.member_name || "Member";
       const isInflow = t.transaction_type === "CREDIT";
 
       // Render distribution pill badges
@@ -15444,14 +16063,14 @@ async function loadVerifiedRemittancesTable() {
       // Actions: All executives can inspect breakdown; ONLY Chairman can edit/reverse
       let actions = `
         <div class="flex items-center justify-end gap-1.5">
-          <button type="button" onclick="openTxnDistributionModal(${idx})" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold transition flex items-center gap-1 active:scale-95" title="Inspect Itemized Ledger Distribution">
+          <button type="button" onclick="openTxnDistributionModal(${idx})" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold transition flex items-center gap-1 active:scale-95" title="Inspect itemized breakdown">
             <span>📊</span><span>Breakdown</span>
           </button>
       `;
 
       if (isChairman && !isReversed) {
         actions += `
-          <button type="button" onclick="openEditGroupedTxnModal(${idx})" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold transition flex items-center gap-1 active:scale-95" title="Chairman: Modify Remittance (date, amount, type & allocation) via reverse &amp; repost">
+          <button type="button" onclick="openEditGroupedTxnModal(${idx})" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold transition flex items-center gap-1 active:scale-95" title="Chairman: Modify payment (date, amount, type &amp; allocation) via reverse &amp; repost">
             <span>✏️</span><span>Modify</span>
           </button>
           <button type="button" onclick="promptReverseGroupedTxn(${idx})" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition flex items-center gap-1 active:scale-95" title="Chairman: Reverse/Delete Transaction">
@@ -15572,11 +16191,11 @@ function openEditGroupedTxnModal(idx) {
   if (!t) return;
 
   if (!isChairmanOrSuperAdmin()) {
-    showToast("Only the Chairman / President has authority to modify remittances.", "error");
+    showToast("Only the Chairman / President can modify payments.", "error");
     return;
   }
   if (t.status === "REVERSED") {
-    showToast("This remittance is already reversed and cannot be modified.", "error");
+    showToast("This payment is already reversed and cannot be modified.", "error");
     return;
   }
 
@@ -15683,7 +16302,7 @@ async function promptReverseGroupedTxn(idx) {
   const t = cachedGroupedTransactions[idx];
   if (!t) return;
 
-  const reason = prompt(`[CHAIRMAN STATUTORY OVERRIDE]\n\nAre you sure you want to REVERSE transaction '${t.channel_reference || t.group_key}' for ${t.member_name} (Total: ${formatNaira(t.amount)})?\n\nThis will safely subtract the funds from the member's live sub-ledger balances and log to the forensic audit trail.\n\nPlease type the audit reason:`);
+  const reason = prompt(`[CHAIRMAN OVERRIDE]\n\nAre you sure you want to REVERSE transaction '${t.channel_reference || t.group_key}' for ${t.member_name} (Total: ${formatNaira(t.amount)})?\n\nThis will subtract the funds from the member's live account balances and log to the audit trail.\n\nPlease type the audit reason:`);
   
   if (!reason || reason.trim().length < 3) {
     if (reason !== null) alert("Reversal cancelled: A valid audit reason is required.");
@@ -15833,7 +16452,7 @@ async function handleRedistributeRemittanceSubmit(e) {
     });
     const data = await res.json();
     if (res.ok) {
-      showToast("Remittance successfully redistributed across member ledgers!", "success");
+      showToast("Payment successfully redistributed across member accounts!", "success");
       closeRedistributeRemittanceModal();
       loadVerifiedRemittancesTable();
       if (currentUser) {
@@ -16117,9 +16736,9 @@ async function handleUpdatePreferredSavingsSubmit(e) {
 var REPORT_SCHEMAS = {
   "MEMBER_REGISTER": {
     number: 1,
-    title: "Comprehensive Membership Register",
+    title: "Membership Register",
     category: "Membership & Governance",
-    description: "Full cooperator roster with KYC, next of kin, employment, and status.",
+    description: "Full member roster with KYC, next of kin, employment, and status.",
     filters: ["status"]
   },
   "TRANSACTION_JOURNAL": {
@@ -16131,16 +16750,16 @@ var REPORT_SCHEMAS = {
   },
   "REMITTANCE_RECORD": {
     number: 3,
-    title: "Consolidated Remittance Schedule",
-    category: "Treasury & Remittances",
-    description: "Multi-member remittance batch breakdown across monthly savings, share capital, and admin fees.",
+    title: "Consolidated Payment Schedule",
+    category: "Treasury & Payments",
+    description: "Multi-member payment batch across monthly savings, share capital, and admin fees.",
     filters: ["date_range", "status"]
   },
   "DEDUCTION_SCHEDULE": {
     number: 4,
     title: "Monthly Contribution & Deduction Schedule",
     category: "Savings & Payroll",
-    description: "Actual monthly cooperator remittance and deduction breakdown across all operational and equity ledgers.",
+    description: "Monthly member payment and deduction breakdown.",
     filters: ["month_year", "status", "hide_zero_cols", "zero_balances"]
   },
   "PAYMENT_ADVICE": {
@@ -16161,14 +16780,14 @@ var REPORT_SCHEMAS = {
     number: 7,
     title: "Member Account Statement (Passbook)",
     category: "Member Statements",
-    description: "Official financial statement showing savings, share capital, loan ledger, and running balances.",
+    description: "Official statement showing savings, share capital, loan account, and running balances.",
     filters: ["date_range", "member_id"]
   },
   "LOAN_AGING": {
     number: 8,
     title: "Loan Portfolio & Aging Analysis",
     category: "Credit & Risk Management",
-    description: "Outstanding loan facilities, principal disbursed, repaid amounts, arrears, and aging buckets (0-30, 31-60, 61-90, 90+ days).",
+    description: "Outstanding loans, principal withdrawn, repaid amounts, arrears, and aging buckets (0-30, 31-60, 61-90, 90+ days).",
     filters: ["as_at_date", "loan_product", "status"]
   },
   "MEMBER_BALANCES": {
@@ -16182,12 +16801,12 @@ var REPORT_SCHEMAS = {
     number: 10,
     title: "Monthly Cash Inflow & Outflow Analysis",
     category: "Financial Summaries",
-    description: "Month-by-month financial summary detailing total collections, loan disbursements, repayments, fees, and net cash flow.",
+    description: "Month-by-month summary of total collections, loan withdrawals, repayments, fees, and net cash flow.",
     filters: ["date_range"]
   },
   "TRIAL_BALANCE": {
     number: 11,
-    title: "Statutory General Ledger Trial Balance",
+    title: "General Ledger Trial Balance",
     category: "Financial Accounting",
     description: "Double-entry accounting trial balance verifying debit/credit equality across all Chart of Accounts categories.",
     filters: ["as_at_date"]
@@ -16265,7 +16884,7 @@ async function populateReportMemberDropdown() {
     var res = await rawRes.json();
     if (res && res.members && Array.isArray(res.members)) {
       var currentVal = sel.value;
-      sel.innerHTML = '<option value="">All Cooperators</option>' + res.members.map(function(m) {
+      sel.innerHTML = '<option value="">All Members</option>' + res.members.map(function(m) {
         var name = (m.first_name || "") + " " + (m.last_name || "");
         var code = m.member_code || ("WMC-" + m.id);
         return '<option value="' + m.id + '">' + code + ' — ' + name.trim() + '</option>';
@@ -16415,7 +17034,7 @@ async function generateReportPreview() {
     tbody.innerHTML = '<tr><td colspan="12" class="p-8 text-center text-slate-500">' +
       '<div class="flex flex-col items-center justify-center gap-2">' +
       '<span class="inline-block animate-spin text-2xl">⏳</span>' +
-      '<span class="font-bold text-xs">Extracting and compiling statutory report data...</span>' +
+      '<span class="font-bold text-xs">Compiling report data...</span>' +
       '</div></td></tr>';
   }
 
@@ -16461,7 +17080,7 @@ function renderReportPreview(report) {
   var numPill = document.getElementById("report-preview-number-pill");
   if (numPill) numPill.textContent = "REPORT " + (report.number || "");
   var titleEl = document.getElementById("report-preview-title");
-  if (titleEl) titleEl.textContent = report.title || "Statutory Report";
+  if (titleEl) titleEl.textContent = report.title || "Report";
   var subEl = document.getElementById("report-preview-subtitle");
   if (subEl) subEl.textContent = report.subtitle || "";
   var timeEl = document.getElementById("report-preview-timestamp");
