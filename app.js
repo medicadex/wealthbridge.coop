@@ -1149,6 +1149,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupContributionSplitPreview();
   restoreSavedSession();
   fetchAllMembers();
+  initMarketplaceHotkey();
   window.addEventListener("hashchange", handleRoute);
   handleRoute();
 });
@@ -1591,7 +1592,7 @@ window.handleLogout = handleLogout;
 // -----------------------------------------------------------------------------
 // 3. CLIENT-SIDE ROUTER & WORKSPACE PAGINATION
 // -----------------------------------------------------------------------------
-const VALID_ROUTES = ["landing", "dashboard", "dues", "targets", "loans", "health", "profile", "executive"];
+const VALID_ROUTES = ["landing", "dashboard", "dues", "targets", "loans", "health", "profile", "executive", "marketplace"];
 
 function getHashRoute() {
   const hash = window.location.hash || "#/landing";
@@ -1663,7 +1664,7 @@ function handleRoute() {
   if (publicFooter) publicFooter.classList.add("hidden");
 
   // Toggle page views
-  const pages = ["dashboard", "dues", "targets", "loans", "health", "profile", "executive"];
+  const pages = ["dashboard", "dues", "targets", "loans", "marketplace", "health", "profile", "executive"];
   pages.forEach(p => {
     const el = document.getElementById(`page-${p}`);
     if (el) {
@@ -1710,6 +1711,9 @@ function handleRoute() {
     loadLoansPageData();
   } else if (route === "health") {
     loadMemberFinancialHealth();
+  } else if (route === "marketplace") {
+    loadMarketplaceLanding();
+    switchMarketplaceTab(_mpActiveTab || "browse");
   } else if (route === "profile") {
     populateProfilePageData();
     loadMemberDividendSection();
@@ -4296,15 +4300,3590 @@ function handleLoanProductChange() {
 }
 window.handleLoanProductChange = handleLoanProductChange;
 
-function redirectToMarketplacePortal() {
-  closeLoanModal();
-  if (typeof switchPage === "function") {
-    switchPage("marketplace");
-  } else {
-    window.location.hash = "#/marketplace";
+// =============================================================================
+// CO-CARE MARKETPLACE — FOUNDATION (Stage 1)
+// Internal Market + External Market landing, navigation, hotkey & access
+// =============================================================================
+const MARKETPLACE_HOTKEY_DEFAULT = "Ctrl+Shift+M";
+const MARKETPLACE_HOTKEY_STORAGE_KEY = "wmc_marketplace_hotkey";
+let _mpActiveSection = "internal";
+let _mpActiveTab = "browse";
+let _mpCaptureHandler = null;
+
+function getMarketplaceHotkey() {
+  return localStorage.getItem(MARKETPLACE_HOTKEY_STORAGE_KEY) || MARKETPLACE_HOTKEY_DEFAULT;
+}
+
+function updateMarketplaceHotkeyHint() {
+  const hint = document.getElementById("marketplace-hotkey-hint");
+  const field = document.getElementById("marketplace-hotkey-input");
+  const pretty = getMarketplaceHotkey().replace(/\+/g, " + ");
+  if (hint) hint.textContent = getMarketplaceHotkey();
+  if (field) field.textContent = pretty;
+}
+window.updateMarketplaceHotkeyHint = updateMarketplaceHotkeyHint;
+
+function _hotkeyFromEvent(e) {
+  const parts = [];
+  if (e.ctrlKey) parts.push("Ctrl");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  if (e.metaKey) parts.push("Meta");
+  let key = e.key;
+  if (key === " " || key === "Spacebar") key = "Space";
+  else if (key && key.length === 1) key = key.toUpperCase();
+  if (!key || ["Control", "Alt", "Shift", "Meta"].includes(key)) return null;
+  parts.push(key);
+  return parts.join("+");
+}
+
+function _matchesHotkey(e, combo) {
+  const parts = String(combo).split("+");
+  const key = parts[parts.length - 1];
+  const wantCtrl = parts.includes("Ctrl");
+  const wantAlt = parts.includes("Alt");
+  const wantShift = parts.includes("Shift");
+  const wantMeta = parts.includes("Meta");
+  let pressed = e.key;
+  if (pressed && pressed.length === 1) pressed = pressed.toUpperCase();
+  if (pressed === " ") pressed = "Space";
+  return (
+    pressed === key &&
+    e.ctrlKey === wantCtrl &&
+    e.altKey === wantAlt &&
+    e.shiftKey === wantShift &&
+    e.metaKey === wantMeta
+  );
+}
+
+function _isTypingTarget(el) {
+  if (!el) return false;
+  const tag = (el.tagName || "").toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
+}
+
+function initMarketplaceHotkey() {
+  document.addEventListener("keydown", (e) => {
+    // Ignore while a hotkey capture is in progress (modal handles it).
+    if (_mpCaptureHandler) return;
+    if (!currentUser) return;
+    if (_isTypingTarget(document.activeElement)) return;
+    if (_matchesHotkey(e, getMarketplaceHotkey())) {
+      e.preventDefault();
+      navigateTo("marketplace");
+      showToast("🛒 Opening CO-CARE Marketplace", "info", 2000);
+    }
+  });
+  updateMarketplaceHotkeyHint();
+}
+window.initMarketplaceHotkey = initMarketplaceHotkey;
+
+function openMarketplaceHotkeyModal() {
+  const modal = document.getElementById("modal-marketplace-hotkey");
+  updateMarketplaceHotkeyHint();
+  if (modal) modal.classList.remove("hidden");
+}
+window.openMarketplaceHotkeyModal = openMarketplaceHotkeyModal;
+
+function closeMarketplaceHotkeyModal() {
+  const modal = document.getElementById("modal-marketplace-hotkey");
+  if (modal) modal.classList.add("hidden");
+  // Cancel any in-progress capture.
+  if (_mpCaptureHandler) {
+    document.removeEventListener("keydown", _mpCaptureHandler, true);
+    _mpCaptureHandler = null;
+    updateMarketplaceHotkeyHint();
   }
 }
+window.closeMarketplaceHotkeyModal = closeMarketplaceHotkeyModal;
+
+function captureMarketplaceHotkey() {
+  const field = document.getElementById("marketplace-hotkey-input");
+  if (!field) return;
+  field.textContent = "Press keys…";
+  // Capture the next valid combination.
+  _mpCaptureHandler = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      document.removeEventListener("keydown", _mpCaptureHandler, true);
+      _mpCaptureHandler = null;
+      updateMarketplaceHotkeyHint();
+      return;
+    }
+    const combo = _hotkeyFromEvent(e);
+    if (!combo) return;
+    if (!/Ctrl|Alt|Meta/.test(combo)) {
+      field.textContent = "Include Ctrl / Alt / ⌘";
+      return;
+    }
+    field.textContent = combo.replace(/\+/g, " + ");
+    field.dataset.pendingCombo = combo;
+    document.removeEventListener("keydown", _mpCaptureHandler, true);
+    _mpCaptureHandler = null;
+  };
+  document.addEventListener("keydown", _mpCaptureHandler, true);
+}
+window.captureMarketplaceHotkey = captureMarketplaceHotkey;
+
+function saveMarketplaceHotkey() {
+  const field = document.getElementById("marketplace-hotkey-input");
+  const combo = field && field.dataset.pendingCombo;
+  if (!combo) {
+    showToast("Press a key combination first (e.g. Ctrl+Shift+M).", "warning", 3000);
+    return;
+  }
+  localStorage.setItem(MARKETPLACE_HOTKEY_STORAGE_KEY, combo);
+  delete field.dataset.pendingCombo;
+  updateMarketplaceHotkeyHint();
+  closeMarketplaceHotkeyModal();
+  showToast(`Marketplace shortcut saved: ${combo}`, "success", 3000);
+}
+window.saveMarketplaceHotkey = saveMarketplaceHotkey;
+
+function resetMarketplaceHotkey() {
+  localStorage.removeItem(MARKETPLACE_HOTKEY_STORAGE_KEY);
+  const field = document.getElementById("marketplace-hotkey-input");
+  if (field) delete field.dataset.pendingCombo;
+  updateMarketplaceHotkeyHint();
+  showToast(`Marketplace shortcut reset to ${MARKETPLACE_HOTKEY_DEFAULT}.`, "info", 3000);
+}
+window.resetMarketplaceHotkey = resetMarketplaceHotkey;
+
+function openMarketplaceNewWindow() {
+  // Session is preserved across tabs/windows via the shared localStorage token.
+  window.open(`${window.location.origin}/index.html#/marketplace`, "_blank", "noopener");
+}
+window.openMarketplaceNewWindow = openMarketplaceNewWindow;
+
+function _mpIsAdmin() {
+  return Boolean(
+    currentUser &&
+      (currentUser.is_admin_only ||
+        currentUser.is_executive ||
+        ["SUPER_ADMIN", "PRESIDENT", "GENERAL_SECRETARY"].includes(currentUser.primary_role))
+  );
+}
+
+function _applyMarketplaceTabStyles(activeKey) {
+  const activeCls = "mp-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition bg-indigo-600 text-white shadow-sm";
+  const idleCls = "mp-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition bg-white text-slate-600 border border-slate-200 hover:border-indigo-300 hover:text-indigo-700";
+  const tabs = ["browse", "stores", "mystore", "purchases", "seller", "orders"];
+  if (_mpIsAdmin()) tabs.push("admin", "listings", "reports", "settings");
+  tabs.forEach((k) => {
+    const btn = document.getElementById(`mp-tab-btn-${k}`);
+    if (btn) btn.className = k === activeKey ? activeCls : idleCls;
+    const panel = document.getElementById(`mp-tab-${k}`);
+    if (panel) panel.classList.toggle("hidden", k !== activeKey);
+  });
+  // Administration tabs are only exposed to marketplace administrators.
+  const adminBtn = document.getElementById("mp-tab-btn-admin");
+  if (adminBtn && !_mpIsAdmin()) adminBtn.className = "hidden";
+  const settingsBtn = document.getElementById("mp-tab-btn-settings");
+  if (settingsBtn && !_mpIsAdmin()) settingsBtn.className = "hidden";
+  const listingsBtn = document.getElementById("mp-tab-btn-listings");
+  if (listingsBtn && !_mpIsAdmin()) listingsBtn.className = "hidden";
+  const reportsBtn = document.getElementById("mp-tab-btn-reports");
+  if (reportsBtn && !_mpIsAdmin()) reportsBtn.className = "hidden";
+}
+
+function switchMarketplaceSection(section) {
+  _mpActiveSection = ["internal", "external"].includes(section) ? section : "internal";
+  const internalPanel = document.getElementById("mp-panel-internal");
+  const externalPanel = document.getElementById("mp-panel-external");
+  if (internalPanel) internalPanel.classList.toggle("hidden", _mpActiveSection !== "internal");
+  if (externalPanel) externalPanel.classList.toggle("hidden", _mpActiveSection !== "external");
+
+  const activeCard = "text-left p-4 rounded-2xl border-2 border-indigo-500 bg-indigo-50/60 shadow-sm transition active:scale-[0.99]";
+  const idleCard = "text-left p-4 rounded-2xl border-2 border-slate-200 bg-white shadow-sm transition hover:border-slate-300 active:scale-[0.99]";
+  const intBtn = document.getElementById("mp-section-btn-internal");
+  const extBtn = document.getElementById("mp-section-btn-external");
+  if (intBtn) intBtn.className = _mpActiveSection === "internal" ? activeCard : idleCard;
+  if (extBtn) extBtn.className = _mpActiveSection === "external" ? activeCard : idleCard;
+
+  if (_mpActiveSection === "external") loadExternalMarket();
+}
+window.switchMarketplaceSection = switchMarketplaceSection;
+
+function switchMarketplaceTab(tab) {
+  const allowed = ["browse", "stores", "mystore", "purchases", "seller", "orders"];
+  if (_mpIsAdmin()) allowed.push("admin", "listings", "reports", "settings");
+  _mpActiveTab = allowed.includes(tab) ? tab : "browse";
+  _applyMarketplaceTabStyles(_mpActiveTab);
+  if (_mpActiveTab === "browse") loadMarketplaceCatalogue();
+  else if (_mpActiveTab === "mystore") loadMyStore();
+  else if (_mpActiveTab === "stores") loadMarketplaceStores();
+  else if (_mpActiveTab === "seller") loadSellerDashboard();
+  else if (_mpActiveTab === "purchases") loadMyPurchases();
+  else if (_mpActiveTab === "admin") loadMarketplaceAdminStores();
+  else if (_mpActiveTab === "listings") loadMarketplaceAdminListings();
+  else if (_mpActiveTab === "reports") loadMarketplaceReports();
+  else if (_mpActiveTab === "settings") loadMarketplaceSettings();
+}
+window.switchMarketplaceTab = switchMarketplaceTab;
+
+function _mpProductCard(p) {
+  const title = escapeHTML(p.title || "Untitled listing");
+  const store = escapeHTML(p.store_name || "Member Store");
+  const price = formatNaira(p.price);
+  const category = p.category ? escapeHTML(p.category) : "General";
+  const availBadge = p.available === false
+    ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-black bg-rose-100 text-rose-700">Out of stock</span>`
+    : `<span class="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 text-emerald-700">Available</span>`;
+  return `
+    <div class="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm hover:shadow-md transition">
+      <div class="h-24 bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center text-3xl">📦</div>
+      <div class="p-3 space-y-1.5">
+        <span class="text-[9px] font-black uppercase tracking-wider text-indigo-600">${category}</span>
+        <h4 class="text-xs font-bold text-wmcNavy-950 leading-snug line-clamp-2">${title}</h4>
+        <p class="text-[10px] text-slate-400 truncate">🏪 ${store}</p>
+        <div class="flex items-center justify-between pt-1">
+          <span class="text-sm font-black text-wmcNavy-950">${price}</span>
+          ${availBadge}
+        </div>
+      </div>
+    </div>`;
+}
+
+function _mpRenderGrid(containerId, items) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  if (!items || items.length === 0) {
+    el.innerHTML = `<p class="col-span-full text-xs text-slate-400 py-6 text-center">No products published yet. Member listings will appear here.</p>`;
+    return;
+  }
+  el.innerHTML = items.map(_mpProductCard).join("");
+}
+
+async function loadMarketplaceLanding() {
+  _applyMarketplaceTabStyles(_mpActiveTab);
+  switchMarketplaceSection(_mpActiveSection);
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/landing`);
+    if (!res.ok) {
+      if (res.status === 403) {
+        showToast("Marketplace access requires an active cooperative membership.", "error", 4000);
+      } else {
+        showToast("Could not load the Marketplace catalogue.", "error", 3000);
+      }
+      return;
+    }
+    const data = await res.json();
+    window._mpFinancingPolicy = data.financing_policy || { min_tenure_months: 1, max_tenure_months: 12, default_tenure_months: 6, profit_percent: 0 };
+    const internal = data.internal || {};
+    const stats = internal.stats || {};
+
+    const el = (id) => document.getElementById(id);
+    if (el("mp-stat-stores")) el("mp-stat-stores").textContent = stats.stores ?? 0;
+    if (el("mp-stat-products")) el("mp-stat-products").textContent = stats.products ?? 0;
+    if (el("mp-stat-categories")) el("mp-stat-categories").textContent = (internal.categories || []).length;
+
+    _mpRenderGrid("mp-featured-grid", internal.featured || []);
+    _mpRenderGrid("mp-recent-grid", internal.recent || []);
+
+    const chips = el("mp-category-chips");
+    if (chips) {
+      const cats = internal.categories || [];
+      chips.innerHTML = cats.length
+        ? cats.map((c) => `<span class="px-3 py-1.5 rounded-full bg-slate-100 text-[11px] font-bold text-slate-700 border border-slate-200">${escapeHTML(c)}</span>`).join("")
+        : `<span class="text-xs text-slate-400">Categories will appear as member stores publish listings.</span>`;
+    }
+  } catch (err) {
+    console.error("Marketplace landing load failed:", err);
+    showToast("Network error while loading the Marketplace.", "error", 3000);
+  }
+  await loadMarketplaceMe();
+}
+window.loadMarketplaceLanding = loadMarketplaceLanding;
+
+async function loadMarketplaceMe() {
+  const statEl = document.getElementById("mp-stat-mystore");
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/me`);
+    if (!res.ok) return;
+    const me = await res.json();
+    if (statEl) statEl.textContent = me.owns_store ? "Open" : "None";
+  } catch (err) {
+    console.error("Marketplace /me load failed:", err);
+  }
+}
+window.loadMarketplaceMe = loadMarketplaceMe;
+
+function redirectToMarketplacePortal() {
+  closeLoanModal();
+  navigateTo("marketplace");
+  showToast("🛒 Redirecting to the CO-CARE Marketplace to select your purchase.", "info", 3000);
+}
 window.redirectToMarketplacePortal = redirectToMarketplacePortal;
+
+// =============================================================================
+// CO-CARE MARKETPLACE — STAGE 2 (INTERNAL MARKET STORES)
+// Store creation, one-store-per-member, store management & admin approval
+// =============================================================================
+let _mpCategoriesCache = null;
+let _mpStoresDebounce = null;
+
+function _mpStatusLabel(status) {
+  return (
+    {
+      PENDING_APPROVAL: "Pending Approval",
+      APPROVED: "Active",
+      SUSPENDED: "Suspended",
+      CLOSED: "Closed",
+      REJECTED: "Rejected",
+    }[status] || status || "—"
+  );
+}
+
+function _mpStatusBadge(status) {
+  const map = {
+    PENDING_APPROVAL: "bg-amber-100 text-amber-800",
+    APPROVED: "bg-emerald-100 text-emerald-700",
+    SUSPENDED: "bg-rose-100 text-rose-700",
+    CLOSED: "bg-slate-200 text-slate-600",
+    REJECTED: "bg-rose-100 text-rose-700",
+  };
+  const cls = map[status] || "bg-slate-100 text-slate-600";
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-black ${cls}">${escapeHTML(_mpStatusLabel(status))}</span>`;
+}
+
+async function loadMarketplaceCategories() {
+  if (_mpCategoriesCache) return _mpCategoriesCache;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/store-categories`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    _mpCategoriesCache = data.categories || [];
+    const sel = document.getElementById("mp-stores-category");
+    if (sel) {
+      sel.innerHTML =
+        `<option value="">All categories</option>` +
+        _mpCategoriesCache
+          .map((c) => `<option value="${escapeHTML(c.name)}">${escapeHTML(c.name)}</option>`)
+          .join("");
+    }
+    return _mpCategoriesCache;
+  } catch (err) {
+    console.error("Marketplace categories load failed:", err);
+    return [];
+  }
+}
+
+function _mpDebouncedLoadStores() {
+  clearTimeout(_mpStoresDebounce);
+  _mpStoresDebounce = setTimeout(loadMarketplaceStores, 350);
+}
+
+async function loadMarketplaceStores() {
+  const el = document.getElementById("mp-stores-directory");
+  if (el) el.innerHTML = `<p class="col-span-full text-xs text-slate-400 py-6 text-center">Loading stores…</p>`;
+  await loadMarketplaceCategories();
+  const q = (document.getElementById("mp-stores-search") || {}).value || "";
+  const category = (document.getElementById("mp-stores-category") || {}).value || "";
+  const params = new URLSearchParams();
+  if (q.trim()) params.set("q", q.trim());
+  if (category) params.set("category", category);
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/stores?${params.toString()}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderStores(data.stores || []);
+  } catch (err) {
+    console.error("Marketplace stores load failed:", err);
+    if (el) el.innerHTML = `<p class="col-span-full text-xs text-rose-500 py-6 text-center">Could not load stores. Please try again.</p>`;
+  }
+}
+window.loadMarketplaceStores = loadMarketplaceStores;
+
+function _mpRenderStores(stores) {
+  const el = document.getElementById("mp-stores-directory");
+  if (!el) return;
+  if (!stores.length) {
+    el.innerHTML = `<p class="col-span-full text-xs text-slate-400 py-6 text-center">No approved stores found.</p>`;
+    return;
+  }
+  el.innerHTML = stores
+    .map(
+      (s) => `
+    <button type="button" onclick="openMpStoreDetail(${s.id})" class="text-left rounded-2xl border border-slate-200 bg-white p-4 shadow-sm hover:shadow-md hover:border-indigo-300 transition">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-xl bg-gradient-to-br from-indigo-100 to-indigo-200 flex items-center justify-center text-xl overflow-hidden shrink-0">
+          ${s.logo_url ? `<img src="${escapeHTML(s.logo_url)}" alt="logo" class="w-full h-full object-cover">` : "🏬"}
+        </div>
+        <div class="min-w-0">
+          <p class="font-black text-xs text-wmcNavy-950 truncate">${escapeHTML(s.business_trading_name || "Store")}</p>
+          <p class="text-[10px] text-slate-400 truncate">${escapeHTML(s.category || "General")}${s.store_location ? " • " + escapeHTML(s.store_location) : ""}</p>
+        </div>
+      </div>
+      <p class="text-[11px] text-slate-500 mt-2 line-clamp-2">${escapeHTML(s.store_description || "No description provided.")}</p>
+      <p class="text-[10px] font-bold text-indigo-600 mt-2">${Number(s.product_count || 0)} listing(s)</p>
+    </button>`
+    )
+    .join("");
+}
+
+async function openMpStoreDetail(storeId) {
+  const modal = document.getElementById("modal-mp-store");
+  const body = document.getElementById("mp-store-modal-body");
+  if (!modal || !body) return;
+  body.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading store…</p>`;
+  modal.classList.remove("hidden");
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/stores/${storeId}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    const s = data.store || {};
+    const products = data.products || [];
+    body.innerHTML = `
+      <div class="flex items-start gap-3">
+        <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-100 to-indigo-200 flex items-center justify-center text-2xl overflow-hidden shrink-0">
+          ${s.logo_url ? `<img src="${escapeHTML(s.logo_url)}" alt="logo" class="w-full h-full object-cover">` : "🏬"}
+        </div>
+        <div class="min-w-0">
+          <h4 class="font-black text-base text-wmcNavy-950">${escapeHTML(s.business_trading_name || "Store")}</h4>
+          <p class="text-[11px] text-slate-500">${escapeHTML(s.category || "General")}${s.store_location ? " • " + escapeHTML(s.store_location) : ""}</p>
+          <div class="mt-1">${_mpStatusBadge(s.status)}</div>
+        </div>
+      </div>
+      <p class="text-xs text-slate-600 mt-3">${escapeHTML(s.store_description || "No description provided.")}</p>
+      <div class="grid grid-cols-2 gap-2 mt-3 text-[11px] text-slate-500">
+        ${s.contact_phone ? `<p>📞 ${escapeHTML(s.contact_phone)}</p>` : ""}
+        ${s.contact_email ? `<p>✉️ ${escapeHTML(s.contact_email)}</p>` : ""}
+      </div>
+      <h5 class="font-black text-xs text-wmcNavy-950 mt-5 mb-2">Listings (${products.length})</h5>
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        ${
+          products.length
+            ? products
+                .map(
+                  (p) => `
+          <div class="rounded-2xl border border-slate-200 p-3">
+            <h6 class="text-[11px] font-bold text-wmcNavy-950 line-clamp-2">${escapeHTML(p.product_title || "Listing")}</h6>
+            <p class="text-sm font-black text-wmcNavy-950 mt-1">${formatNaira(Number(p.price || 0))}</p>
+            <p class="text-[10px] text-slate-400">${Number(p.stock_quantity || 0)} in stock</p>
+          </div>`
+                )
+                .join("")
+            : `<p class="col-span-full text-xs text-slate-400 py-4 text-center">This store has no published listings yet.</p>`
+        }
+      </div>`;
+  } catch (err) {
+    console.error("Store detail load failed:", err);
+    body.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load this store.</p>`;
+  }
+}
+window.openMpStoreDetail = openMpStoreDetail;
+
+function closeMpStoreModal() {
+  const modal = document.getElementById("modal-mp-store");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeMpStoreModal = closeMpStoreModal;
+
+async function loadMyStore() {
+  const statusEl = document.getElementById("mp-mystore-status");
+  const formEl = document.getElementById("mp-mystore-form");
+  if (statusEl) statusEl.innerHTML = `<span class="text-slate-400">Loading store status…</span>`;
+  if (formEl) {
+    formEl.classList.add("hidden");
+    formEl.innerHTML = "";
+  }
+  await loadMarketplaceCategories();
+
+  let data;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/my-store`);
+    if (!res.ok) throw new Error("bad status");
+    data = await res.json();
+  } catch (err) {
+    console.error("My store load failed:", err);
+    if (statusEl) statusEl.innerHTML = `<span class="text-rose-500">Could not load your store status.</span>`;
+    return;
+  }
+
+  if (data.is_admin_account) {
+    if (statusEl) {
+      statusEl.innerHTML = `<p class="text-xs text-slate-500">Administrator accounts do not operate member stores. Use the <strong>Store Approvals</strong> tab to manage member stores.</p>`;
+    }
+    return;
+  }
+
+  if (!data.owns_store) {
+    if (statusEl) {
+      statusEl.innerHTML = `<p class="text-xs text-slate-500">You do not have a store yet. Every eligible member may open <strong>one</strong> store under their Member ID.</p>`;
+    }
+    _mpRenderStoreForm(null);
+    return;
+  }
+
+  const s = data.store || {};
+  const history = data.history || [];
+  if (statusEl) {
+    statusEl.innerHTML = `
+      <div class="rounded-2xl border border-slate-200 p-4 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <p class="font-black text-sm text-wmcNavy-950">${escapeHTML(s.business_trading_name || "My Store")}</p>
+          ${_mpStatusBadge(s.status)}
+        </div>
+        <p class="text-[11px] text-slate-500">Category: ${escapeHTML(s.category || "—")}</p>
+        ${s.store_location ? `<p class="text-[11px] text-slate-500">Location: ${escapeHTML(s.store_location)}</p>` : ""}
+        <p class="text-[11px] text-slate-500">${escapeHTML(s.store_description || "No description provided.")}</p>
+        ${s.approval_note ? `<p class="text-[11px] text-amber-700">Note: ${escapeHTML(s.approval_note)}</p>` : ""}
+      </div>
+      ${
+        history.length
+          ? `<div class="mt-3"><p class="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Status History</p>
+              <div class="space-y-1">${history
+                .map(
+                  (h) =>
+                    `<p class="text-[11px] text-slate-500">${new Date(h.created_at).toLocaleString()} — ${escapeHTML(_mpStatusLabel(h.new_status))}${h.note ? " • " + escapeHTML(h.note) : ""}</p>`
+                )
+                .join("")}</div></div>`
+          : ""
+      }
+      ${
+        s.status !== "CLOSED"
+          ? `<button type="button" onclick="closeMarketplaceStore()" class="mt-3 px-3 py-2 rounded-xl border border-rose-300 text-rose-600 font-bold text-[11px] hover:bg-rose-50 transition">Close Store</button>`
+          : ""
+      }`;
+  }
+  _mpRenderStoreForm(s);
+}
+window.loadMyStore = loadMyStore;
+
+function _mpRenderStoreForm(store) {
+  const formEl = document.getElementById("mp-mystore-form");
+  if (!formEl) return;
+  const cats = _mpCategoriesCache || [];
+  const isEdit = Boolean(store);
+  const v = (k) => (store && store[k] ? escapeHTML(store[k]) : "");
+  const inputCls = "mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300";
+  const labelCls = "text-[10px] font-black uppercase tracking-wider text-slate-400";
+
+  formEl.classList.remove("hidden");
+  formEl.innerHTML = `
+    <div class="rounded-2xl border border-slate-200 p-4 space-y-3">
+      <h4 class="font-black text-sm text-wmcNavy-950">${isEdit ? "Edit Store Details" : "Open Your Store"}</h4>
+      <div>
+        <label class="${labelCls}">Store Name</label>
+        <input id="mp-store-name" type="text" maxlength="150" value="${v("business_trading_name")}" class="${inputCls}">
+      </div>
+      <div>
+        <label class="${labelCls}">Category</label>
+        <select id="mp-store-category" class="${inputCls} bg-white">
+          ${cats
+            .map(
+              (c) =>
+                `<option value="${escapeHTML(c.name)}" ${store && store.category === c.name ? "selected" : ""}>${escapeHTML(c.name)}</option>`
+            )
+            .join("")}
+        </select>
+      </div>
+      <div>
+        <label class="${labelCls}">Description</label>
+        <textarea id="mp-store-description" rows="3" maxlength="2000" class="${inputCls}">${v("store_description")}</textarea>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div><label class="${labelCls}">Location</label><input id="mp-store-location" maxlength="200" value="${v("store_location")}" class="${inputCls}"></div>
+        <div><label class="${labelCls}">Logo Image URL</label><input id="mp-store-logo" maxlength="500" value="${v("logo_url")}" class="${inputCls}"></div>
+        <div><label class="${labelCls}">Contact Phone</label><input id="mp-store-phone" maxlength="30" value="${v("contact_phone")}" class="${inputCls}"></div>
+        <div><label class="${labelCls}">Contact Email</label><input id="mp-store-email" maxlength="150" value="${v("contact_email")}" class="${inputCls}"></div>
+      </div>
+      <button type="button" onclick="${isEdit ? "updateMarketplaceStore()" : "createMarketplaceStore()"}" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-white font-black text-xs shadow-md hover:brightness-105 transition">
+        ${isEdit ? "Save Changes" : "Submit Store for Approval"}
+      </button>
+    </div>`;
+}
+
+function _mpCollectStorePayload() {
+  const g = (id) => {
+    const el = document.getElementById(`mp-store-${id}`);
+    return el ? el.value.trim() : "";
+  };
+  return {
+    business_trading_name: g("name"),
+    category: g("category"),
+    store_description: g("description") || null,
+    store_location: g("location") || null,
+    logo_url: g("logo") || null,
+    contact_phone: g("phone") || null,
+    contact_email: g("email") || null,
+  };
+}
+
+async function _mpSubmitStore(method, payload, okMsg) {
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/my-store`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Could not save your store.", "error", 4000);
+      return;
+    }
+    showToast(okMsg, "success", 3000);
+    await loadMyStore();
+    loadMarketplaceLanding();
+  } catch (err) {
+    console.error("Store save failed:", err);
+    showToast("Network error while saving your store.", "error", 3000);
+  }
+}
+
+async function createMarketplaceStore() {
+  const payload = _mpCollectStorePayload();
+  if (payload.business_trading_name.length < 3) {
+    showToast("Please enter a store name (min 3 characters).", "warning", 3000);
+    return;
+  }
+  await _mpSubmitStore("POST", payload, "Store submitted for approval.");
+}
+window.createMarketplaceStore = createMarketplaceStore;
+
+async function updateMarketplaceStore() {
+  const payload = _mpCollectStorePayload();
+  if (payload.business_trading_name.length < 3) {
+    showToast("Please enter a store name (min 3 characters).", "warning", 3000);
+    return;
+  }
+  await _mpSubmitStore("PUT", payload, "Store details updated.");
+}
+window.updateMarketplaceStore = updateMarketplaceStore;
+
+async function closeMarketplaceStore() {
+  if (!confirm("Close your store? Members will no longer see it. Only the Marketplace administrator can reverse this.")) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/my-store/close`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Could not close your store.", "error", 4000);
+      return;
+    }
+    showToast("Your store has been closed.", "success", 3000);
+    await loadMyStore();
+    loadMarketplaceLanding();
+  } catch (err) {
+    console.error("Store close failed:", err);
+    showToast("Network error while closing your store.", "error", 3000);
+  }
+}
+window.closeMarketplaceStore = closeMarketplaceStore;
+
+async function loadMarketplaceAdminStores() {
+  const el = document.getElementById("mp-admin-stores");
+  if (!el) return;
+  if (!_mpIsAdmin()) {
+    el.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Administrator access required.</p>`;
+    return;
+  }
+  el.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading stores…</p>`;
+  const statusSel = document.getElementById("mp-admin-status-filter");
+  const params = new URLSearchParams();
+  if (statusSel && statusSel.value) params.set("status_filter", statusSel.value);
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/stores?${params.toString()}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderAdminStores(data.stores || []);
+  } catch (err) {
+    console.error("Admin stores load failed:", err);
+    el.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load stores.</p>`;
+  }
+}
+window.loadMarketplaceAdminStores = loadMarketplaceAdminStores;
+
+function _mpAdminActionBtn(store, action, label, cls) {
+  return `<button type="button" onclick="mpAdminStoreAction(${store.id}, '${action}')" class="px-2.5 py-1.5 rounded-lg text-[10px] font-black ${cls}">${label}</button>`;
+}
+
+function _mpRenderAdminStores(stores) {
+  const el = document.getElementById("mp-admin-stores");
+  if (!el) return;
+  if (!stores.length) {
+    el.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">No stores match this filter.</p>`;
+    return;
+  }
+  el.innerHTML = stores
+    .map((s) => {
+      const actions = [];
+      if (s.status === "PENDING_APPROVAL") {
+        actions.push(_mpAdminActionBtn(s, "approve", "Approve", "bg-emerald-600 text-white hover:bg-emerald-500"));
+        actions.push(_mpAdminActionBtn(s, "reject", "Reject", "bg-rose-100 text-rose-700 hover:bg-rose-200"));
+      } else if (s.status === "APPROVED") {
+        actions.push(_mpAdminActionBtn(s, "suspend", "Suspend", "bg-amber-100 text-amber-800 hover:bg-amber-200"));
+        actions.push(_mpAdminActionBtn(s, "close", "Close", "bg-slate-200 text-slate-700 hover:bg-slate-300"));
+      } else if (["SUSPENDED", "CLOSED", "REJECTED"].includes(s.status)) {
+        actions.push(_mpAdminActionBtn(s, "reactivate", "Reactivate", "bg-emerald-600 text-white hover:bg-emerald-500"));
+      }
+      return `
+      <div class="rounded-2xl border border-slate-200 p-4">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <p class="font-black text-xs text-wmcNavy-950 truncate">${escapeHTML(s.business_trading_name || "Store")}</p>
+            <p class="text-[10px] text-slate-400 truncate">Owner: ${escapeHTML(s.owner_name || "Member #" + s.member_id)} • ${escapeHTML(s.category || "General")}</p>
+            ${s.store_description ? `<p class="text-[11px] text-slate-500 mt-1 line-clamp-2">${escapeHTML(s.store_description)}</p>` : ""}
+            ${s.approval_note ? `<p class="text-[10px] text-amber-700 mt-1">Note: ${escapeHTML(s.approval_note)}</p>` : ""}
+          </div>
+          <div class="shrink-0">${_mpStatusBadge(s.status)}</div>
+        </div>
+        <div class="flex flex-wrap gap-2 mt-3">${actions.join("")}</div>
+      </div>`;
+    })
+    .join("");
+}
+
+async function mpAdminStoreAction(storeId, action) {
+  const labels = { approve: "Approve", reject: "Reject", suspend: "Suspend", reactivate: "Reactivate", close: "Close" };
+  if (!confirm(`${labels[action] || action} this store?`)) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/stores/${storeId}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Action failed.", "error", 4000);
+      return;
+    }
+    showToast(`Store ${(labels[action] || action).toLowerCase()} successful.`, "success", 3000);
+    loadMarketplaceAdminStores();
+    loadMarketplaceLanding();
+  } catch (err) {
+    console.error("Admin store action failed:", err);
+    showToast("Network error while updating the store.", "error", 3000);
+  }
+}
+window.mpAdminStoreAction = mpAdminStoreAction;
+
+// =============================================================================
+// CO-CARE MARKETPLACE — STAGE 5 (MARKETPLACE ADMIN SETTINGS & LOAN INTEGRATION)
+// The marketplace administrator governs charges, commissions, buyer financing
+// profit and the financing mode; purchase financing itself flows through the
+// existing loan platform via the linked General Purchase Loan (spec §11, §16).
+// =============================================================================
+const _MP_SETTING_CATEGORY_LABELS = {
+  CHARGES: "Charges & Commissions",
+  FINANCING: "Financing",
+  FULFILMENT: "Fulfilment",
+  LISTINGS: "Listings",
+  ELIGIBILITY: "Eligibility",
+};
+let _mpFinancingModeLabels = {};
+
+async function loadMarketplaceSettings() {
+  const form = document.getElementById("mp-settings-form");
+  if (!form) return;
+  if (!_mpIsAdmin()) {
+    form.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Administrator access required.</p>`;
+    return;
+  }
+  form.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading settings…</p>`;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/settings`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderSettingsForm(data);
+  } catch (err) {
+    console.error("Marketplace settings load failed:", err);
+    form.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load marketplace settings.</p>`;
+  }
+  await loadMarketplaceAdminFinancing();
+  await loadMarketplaceAdminDeliveries();
+  await loadMarketplaceAdminSettlements();
+  await loadMarketplaceAdminDisputes();
+}
+window.loadMarketplaceSettings = loadMarketplaceSettings;
+
+function _mpRenderSettingsForm(data) {
+  const form = document.getElementById("mp-settings-form");
+  if (!form) return;
+  const items = data.settings || [];
+  _mpFinancingModeLabels = {};
+  (data.financing_modes || []).forEach((m) => { _mpFinancingModeLabels[m.value] = m.label; });
+  if (!items.length) {
+    form.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">No settings available.</p>`;
+    return;
+  }
+  const groups = {};
+  items.forEach((it) => {
+    const key = it.category || "OTHER";
+    (groups[key] = groups[key] || []).push(it);
+  });
+  const order = ["CHARGES", "FINANCING", "FULFILMENT"];
+  const cats = order.filter((c) => groups[c]).concat(Object.keys(groups).filter((c) => !order.includes(c)));
+  form.innerHTML = cats.map((cat) => `
+    <div class="rounded-2xl border border-slate-200 p-4">
+      <p class="text-[10px] font-black uppercase tracking-wider text-indigo-700 mb-3">${escapeHTML(_MP_SETTING_CATEGORY_LABELS[cat] || cat)}</p>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        ${groups[cat].map(_mpSettingField).join("")}
+      </div>
+    </div>`).join("");
+}
+
+function _mpSettingField(item) {
+  const key = escapeHTML(item.setting_key);
+  const label = escapeHTML(item.label || item.setting_key);
+  const desc = item.description ? `<p class="text-[10px] text-slate-400 mt-0.5">${escapeHTML(item.description)}</p>` : "";
+  const dtype = String(item.data_type || "TEXT").toUpperCase();
+  const attr = `data-setting-key="${key}" data-setting-type="${dtype}"`;
+  let control = "";
+  if (dtype === "BOOLEAN") {
+    control = `<label class="inline-flex items-center gap-2 cursor-pointer">
+        <input type="checkbox" ${attr} ${item.value ? "checked" : ""} class="rounded border-slate-300 w-4 h-4">
+        <span class="text-xs text-slate-600">${item.value ? "Enabled" : "Disabled"}</span>
+      </label>`;
+  } else if (dtype === "TEXT" && Array.isArray(item.options) && item.options.length) {
+    control = `<select ${attr} class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+        ${item.options.map((o) => `<option value="${escapeHTML(o)}" ${String(o) === String(item.value) ? "selected" : ""}>${escapeHTML(_mpFinancingModeLabels[o] || o)}</option>`).join("")}
+      </select>`;
+  } else {
+    const step = dtype === "INTEGER" ? "1" : "0.01";
+    const minA = item.min !== null && item.min !== undefined ? `min="${item.min}"` : "";
+    const maxA = item.max !== null && item.max !== undefined ? `max="${item.max}"` : "";
+    const prefix = dtype === "DECIMAL" ? `<span class="text-xs font-bold text-slate-400">₦</span>` : "";
+    control = `<div class="flex items-center gap-2">
+        ${prefix}
+        <input type="number" step="${step}" ${minA} ${maxA} ${attr} value="${escapeHTML(String(item.value === null || item.value === undefined ? "" : item.value))}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+      </div>`;
+  }
+  return `<div>
+      <label class="block text-xs font-bold text-wmcNavy-950">${label}</label>
+      ${desc}
+      <div class="mt-1.5">${control}</div>
+    </div>`;
+}
+
+async function saveMarketplaceSettings() {
+  const form = document.getElementById("mp-settings-form");
+  if (!form) return;
+  const payload = {};
+  form.querySelectorAll("[data-setting-key]").forEach((inp) => {
+    const key = inp.getAttribute("data-setting-key");
+    const dtype = String(inp.getAttribute("data-setting-type") || "TEXT").toUpperCase();
+    if (dtype === "BOOLEAN") payload[key] = inp.checked;
+    else if (dtype === "INTEGER") payload[key] = parseInt(inp.value, 10);
+    else if (dtype === "DECIMAL") payload[key] = parseFloat(inp.value);
+    else payload[key] = inp.value;
+  });
+  const btn = document.getElementById("mp-settings-save");
+  if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ settings: payload }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Could not save marketplace settings."), "error", 4500);
+      return;
+    }
+    showToast(data.message || "Marketplace settings updated.", "success", 3500);
+    await loadMarketplaceSettings();
+  } catch (err) {
+    console.error("Save marketplace settings failed:", err);
+    showToast("Network error while saving marketplace settings.", "error", 3000);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Save Settings"; }
+  }
+}
+window.saveMarketplaceSettings = saveMarketplaceSettings;
+
+async function loadMarketplaceAdminFinancing() {
+  const el = document.getElementById("mp-admin-financing");
+  if (!el) return;
+  if (!_mpIsAdmin()) {
+    el.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Administrator access required.</p>`;
+    return;
+  }
+  el.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading financing requests…</p>`;
+  const sel = document.getElementById("mp-admin-financing-filter");
+  const params = new URLSearchParams();
+  if (sel && sel.value) params.set("status", sel.value);
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/financing?${params.toString()}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderAdminFinancing(data.financing || []);
+  } catch (err) {
+    console.error("Admin financing load failed:", err);
+    el.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load financing requests.</p>`;
+  }
+}
+window.loadMarketplaceAdminFinancing = loadMarketplaceAdminFinancing;
+
+function _mpRenderAdminFinancing(rows) {
+  const el = document.getElementById("mp-admin-financing");
+  if (!el) return;
+  if (!rows.length) {
+    el.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">No financing requests match this filter.</p>`;
+    return;
+  }
+  el.innerHTML = rows.map((f) => {
+    const canSync = Boolean(f.loan_id);
+    return `
+    <div class="rounded-2xl border border-slate-200 p-4">
+      <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-mono text-[11px] font-bold text-slate-500">${escapeHTML(f.financing_reference || "—")}</span>
+            ${_mpFinancingStatusBadge(f.status)}
+            ${_mpOrderStatusBadge(f.order_status)}
+          </div>
+          <p class="text-[11px] text-slate-500 mt-1">🏪 ${escapeHTML(f.store_name || "Member Store")} • Order ${escapeHTML(f.order_reference || "—")}</p>
+          <p class="text-[11px] text-slate-500">Financed: <strong>${formatNaira(f.financing_amount)}</strong> • Deposit: <strong>${formatNaira(f.member_deposit)}</strong> • Total: <strong>${formatNaira(f.total_purchase_value)}</strong></p>
+          ${f.loan_application_reference
+            ? `<p class="text-[10px] text-slate-400 mt-0.5">Linked loan: <span class="font-mono">${escapeHTML(f.loan_application_reference)}</span></p>`
+            : `<p class="text-[10px] text-amber-600 mt-0.5">Not yet linked to a loan-platform record.</p>`}
+          <p class="text-[10px] text-slate-400 mt-0.5">${f.application_date ? new Date(f.application_date).toLocaleDateString() : ""}</p>
+        </div>
+        <div class="shrink-0">
+          <button type="button" onclick="mpSyncFinancing(${f.id})" ${canSync ? "" : "disabled"} class="px-3 py-1.5 rounded-xl ${canSync ? "bg-indigo-600 text-white hover:bg-indigo-500" : "bg-slate-100 text-slate-400 cursor-not-allowed"} font-bold text-[11px] transition">Sync with loan</button>
+        </div>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function mpSyncFinancing(financingId) {
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/financing/${financingId}/sync`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Could not sync this financing request."), "error", 4000);
+      return;
+    }
+    showToast("Financing request synced with the loan platform.", "success", 3000);
+    await loadMarketplaceAdminFinancing();
+  } catch (err) {
+    console.error("Financing sync failed:", err);
+    showToast("Network error while syncing the financing request.", "error", 3000);
+  }
+}
+window.mpSyncFinancing = mpSyncFinancing;
+
+// =============================================================================
+// CO-CARE MARKETPLACE — STAGE 3 (PRODUCT & SERVICE LISTINGS)
+// Product-first catalogue, product detail modal & seller listing management
+// =============================================================================
+let _mpProductCategoriesCache = null;
+let _mpCatalogueDebounce = null;
+let _mpListingEditorProductId = null;
+let _mpSellerProductsCache = [];
+
+const _MP_LISTING_TYPE_LABELS = {
+  physical_goods: "Physical Goods",
+  foodstuff: "Foodstuff",
+  household_essentials: "Household Essentials",
+  productive_assets: "Productive Assets",
+  electronics: "Electronics",
+  service: "Services",
+};
+
+const _MP_CONDITION_LABELS = {
+  new: "New",
+  fairly_used: "Fairly Used",
+  refurbished: "Refurbished",
+};
+
+function _mpListingTypeLabel(v) {
+  return _MP_LISTING_TYPE_LABELS[v] || (v ? escapeHTML(String(v)) : "General");
+}
+
+function _mpConditionLabel(v) {
+  return _MP_CONDITION_LABELS[v] || (v ? escapeHTML(String(v)) : "—");
+}
+
+function _mpListingStatusBadge(status) {
+  const map = {
+    DRAFT: "bg-slate-100 text-slate-600",
+    PENDING_APPROVAL: "bg-amber-100 text-amber-800",
+    PUBLISHED: "bg-emerald-100 text-emerald-700",
+    UNPUBLISHED: "bg-slate-200 text-slate-600",
+    ARCHIVED: "bg-slate-200 text-slate-500",
+  };
+  const label = (status || "—").replace(/_/g, " ");
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-black ${map[status] || "bg-slate-100 text-slate-600"}">${escapeHTML(label)}</span>`;
+}
+
+function _mpStars(rating) {
+  const r = Math.max(0, Math.min(5, Math.round(Number(rating) || 0)));
+  return "★★★★★".slice(0, r) + "☆☆☆☆☆".slice(0, 5 - r);
+}
+
+async function loadMarketplaceProductCategories() {
+  if (_mpProductCategoriesCache) return _mpProductCategoriesCache;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/product-categories`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    _mpProductCategoriesCache = data.categories || [];
+    _mpPopulateCatalogueCategorySelect();
+    return _mpProductCategoriesCache;
+  } catch (err) {
+    console.error("Product categories load failed:", err);
+    return [];
+  }
+}
+window.loadMarketplaceProductCategories = loadMarketplaceProductCategories;
+
+function _mpPopulateCatalogueCategorySelect() {
+  const sel = document.getElementById("mp-catalogue-category");
+  if (!sel) return;
+  const parents = (_mpProductCategoriesCache || []).filter((c) => !c.parent_id);
+  const current = sel.value;
+  sel.innerHTML =
+    `<option value="">All categories</option>` +
+    parents.map((c) => `<option value="${c.id}">${escapeHTML(c.name)}</option>`).join("");
+  if (current) sel.value = current;
+}
+
+function _mpDebouncedLoadCatalogue() {
+  clearTimeout(_mpCatalogueDebounce);
+  _mpCatalogueDebounce = setTimeout(loadMarketplaceCatalogue, 350);
+}
+window._mpDebouncedLoadCatalogue = _mpDebouncedLoadCatalogue;
+
+async function loadMarketplaceCatalogue() {
+  const grid = document.getElementById("mp-catalogue-grid");
+  if (grid) grid.innerHTML = `<p class="col-span-full text-xs text-slate-400 py-6 text-center">Loading listings…</p>`;
+  await loadMarketplaceProductCategories();
+
+  const val = (id) => {
+    const el = document.getElementById(id);
+    return el ? el.value : "";
+  };
+  const params = new URLSearchParams();
+  const q = val("mp-catalogue-search").trim();
+  const category = val("mp-catalogue-category");
+  const type = val("mp-catalogue-type");
+  const condition = val("mp-catalogue-condition");
+  const sort = val("mp-catalogue-sort") || "newest";
+  const min = val("mp-catalogue-min");
+  const max = val("mp-catalogue-max");
+  const availEl = document.getElementById("mp-catalogue-available");
+
+  if (q) params.set("q", q);
+  if (category) params.set("category_id", category);
+  if (type) params.set("listing_type", type);
+  if (condition) params.set("condition", condition);
+  if (min) params.set("min_price", min);
+  if (max) params.set("max_price", max);
+  if (availEl && availEl.checked) params.set("available", "true");
+  params.set("sort", sort);
+
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/catalogue?${params.toString()}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderCatalogue(data.products || []);
+  } catch (err) {
+    console.error("Catalogue load failed:", err);
+    if (grid) grid.innerHTML = `<p class="col-span-full text-xs text-rose-500 py-6 text-center">Could not load listings. Please try again.</p>`;
+  }
+}
+window.loadMarketplaceCatalogue = loadMarketplaceCatalogue;
+
+function _mpCatalogueCard(p) {
+  const title = escapeHTML(p.title || "Untitled listing");
+  const store = escapeHTML(p.store_name || "Member Store");
+  const price = formatNaira(p.price);
+  const category = escapeHTML(p.category_name || _mpListingTypeLabel(p.listing_type) || "General");
+  const img = (p.images || []).filter(Boolean)[0] || null;
+  const rating = p.review_count
+    ? `<div class="pt-0.5"><span class="text-[10px] text-amber-500 font-bold">★ ${Number(p.avg_rating || 0).toFixed(1)} (${p.review_count})</span></div>`
+    : "";
+  const availBadge = p.available === false
+    ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-black bg-rose-100 text-rose-700">Out of stock</span>`
+    : `<span class="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 text-emerald-700">Available</span>`;
+  return `
+    <button type="button" onclick="openMpProductDetail(${p.id})" class="text-left rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm hover:shadow-md hover:border-indigo-300 transition">
+      <div class="h-24 bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center text-3xl overflow-hidden">
+        ${img ? `<img src="${escapeHTML(img)}" alt="" class="w-full h-full object-cover">` : "📦"}
+      </div>
+      <div class="p-3 space-y-1.5">
+        <span class="text-[9px] font-black uppercase tracking-wider text-indigo-600">${category}</span>
+        <h4 class="text-xs font-bold text-wmcNavy-950 leading-snug line-clamp-2">${title}</h4>
+        <p class="text-[10px] text-slate-400 truncate">🏪 ${store}</p>
+        <div class="flex items-center justify-between pt-1">
+          <span class="text-sm font-black text-wmcNavy-950">${price}</span>
+          ${availBadge}
+        </div>
+        ${rating}
+      </div>
+    </button>`;
+}
+
+function _mpRenderCatalogue(products) {
+  const grid = document.getElementById("mp-catalogue-grid");
+  if (!grid) return;
+  if (!products.length) {
+    grid.innerHTML = `<p class="col-span-full text-xs text-slate-400 py-6 text-center">No listings match your filters yet.</p>`;
+    return;
+  }
+  grid.innerHTML = products.map(_mpCatalogueCard).join("");
+}
+
+async function openMpProductDetail(productId) {
+  const modal = document.getElementById("modal-mp-product");
+  const body = document.getElementById("mp-product-modal-body");
+  if (!modal || !body) return;
+  body.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading listing…</p>`;
+  modal.classList.remove("hidden");
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/products/${productId}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderProductDetail(data);
+  } catch (err) {
+    console.error("Product detail load failed:", err);
+    body.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load this listing.</p>`;
+  }
+}
+window.openMpProductDetail = openMpProductDetail;
+
+function _mpRenderProductDetail(data) {
+  const body = document.getElementById("mp-product-modal-body");
+  if (!body) return;
+  const p = data.product || {};
+  const s = data.store || {};
+  const rating = data.rating || {};
+  const reviews = data.reviews || [];
+  const images = (p.images || []).filter(Boolean);
+  const hero = images.length ? images[0] : null;
+  const thumbs = images.slice(1);
+  const stockLine = p.available === false
+    ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-700">Out of stock</span>`
+    : `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-700">In stock • ${Number(p.stock_quantity || 0)}</span>`;
+
+  body.innerHTML = `
+    <div class="space-y-5">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
+        <div>
+          <div class="aspect-square rounded-2xl bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center text-6xl overflow-hidden">
+            ${hero ? `<img src="${escapeHTML(hero)}" alt="" class="w-full h-full object-cover">` : "📦"}
+          </div>
+          ${
+            thumbs.length
+              ? `<div class="grid grid-cols-4 gap-2 mt-2">${thumbs
+                  .map(
+                    (t) =>
+                      `<div class="aspect-square rounded-xl overflow-hidden bg-slate-100"><img src="${escapeHTML(t)}" alt="" class="w-full h-full object-cover"></div>`
+                  )
+                  .join("")}</div>`
+              : ""
+          }
+        </div>
+        <div class="space-y-3">
+          <div>
+            <span class="text-[10px] font-black uppercase tracking-wider text-indigo-600">${escapeHTML(p.category_name || _mpListingTypeLabel(p.listing_type))}${p.subcategory ? " • " + escapeHTML(p.subcategory) : ""}</span>
+            <h3 class="font-black text-lg text-wmcNavy-950 leading-snug mt-0.5">${escapeHTML(p.title || "Untitled listing")}</h3>
+          </div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-2xl font-black text-wmcNavy-950">${formatNaira(p.price)}</span>
+            ${stockLine}
+          </div>
+          <p class="text-[11px] text-slate-500">${escapeHTML(p.description || "No description provided.")}</p>
+          <div class="grid grid-cols-2 gap-2 text-[11px] text-slate-500">
+            <p>Type: <strong>${_mpListingTypeLabel(p.listing_type)}</strong></p>
+            <p>Condition: <strong>${_mpConditionLabel(p.condition)}</strong></p>
+            ${p.unit_of_measure ? `<p>Unit: <strong>${escapeHTML(p.unit_of_measure)}</strong></p>` : ""}
+            ${p.is_financing_eligible ? `<p class="text-emerald-700 font-bold">✔ Financing eligible</p>` : ""}
+          </div>
+          ${p.delivery_info ? `<p class="text-[11px] text-slate-500">🚚 ${escapeHTML(p.delivery_info)}${p.estimated_delivery_days ? ` (~${p.estimated_delivery_days} day(s))` : ""}</p>` : ""}
+          <div class="rounded-2xl border border-slate-200 p-3">
+            <p class="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Sold by</p>
+            <button type="button" onclick="closeMpProductModal(); openMpStoreDetail(${s.id})" class="text-left font-black text-xs text-indigo-700 hover:underline">🏪 ${escapeHTML(s.business_trading_name || "Member Store")}</button>
+            <p class="text-[10px] text-slate-400">${escapeHTML(s.category || "General")}${s.store_location ? " • " + escapeHTML(s.store_location) : ""}</p>
+            ${s.contact_phone ? `<p class="text-[11px] text-slate-500 mt-1">📞 ${escapeHTML(s.contact_phone)}</p>` : ""}
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="text-amber-500 font-bold text-sm">${_mpStars(rating.average)}</span>
+            <span class="text-[11px] text-slate-400">${Number(rating.average || 0).toFixed(1)} (${rating.count || 0} verified review${(rating.count || 0) === 1 ? "" : "s"})</span>
+          </div>
+          <button type="button" onclick="startMarketplacePurchase(${p.id})" class="w-full px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-white font-black text-xs shadow-md hover:brightness-105 transition">🛒 Purchase / Finance this Item</button>
+        </div>
+      </div>
+      <div>
+        <p class="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2">Verified Buyer Reviews (${reviews.length})</p>
+        ${
+          reviews.length
+            ? `<div class="space-y-2">${reviews
+                .map(
+                  (r) => `
+          <div class="rounded-xl border border-slate-200 p-3">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-bold text-wmcNavy-950">${escapeHTML(r.buyer_name || "Verified buyer")}</span>
+              <span class="text-amber-500 text-[11px]">${_mpStars(r.rating)}</span>
+            </div>
+            ${r.review_text ? `<p class="text-[11px] text-slate-500 mt-1">${escapeHTML(r.review_text)}</p>` : ""}
+            <p class="text-[10px] text-slate-400 mt-1">${new Date(r.created_at).toLocaleDateString()}</p>
+          </div>`
+                )
+                .join("")}</div>`
+            : `<p class="text-[11px] text-slate-400">No verified reviews yet. Reviews appear here once buyers complete their purchase.</p>`
+        }
+      </div>
+    </div>`;
+}
+
+function closeMpProductModal() {
+  const modal = document.getElementById("modal-mp-product");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeMpProductModal = closeMpProductModal;
+
+// =========================================================================
+// STAGE 4 — INTERNAL PURCHASE WORKFLOW (spec §9–§12)
+// Product selection, quantity/price calculation, the three payment options
+// (A Pay Upfront / B Deposit + Cooperative Balance / C Full Cooperative
+// Financing), purchase references and the My Purchases dashboard. Financing
+// requests are RECORDED here; the loan-platform routing (Stage 5) and ledger
+// posting (Stage 6) follow in later stages. Nothing is auto-approved.
+// =========================================================================
+
+const _MP_PAYMENT_OPTION_LABELS = {
+  PAY_UPFRONT: "Pay Upfront",
+  DEPOSIT_PLUS_FINANCING: "Deposit + Cooperative Balance",
+  FULL_FINANCING: "Full Cooperative Financing",
+};
+
+let _mpPurchaseProduct = null;
+
+function _mpPaymentOptionLabel(v) {
+  return _MP_PAYMENT_OPTION_LABELS[v] || (v ? escapeHTML(String(v)) : "—");
+}
+
+function _mpOrderStatusBadge(status) {
+  const map = {
+    AWAITING_PAYMENT: "bg-amber-100 text-amber-800",
+    FINANCING_PENDING: "bg-violet-100 text-violet-800",
+    APPROVED: "bg-sky-100 text-sky-800",
+    PROCESSING: "bg-indigo-100 text-indigo-800",
+    AWAITING_DELIVERY: "bg-blue-100 text-blue-800",
+    DELIVERED: "bg-teal-100 text-teal-800",
+    COMPLETED: "bg-emerald-100 text-emerald-700",
+    CANCELLED: "bg-slate-200 text-slate-600",
+    DISPUTED: "bg-rose-100 text-rose-700",
+  };
+  const label = (status || "—").replace(/_/g, " ");
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-black ${map[status] || "bg-slate-100 text-slate-600"}">${escapeHTML(label)}</span>`;
+}
+
+function _mpFinancingStatusBadge(status) {
+  if (!status || status === "NOT_REQUESTED") return "";
+  const map = {
+    SUBMITTED: "bg-amber-100 text-amber-800",
+    UNDER_REVIEW: "bg-sky-100 text-sky-800",
+    PENDING_INFO: "bg-orange-100 text-orange-800",
+    APPROVED: "bg-emerald-100 text-emerald-700",
+    REJECTED: "bg-rose-100 text-rose-700",
+    CANCELLED: "bg-slate-200 text-slate-600",
+    DISBURSED: "bg-indigo-100 text-indigo-800",
+    COMPLETED: "bg-emerald-100 text-emerald-700",
+  };
+  const label = "Finance: " + String(status).replace(/_/g, " ");
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-black ${map[status] || "bg-slate-100 text-slate-600"}">${escapeHTML(label)}</span>`;
+}
+
+function _mpPaymentStatusBadge(status) {
+  const map = {
+    UNPAID: "bg-slate-100 text-slate-600",
+    DEPOSIT_PAID: "bg-amber-100 text-amber-800",
+    PARTIAL: "bg-orange-100 text-orange-800",
+    PAID: "bg-emerald-100 text-emerald-700",
+    REFUNDED: "bg-sky-100 text-sky-800",
+  };
+  const label = (status || "—").replace(/_/g, " ");
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-black ${map[status] || "bg-slate-100 text-slate-600"}">${escapeHTML(label)}</span>`;
+}
+
+async function startMarketplacePurchase(productId) {
+  const modal = document.getElementById("modal-mp-purchase");
+  const body = document.getElementById("mp-purchase-modal-body");
+  if (!modal || !body) return;
+  closeMpProductModal();
+  body.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Preparing checkout…</p>`;
+  modal.classList.remove("hidden");
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/products/${productId}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpPurchaseProduct = data.product || null;
+    if (!_mpPurchaseProduct) throw new Error("no product");
+    _mpRenderPurchaseModal(data);
+  } catch (err) {
+    console.error("Purchase preparation failed:", err);
+    body.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not prepare checkout for this listing.</p>`;
+  }
+}
+window.startMarketplacePurchase = startMarketplacePurchase;
+
+function _mpPaymentOptionRow(value, title, desc, checked, enabled) {
+  const cls = enabled ? "cursor-pointer hover:border-indigo-300" : "opacity-50 cursor-not-allowed";
+  const dis = enabled ? "" : "disabled";
+  return `
+    <label class="${cls} flex items-start gap-3 rounded-xl border border-slate-200 p-3 transition">
+      <input type="radio" name="mp-payment-option" value="${value}" ${checked ? "checked" : ""} ${dis} onchange="_mpOnPaymentOptionChange()" class="mt-0.5">
+      <span>
+        <span class="block text-xs font-black text-wmcNavy-950">${title}</span>
+        <span class="block text-[11px] text-slate-500">${desc}</span>
+      </span>
+    </label>`;
+}
+
+function _mpRenderPurchaseModal(data) {
+  const body = document.getElementById("mp-purchase-modal-body");
+  if (!body) return;
+  const p = data.product || {};
+  const s = data.store || {};
+  const eligible = p.is_financing_eligible !== false;
+  const stock = Number(p.stock_quantity || 0);
+  const images = (p.images || []).filter(Boolean);
+  const hero = images.length ? images[0] : null;
+  const variations = Array.isArray(p.variations) ? p.variations : [];
+  const varName = (v) => (typeof v === "string" ? v : (v && (v.name || v.label)) || "");
+
+  body.innerHTML = `
+    <div class="space-y-4">
+      <div class="flex items-center gap-3 rounded-2xl border border-slate-200 p-3">
+        <div class="w-16 h-16 rounded-xl bg-gradient-to-br from-slate-100 to-slate-200 flex items-center justify-center text-3xl overflow-hidden shrink-0">
+          ${hero ? `<img src="${escapeHTML(hero)}" alt="" class="w-full h-full object-cover">` : "📦"}
+        </div>
+        <div class="min-w-0">
+          <p class="font-black text-sm text-wmcNavy-950 truncate">${escapeHTML(p.title || "Untitled listing")}</p>
+          <p class="text-[11px] text-slate-500">🏪 ${escapeHTML(s.business_trading_name || "Member Store")}</p>
+          <p class="text-sm font-black text-wmcNavy-950 mt-0.5">${formatNaira(p.price)} <span class="text-[10px] font-normal text-slate-400">per ${escapeHTML(p.unit_of_measure || "unit")}</span></p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Quantity</label>
+          <input id="mp-purchase-qty" type="number" min="1" max="${stock}" value="1" oninput="_mpRefreshPurchaseTotals()" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-300">
+          <p class="text-[10px] text-slate-400 mt-1">${stock} unit(s) available</p>
+        </div>
+        ${
+          variations.length
+            ? `<div>
+                 <label class="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Variation</label>
+                 <select id="mp-purchase-variation" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                   <option value="">— Select —</option>
+                   ${variations.map((v) => `<option value="${escapeHTML(varName(v))}">${escapeHTML(varName(v))}</option>`).join("")}
+                 </select>
+               </div>`
+            : ""
+        }
+      </div>
+
+      <div>
+        <label class="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Payment option</label>
+        <div class="space-y-2">
+          ${_mpPaymentOptionRow("PAY_UPFRONT", "Pay Upfront", "Pay the full amount now; the seller is notified to fulfil.", true, true)}
+          ${_mpPaymentOptionRow("DEPOSIT_PLUS_FINANCING", "Deposit + Cooperative Balance", "Pay a deposit now and finance the balance from the cooperative balance.", eligible, eligible)}
+          ${_mpPaymentOptionRow("FULL_FINANCING", "Full Cooperative Financing", "Finance the entire purchase through the cooperative (subject to approval).", false, eligible)}
+        </div>
+        ${eligible ? "" : `<p class="text-[10px] text-amber-700 mt-1">This listing is not eligible for cooperative financing.</p>`}
+      </div>
+
+      <div id="mp-purchase-deposit-wrap" class="hidden">
+        <label class="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Deposit amount (₦)</label>
+        <input id="mp-purchase-deposit" type="number" min="0" step="0.01" value="" oninput="_mpRefreshPurchaseTotals()" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-300">
+        <p class="text-[10px] text-slate-400 mt-1">Must be greater than ₦0 and less than the total.</p>
+      </div>
+
+      <div id="mp-purchase-tenure-wrap" class="hidden">
+        <label class="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Repayment Tenure (Months)</label>
+        <select id="mp-purchase-tenure" onchange="_mpRefreshPurchaseTotals()" class="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50/40 text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-300">
+          ${(() => {
+            const pol = window._mpFinancingPolicy || { min_tenure_months: 1, max_tenure_months: 12, default_tenure_months: 6 };
+            const minT = Math.max(1, parseInt(pol.min_tenure_months || 1, 10));
+            const maxT = Math.max(minT, parseInt(pol.max_tenure_months || 12, 10));
+            const defT = Math.max(minT, Math.min(maxT, parseInt(pol.default_tenure_months || 6, 10)));
+            let opts = "";
+            for (let m = minT; m <= maxT; m++) {
+              opts += `<option value="${m}"${m === defT ? " selected" : ""}>${m} Month${m > 1 ? "s" : ""}</option>`;
+            }
+            return opts;
+          })()}
+        </select>
+        <p class="text-[10px] text-indigo-700 mt-1">Monthly repayment will be added to your cooperative Payment Advice once approved &amp; disbursed.</p>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Payment method / reference <span class="font-normal normal-case">(optional)</span></label>
+          <input id="mp-purchase-method" type="text" maxlength="40" placeholder="e.g. Bank transfer, savings deduction" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-300">
+        </div>
+        <div>
+          <label class="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Delivery address</label>
+          <input id="mp-purchase-address" type="text" maxlength="500" placeholder="Where should this be delivered?" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-300">
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Note to seller <span class="font-normal normal-case">(optional)</span></label>
+        <textarea id="mp-purchase-note" rows="2" maxlength="1000" placeholder="Any special instructions…" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-300"></textarea>
+      </div>
+
+      <div id="mp-purchase-summary" class="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-1"></div>
+
+      <div class="flex items-center gap-2 pt-1">
+        <button type="button" id="mp-purchase-submit" onclick="submitMarketplacePurchase()" class="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-white font-black text-xs shadow-md hover:brightness-105 transition">Confirm Purchase</button>
+        <button type="button" onclick="closeMpPurchaseModal()" class="py-2.5 px-4 rounded-xl border border-slate-300 text-slate-600 font-bold text-xs hover:bg-slate-100 transition">Cancel</button>
+      </div>
+    </div>`;
+
+  _mpRefreshPurchaseTotals();
+}
+
+function _mpSelectedPaymentOption() {
+  const el = document.querySelector('input[name="mp-payment-option"]:checked');
+  return el ? el.value : null;
+}
+
+function _mpOnPaymentOptionChange() {
+  const opt = _mpSelectedPaymentOption();
+  const wrap = document.getElementById("mp-purchase-deposit-wrap");
+  if (wrap) wrap.classList.toggle("hidden", opt !== "DEPOSIT_PLUS_FINANCING");
+  const tenureWrap = document.getElementById("mp-purchase-tenure-wrap");
+  if (tenureWrap) tenureWrap.classList.toggle("hidden", opt !== "DEPOSIT_PLUS_FINANCING" && opt !== "FULL_FINANCING");
+  _mpRefreshPurchaseTotals();
+}
+window._mpOnPaymentOptionChange = _mpOnPaymentOptionChange;
+
+function _mpRefreshPurchaseTotals() {
+  const p = _mpPurchaseProduct;
+  const box = document.getElementById("mp-purchase-summary");
+  if (!p || !box) return;
+  const qtyEl = document.getElementById("mp-purchase-qty");
+  const qty = Math.max(1, parseInt(qtyEl ? qtyEl.value : "1", 10) || 1);
+  const subtotal = (parseFloat(p.price) || 0) * qty;
+  const opt = _mpSelectedPaymentOption();
+  const depEl = document.getElementById("mp-purchase-deposit");
+  let deposit = 0;
+  let financing = 0;
+  let payNow = 0;
+  if (opt === "PAY_UPFRONT") {
+    payNow = subtotal;
+  } else if (opt === "DEPOSIT_PLUS_FINANCING") {
+    deposit = parseFloat(depEl ? depEl.value : "") || 0;
+    financing = Math.max(0, subtotal - deposit);
+    payNow = deposit;
+  } else if (opt === "FULL_FINANCING") {
+    financing = subtotal;
+  }
+  const tenureEl = document.getElementById("mp-purchase-tenure");
+  const tenure = Math.max(1, parseInt(tenureEl ? tenureEl.value : "6", 10) || 6);
+  const estMonthly = financing > 0 ? (financing / tenure) : 0;
+  box.innerHTML = `
+    <div class="flex items-center justify-between text-xs"><span class="text-slate-500">Unit price × ${qty}</span><span class="font-bold text-wmcNavy-950">${formatNaira(subtotal)}</span></div>
+    <div class="flex items-center justify-between text-xs"><span class="text-slate-500">Paying now</span><span class="font-bold text-wmcNavy-950">${formatNaira(payNow)}</span></div>
+    <div class="flex items-center justify-between text-xs"><span class="text-slate-500">Cooperative financing</span><span class="font-bold ${financing > 0 ? "text-indigo-700" : "text-slate-400"}">${formatNaira(financing)}</span></div>
+    ${financing > 0 ? `<div class="flex items-center justify-between text-xs"><span class="text-indigo-700">Est. monthly principal (${tenure} mo)</span><span class="font-bold text-indigo-800">${formatNaira(estMonthly)}/mo</span></div>` : ""}
+    <div class="flex items-center justify-between border-t border-slate-200 pt-1 mt-1"><span class="text-xs font-black text-wmcNavy-950">Total</span><span class="text-sm font-black text-wmcNavy-950">${formatNaira(subtotal)}</span></div>`;
+}
+window._mpRefreshPurchaseTotals = _mpRefreshPurchaseTotals;
+
+async function submitMarketplacePurchase() {
+  const p = _mpPurchaseProduct;
+  if (!p) return;
+  const opt = _mpSelectedPaymentOption();
+  if (!opt) {
+    showToast("Please choose a payment option.", "warning", 3000);
+    return;
+  }
+  const qtyEl = document.getElementById("mp-purchase-qty");
+  const qty = Math.max(1, parseInt(qtyEl ? qtyEl.value : "1", 10) || 1);
+  const depEl = document.getElementById("mp-purchase-deposit");
+  const depRaw = depEl ? depEl.value : "";
+  const deposit = depRaw === "" ? null : parseFloat(depRaw);
+  const methodEl = document.getElementById("mp-purchase-method");
+  const addressEl = document.getElementById("mp-purchase-address");
+  const noteEl = document.getElementById("mp-purchase-note");
+  const varEl = document.getElementById("mp-purchase-variation");
+  const tenureEl = document.getElementById("mp-purchase-tenure");
+  const tenureVal = tenureEl ? parseInt(tenureEl.value, 10) : null;
+
+  if (opt === "DEPOSIT_PLUS_FINANCING" && (!deposit || deposit <= 0)) {
+    showToast("Enter a deposit amount greater than zero.", "warning", 3000);
+    return;
+  }
+
+  const btn = document.getElementById("mp-purchase-submit");
+  if (btn) { btn.disabled = true; btn.textContent = "Submitting…"; }
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/orders`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        product_id: p.id,
+        quantity: qty,
+        payment_option: opt,
+        payment_method: methodEl ? methodEl.value || null : null,
+        deposit_amount: opt === "DEPOSIT_PLUS_FINANCING" ? deposit : null,
+        delivery_address: addressEl ? addressEl.value || null : null,
+        buyer_note: noteEl ? noteEl.value || null : null,
+        variation: varEl ? varEl.value || null : null,
+        tenure_months: opt !== "PAY_UPFRONT" && tenureVal ? tenureVal : null,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Could not submit the purchase."), "error", 5000);
+      if (btn) { btn.disabled = false; btn.textContent = "Confirm Purchase"; }
+      return;
+    }
+    showToast(data.message || "Purchase submitted.", "success", 4000);
+    closeMpPurchaseModal();
+    switchMarketplaceTab("purchases");
+  } catch (err) {
+    console.error("Purchase submit failed:", err);
+    showToast("Network error while submitting the purchase.", "error", 3000);
+    if (btn) { btn.disabled = false; btn.textContent = "Confirm Purchase"; }
+  }
+}
+window.submitMarketplacePurchase = submitMarketplacePurchase;
+
+function closeMpPurchaseModal() {
+  const modal = document.getElementById("modal-mp-purchase");
+  if (modal) modal.classList.add("hidden");
+  _mpPurchaseProduct = null;
+}
+window.closeMpPurchaseModal = closeMpPurchaseModal;
+
+// ---------------------------------------------------- Buyer: My Purchases (spec §12)
+async function loadMyPurchases() {
+  const list = document.getElementById("mp-purchases-list");
+  if (!list) return;
+  const statusSel = document.getElementById("mp-purchases-status");
+  const status = statusSel ? statusSel.value : "";
+  list.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading your purchases…</p>`;
+  try {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+    const res = await fetch(`${API_BASE_URL}/marketplace/orders${qs}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderPurchases(data.orders || []);
+  } catch (err) {
+    console.error("My purchases load failed:", err);
+    list.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load your purchases.</p>`;
+  }
+}
+window.loadMyPurchases = loadMyPurchases;
+
+function _mpRenderPurchases(orders) {
+  const list = document.getElementById("mp-purchases-list");
+  if (!list) return;
+  if (!orders.length) {
+    list.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">You have no marketplace purchases yet.</p>`;
+    return;
+  }
+  list.innerHTML = orders.map(_mpPurchaseCard).join("");
+}
+
+function _mpPurchaseCard(o) {
+  const canCancel = ["AWAITING_PAYMENT", "FINANCING_PENDING"].includes(o.order_status);
+  const rows = [];
+  if (o.deposit_amount > 0) rows.push(`<p class="text-[11px] text-slate-500">Deposit: <strong>${formatNaira(o.deposit_amount)}</strong></p>`);
+  if (o.financing_amount > 0) rows.push(`<p class="text-[11px] text-slate-500">Financing: <strong class="text-indigo-700">${formatNaira(o.financing_amount)}</strong></p>`);
+  return `
+    <div class="rounded-2xl border border-slate-200 p-4 hover:border-indigo-300 transition">
+      <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-mono text-[11px] font-bold text-slate-500">${escapeHTML(o.order_reference || "—")}</span>
+            ${_mpOrderStatusBadge(o.order_status)}
+            ${_mpFinancingStatusBadge(o.financing_status)}
+          </div>
+          <p class="font-black text-sm text-wmcNavy-950 mt-1 truncate">${escapeHTML(o.product_title || "Marketplace item")}${o.quantity > 1 ? ` <span class="text-slate-400 font-normal">× ${o.quantity}</span>` : ""}</p>
+          <p class="text-[11px] text-slate-500">🏪 ${escapeHTML(o.store_name || "Member Store")} • ${_mpPaymentOptionLabel(o.payment_option)}</p>
+          <p class="text-[10px] text-slate-400 mt-0.5">${o.created_at ? new Date(o.created_at).toLocaleString() : ""}</p>
+        </div>
+        <div class="sm:text-right shrink-0">
+          <p class="text-lg font-black text-wmcNavy-950">${formatNaira(o.total_amount)}</p>
+          ${rows.join("")}
+          <div class="flex sm:justify-end gap-2 mt-2">
+            <button type="button" onclick="openOrderDetail(${o.id})" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition">View</button>
+            ${canCancel ? `<button type="button" onclick="cancelOrder(${o.id})" class="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] transition">Cancel</button>` : ""}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function openOrderDetail(orderId) {
+  const modal = document.getElementById("modal-mp-order");
+  const body = document.getElementById("mp-order-modal-body");
+  if (!modal || !body) return;
+  body.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading purchase…</p>`;
+  modal.classList.remove("hidden");
+  try {
+    const [res, dres] = await Promise.all([
+      fetch(`${API_BASE_URL}/marketplace/orders/${orderId}`),
+      fetch(`${API_BASE_URL}/marketplace/orders/${orderId}/delivery`).catch(() => null),
+    ]);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    let delivery = null;
+    if (dres && dres.ok) {
+      const ddata = await dres.json().catch(() => ({}));
+      delivery = ddata.delivery || null;
+    }
+    _mpRenderOrderDetail(data, delivery);
+  } catch (err) {
+    console.error("Order detail load failed:", err);
+    body.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load this purchase.</p>`;
+  }
+}
+window.openOrderDetail = openOrderDetail;
+
+function _mpRenderOrderDetail(data, delivery) {
+  const body = document.getElementById("mp-order-modal-body");
+  if (!body) return;
+  const o = data.order || {};
+  const items = data.items || [];
+  const history = data.history || [];
+  const financing = data.financing;
+  const payments = data.payments || [];
+  const canCancel = data.is_buyer && ["AWAITING_PAYMENT", "FINANCING_PENDING"].includes(o.order_status);
+
+  // Stage 6 — fulfilment record, plus buyer & administrator actions.
+  const isBuyer = Boolean(data.is_buyer);
+  const isAdmin = _mpIsAdmin();
+  const st = o.order_status;
+  const canConfirmReceipt = isBuyer && ["AWAITING_DELIVERY", "DELIVERED"].includes(st);
+  const canDispute = (isBuyer || isAdmin) && !["CANCELLED", "COMPLETED"].includes(st);
+  const canConfirmPayment = isAdmin && ["AWAITING_PAYMENT", "FINANCING_PENDING", "APPROVED"].includes(st);
+
+  const deliveryHtml = delivery
+    ? `
+      <div class="rounded-2xl border border-slate-200 p-3 space-y-1">
+        <p class="text-[10px] font-black uppercase tracking-wider text-slate-400">Fulfilment / delivery</p>
+        <p class="text-[11px] text-slate-600">Status: ${_mpDeliveryStatusBadge(delivery.status)}${delivery.delivery_reference ? ` <span class="font-mono text-slate-400">${escapeHTML(delivery.delivery_reference)}</span>` : ""}</p>
+        ${delivery.carrier ? `<p class="text-[11px] text-slate-600">Carrier: <strong>${escapeHTML(delivery.carrier)}</strong>${delivery.tracking_number ? ` • ${escapeHTML(delivery.tracking_number)}` : ""}</p>` : ""}
+        ${delivery.delivery_address ? `<p class="text-[11px] text-slate-600">📍 ${escapeHTML(delivery.delivery_address)}</p>` : ""}
+        ${delivery.delivery_note ? `<p class="text-[11px] text-slate-600">📝 ${escapeHTML(delivery.delivery_note)}</p>` : ""}
+        ${Array.isArray(delivery.evidence_urls) && delivery.evidence_urls.length
+          ? `<div class="flex flex-wrap gap-2 pt-1">${delivery.evidence_urls.map((u, i) => `<a href="${escapeHTML(u)}" target="_blank" rel="noopener" class="text-[10px] font-bold text-indigo-600 underline">Evidence ${i + 1}</a>`).join("")}</div>`
+          : ""}
+      </div>`
+    : "";
+
+  const actionButtons = [];
+  if (canConfirmReceipt) {
+    actionButtons.push(`<button type="button" onclick="mpConfirmReceipt(${o.id})" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition">✅ Confirm receipt of goods/service</button>`);
+  }
+  if (canDispute) {
+    actionButtons.push(`<button type="button" onclick="openMpDisputeModal(${o.id}, '${isBuyer ? "BUYER" : "ADMIN"}')" class="w-full py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-black text-xs transition">⚠️ Raise a dispute</button>`);
+  }
+  if (canConfirmPayment) {
+    actionButtons.push(`<button type="button" onclick="mpAdminConfirmPayment(${o.id})" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs transition">🛡️ Confirm payment &amp; notify seller</button>`);
+  }
+  const actionsHtml = actionButtons.join("");
+
+  const itemsHtml = items.length
+    ? items.map((it) => `
+        <div class="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 last:border-0">
+          <span class="text-slate-600">${escapeHTML(it.product_title || "Item")}${it.variation ? ` <span class="text-slate-400">(${escapeHTML(it.variation)})</span>` : ""} × ${it.quantity}</span>
+          <span class="font-bold text-wmcNavy-950">${formatNaira(it.line_total)}</span>
+        </div>`).join("")
+    : `<p class="text-[11px] text-slate-400">No items.</p>`;
+
+  const paymentsHtml = payments.length
+    ? payments.map((pm) => `
+        <div class="flex items-center justify-between text-[11px] py-1">
+          <span class="text-slate-500">${escapeHTML(String(pm.payment_type || "").replace(/_/g, " "))}${pm.payment_method ? " • " + escapeHTML(pm.payment_method) : ""}</span>
+          <span class="font-bold text-wmcNavy-950">${formatNaira(pm.amount)} <span class="text-slate-400 font-normal">${escapeHTML(pm.status || "")}</span></span>
+        </div>`).join("")
+    : `<p class="text-[11px] text-slate-400">No payments recorded.</p>`;
+
+  const historyHtml = history.length
+    ? history.map((h) => `
+        <div class="flex items-start gap-2 text-[11px]">
+          <span class="mt-1 w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0"></span>
+          <div>
+            <p class="text-slate-600">${_mpOrderStatusBadge(h.new_status)} <span class="text-slate-400">${h.created_at ? new Date(h.created_at).toLocaleString() : ""}</span></p>
+            ${h.note ? `<p class="text-slate-400">${escapeHTML(h.note)}</p>` : ""}
+          </div>
+        </div>`).join("")
+    : "";
+
+  const financingHtml = financing
+    ? `
+      <div class="rounded-2xl border border-indigo-200 bg-indigo-50/60 p-3 space-y-1">
+        <p class="text-[10px] font-black uppercase tracking-wider text-indigo-700">Financing request</p>
+        <p class="text-[11px] text-slate-600">Reference: <strong class="font-mono">${escapeHTML(financing.financing_reference || "—")}</strong></p>
+        <p class="text-[11px] text-slate-600">Financed: <strong>${formatNaira(financing.financing_amount)}</strong> • Deposit: <strong>${formatNaira(financing.member_deposit)}</strong></p>
+        <p class="text-[11px] text-slate-600">Status: ${_mpFinancingStatusBadge(financing.status)}</p>
+      </div>`
+    : "";
+
+  const loan = data.linked_loan;
+  const loanHtml = loan
+    ? `
+      <div class="rounded-2xl border border-slate-200 p-3 space-y-1">
+        <p class="text-[10px] font-black uppercase tracking-wider text-slate-400">Cooperative financing (loan platform)</p>
+        <p class="text-[11px] text-slate-600">Loan reference: <strong class="font-mono">${escapeHTML(loan.loan_reference || "—")}</strong></p>
+        <p class="text-[11px] text-slate-600">Stage: <strong>${escapeHTML(loan.stage_label || "—")}</strong> • Status: <strong>${escapeHTML(String(loan.status || "—").replace(/_/g, " "))}</strong></p>
+        <p class="text-[11px] text-slate-600">Principal: <strong>${formatNaira(loan.principal_amount)}</strong> • Repayable: <strong>${formatNaira(loan.total_amount_payable)}</strong></p>
+        <p class="text-[11px] text-slate-600">Tenure: <strong>${escapeHTML(String(loan.tenure_months === null || loan.tenure_months === undefined ? "—" : loan.tenure_months))} months</strong> • Monthly: <strong>${formatNaira(loan.monthly_installment)}</strong></p>
+      </div>`
+    : "";
+
+  body.innerHTML = `
+    <div class="space-y-4">
+      <div class="flex items-center gap-2 flex-wrap">
+        <span class="font-mono text-xs font-bold text-slate-500">${escapeHTML(o.order_reference || "—")}</span>
+        ${_mpOrderStatusBadge(o.order_status)}
+        ${_mpPaymentStatusBadge(o.payment_status)}
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 text-[11px]">
+        <div><p class="text-slate-400">Option</p><p class="font-bold text-wmcNavy-950">${_mpPaymentOptionLabel(o.payment_option)}</p></div>
+        <div><p class="text-slate-400">Delivery</p><p class="font-bold text-wmcNavy-950">${escapeHTML(String(o.delivery_status || "—").replace(/_/g, " "))}</p></div>
+        <div><p class="text-slate-400">Date</p><p class="font-bold text-wmcNavy-950">${o.created_at ? new Date(o.created_at).toLocaleDateString() : "—"}</p></div>
+      </div>
+      <div class="rounded-2xl border border-slate-200 p-3">
+        <p class="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Items</p>
+        ${itemsHtml}
+      </div>
+      <div class="rounded-2xl border border-slate-200 p-3 space-y-0.5">
+        <div class="flex justify-between text-xs"><span class="text-slate-500">Subtotal</span><span class="font-bold">${formatNaira(o.subtotal)}</span></div>
+        <div class="flex justify-between text-xs"><span class="text-slate-500">Deposit</span><span class="font-bold">${formatNaira(o.deposit_amount)}</span></div>
+        <div class="flex justify-between text-xs"><span class="text-slate-500">Cooperative financing</span><span class="font-bold">${formatNaira(o.financing_amount)}</span></div>
+        <div class="flex justify-between text-sm border-t border-slate-200 pt-1 mt-1"><span class="font-black">Total</span><span class="font-black">${formatNaira(o.total_amount)}</span></div>
+      </div>
+      ${financingHtml}
+      ${loanHtml}
+      ${deliveryHtml}
+      <div class="rounded-2xl border border-slate-200 p-3">
+        <p class="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Payments</p>
+        ${paymentsHtml}
+      </div>
+      ${
+        o.delivery_address || o.buyer_note
+          ? `<div class="rounded-2xl border border-slate-200 p-3 space-y-1">
+               ${o.delivery_address ? `<p class="text-[11px] text-slate-600">📍 Delivery: ${escapeHTML(o.delivery_address)}</p>` : ""}
+               ${o.buyer_note ? `<p class="text-[11px] text-slate-600">📝 Note: ${escapeHTML(o.buyer_note)}</p>` : ""}
+             </div>`
+          : ""
+      }
+      ${
+        historyHtml
+          ? `<div class="rounded-2xl border border-slate-200 p-3 space-y-2">
+               <p class="text-[10px] font-black uppercase tracking-wider text-slate-400">Timeline</p>
+               ${historyHtml}
+             </div>`
+          : ""
+      }
+      ${
+        canCancel
+          ? `<button type="button" onclick="cancelOrder(${o.id}, true)" class="w-full py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-black text-xs transition">Cancel this purchase</button>`
+          : ""
+      }
+      ${actionsHtml}
+    </div>`;
+}
+
+function closeMpOrderModal() {
+  const modal = document.getElementById("modal-mp-order");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeMpOrderModal = closeMpOrderModal;
+
+async function cancelOrder(orderId, fromDetail = false) {
+  if (!confirm("Cancel this purchase? This cannot be undone.")) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/orders/${orderId}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "Cancelled by buyer." }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Could not cancel the purchase."), "error", 4000);
+      return;
+    }
+    showToast(data.message || "Purchase cancelled.", "success", 3500);
+    if (fromDetail) closeMpOrderModal();
+    loadMyPurchases();
+  } catch (err) {
+    console.error("Cancel failed:", err);
+    showToast("Network error while cancelling the purchase.", "error", 3000);
+  }
+}
+window.cancelOrder = cancelOrder;
+
+// ----------------------------------------------------- Seller: listing manager
+async function loadSellerDashboard() {
+  const summary = document.getElementById("mp-seller-summary");
+  const list = document.getElementById("mp-seller-listings");
+  const editor = document.getElementById("mp-listing-editor");
+  if (editor) {
+    editor.classList.add("hidden");
+    editor.innerHTML = "";
+  }
+  _mpListingEditorProductId = null;
+  if (summary) summary.innerHTML = "";
+  if (list) list.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading your listings…</p>`;
+
+  await loadMarketplaceProductCategories();
+
+  let storeInfo;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/my-store`);
+    if (!res.ok) throw new Error("bad status");
+    storeInfo = await res.json();
+  } catch (err) {
+    console.error("Seller dashboard store load failed:", err);
+    if (list) list.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load your store.</p>`;
+    return;
+  }
+
+  if (storeInfo.is_admin_account) {
+    if (list) list.innerHTML = `<p class="text-xs text-slate-500 py-6 text-center">Administrator accounts do not operate member stores.</p>`;
+    return;
+  }
+  if (!storeInfo.owns_store) {
+    if (list) list.innerHTML = `<p class="text-xs text-slate-500 py-6 text-center">Open your store in the <strong>My Store</strong> tab before creating listings.</p>`;
+    return;
+  }
+
+  const store = storeInfo.store || {};
+  if (store.status !== "APPROVED" && summary) {
+    summary.innerHTML = `<div class="col-span-full rounded-xl bg-amber-50 border border-amber-200 p-3 text-[11px] text-amber-800">Your store is <strong>${escapeHTML(_mpStatusLabel(store.status))}</strong>. You can prepare listings now; publishing is enabled once your store is approved.</div>`;
+  }
+
+  // Stage 6 — the seller's received orders & fulfilment queue.
+  loadSellerOrders();
+
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/my-store/products`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderSellerListings(data.products || []);
+  } catch (err) {
+    console.error("Seller listings load failed:", err);
+    if (list) list.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load your listings.</p>`;
+  }
+}
+window.loadSellerDashboard = loadSellerDashboard;
+
+function _mpListingActionBtn(p, action, label, cls) {
+  return `<button type="button" onclick="mpListingAction(${p.id}, '${action}')" class="px-2.5 py-1.5 rounded-lg text-[10px] font-black ${cls}">${label}</button>`;
+}
+
+function _mpRenderSellerListings(products) {
+  _mpSellerProductsCache = products;
+  const summary = document.getElementById("mp-seller-summary");
+  const list = document.getElementById("mp-seller-listings");
+  let published = 0;
+  let drafts = 0;
+  let other = 0;
+  products.forEach((p) => {
+    if (p.listing_status === "PUBLISHED") published++;
+    else if (p.listing_status === "DRAFT") drafts++;
+    else other++;
+  });
+  if (summary && products.length) {
+    const card = (label, value, cls) =>
+      `<div class="rounded-2xl border border-slate-200 p-3"><p class="text-[10px] font-black uppercase tracking-wider text-slate-400">${label}</p><p class="text-lg font-black ${cls || "text-wmcNavy-950"}">${value}</p></div>`;
+    summary.innerHTML =
+      card("Total", products.length) +
+      card("Published", published, "text-emerald-600") +
+      card("Drafts", drafts, "text-slate-600") +
+      card("Other", other, "text-amber-600");
+  }
+  if (!list) return;
+  if (!products.length) {
+    list.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">You have no listings yet. Use <strong>＋ New Listing</strong> to add your first product or service.</p>`;
+    return;
+  }
+  list.innerHTML = products
+    .map((p) => {
+      const actions = [];
+      if (p.listing_status === "PUBLISHED") {
+        actions.push(_mpListingActionBtn(p, "unpublish", "Unpublish", "bg-amber-100 text-amber-800 hover:bg-amber-200"));
+      } else if (["DRAFT", "UNPUBLISHED", "PENDING_APPROVAL"].includes(p.listing_status)) {
+        actions.push(_mpListingActionBtn(p, "publish", "Publish", "bg-emerald-600 text-white hover:bg-emerald-500"));
+      }
+      if (p.listing_status !== "ARCHIVED") {
+        actions.push(_mpListingActionBtn(p, "archive", "Archive", "bg-slate-200 text-slate-700 hover:bg-slate-300"));
+      }
+      return `
+      <div class="rounded-2xl border border-slate-200 p-4">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <p class="font-black text-xs text-wmcNavy-950 truncate">${escapeHTML(p.title || "Listing")}</p>
+            <p class="text-[10px] text-slate-400 truncate">${escapeHTML(p.category_name || _mpListingTypeLabel(p.listing_type))} • ${formatNaira(p.price)} • ${Number(p.stock_quantity || 0)} in stock</p>
+          </div>
+          <div class="shrink-0">${_mpListingStatusBadge(p.listing_status)}</div>
+        </div>
+        <div class="flex flex-wrap gap-2 mt-3">
+          <button type="button" onclick="editMarketplaceListing(${p.id})" class="px-2.5 py-1.5 rounded-lg text-[10px] font-black bg-indigo-50 text-indigo-700 hover:bg-indigo-100">Edit</button>
+          ${actions.join("")}
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+async function mpListingAction(productId, action) {
+  const labels = { publish: "Publish", unpublish: "Unpublish", archive: "Archive" };
+  if (!confirm(`${labels[action] || action} this listing?`)) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/my-store/products/${productId}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Action failed.", "error", 4000);
+      return;
+    }
+    showToast(data.message || `${labels[action] || action} successful.`, "success", 3000);
+    loadSellerDashboard();
+  } catch (err) {
+    console.error("Listing action failed:", err);
+    showToast("Network error while updating the listing.", "error", 3000);
+  }
+}
+window.mpListingAction = mpListingAction;
+
+// ----------------------------------------------------- Seller: listing editor
+function newMarketplaceListing() {
+  _mpRenderListingEditor(null);
+}
+window.newMarketplaceListing = newMarketplaceListing;
+
+function editMarketplaceListing(productId) {
+  const product = (_mpSellerProductsCache || []).find((p) => Number(p.id) === Number(productId));
+  if (!product) {
+    showToast("Could not open that listing.", "error", 3000);
+    return;
+  }
+  _mpRenderListingEditor(product);
+}
+window.editMarketplaceListing = editMarketplaceListing;
+
+function _mpRenderListingEditor(product) {
+  const editor = document.getElementById("mp-listing-editor");
+  if (!editor) return;
+  _mpListingEditorProductId = product ? product.id : null;
+  const isEdit = Boolean(product);
+  const cats = (_mpProductCategoriesCache || []).filter((c) => !c.parent_id);
+  const inputCls = "mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300";
+  const labelCls = "text-[10px] font-black uppercase tracking-wider text-slate-400";
+  const v = (k) => (product && product[k] != null ? escapeHTML(String(product[k])) : "");
+  const imagesText = product && Array.isArray(product.images) ? product.images.join("\n") : "";
+  const variationsText =
+    product && Array.isArray(product.variations)
+      ? product.variations
+          .map((x) => (typeof x === "string" ? x : (x && (x.name || x.label || x.title)) || ""))
+          .filter(Boolean)
+          .join("\n")
+      : "";
+
+  editor.classList.remove("hidden");
+  editor.innerHTML = `
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-3">
+      <div class="flex items-center justify-between">
+        <h3 class="font-black text-sm text-wmcNavy-950">${isEdit ? "Edit Listing" : "New Listing"}</h3>
+        <button type="button" onclick="closeMpListingEditor()" class="text-[11px] font-bold text-slate-400 hover:text-slate-600">✕ Cancel</button>
+      </div>
+      <div>
+        <label class="${labelCls}">Title *</label>
+        <input id="mp-listing-title" type="text" maxlength="200" value="${v("title")}" class="${inputCls}">
+      </div>
+      <div>
+        <label class="${labelCls}">Description</label>
+        <textarea id="mp-listing-description" rows="3" maxlength="4000" class="${inputCls}">${v("description")}</textarea>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div>
+          <label class="${labelCls}">Category</label>
+          <select id="mp-listing-category" class="${inputCls} bg-white">
+            <option value="">Uncategorised</option>
+            ${cats
+              .map(
+                (c) =>
+                  `<option value="${c.id}" ${product && Number(product.category_id) === Number(c.id) ? "selected" : ""}>${escapeHTML(c.name)}</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+        <div><label class="${labelCls}">Subcategory</label><input id="mp-listing-subcategory" maxlength="120" value="${v("subcategory")}" class="${inputCls}"></div>
+        <div>
+          <label class="${labelCls}">Listing Type</label>
+          <select id="mp-listing-type" class="${inputCls} bg-white">
+            ${Object.entries(_MP_LISTING_TYPE_LABELS)
+              .map(([k, l]) => `<option value="${k}" ${product && product.listing_type === k ? "selected" : ""}>${l}</option>`)
+              .join("")}
+          </select>
+        </div>
+        <div>
+          <label class="${labelCls}">Condition</label>
+          <select id="mp-listing-condition" class="${inputCls} bg-white">
+            ${Object.entries(_MP_CONDITION_LABELS)
+              .map(([k, l]) => `<option value="${k}" ${product && product.condition === k ? "selected" : ""}>${l}</option>`)
+              .join("")}
+          </select>
+        </div>
+        <div><label class="${labelCls}">Unit of Measure</label><input id="mp-listing-unit" maxlength="50" value="${v("unit_of_measure")}" placeholder="e.g. bag, kg, piece" class="${inputCls}"></div>
+        <div><label class="${labelCls}">Price (₦) *</label><input id="mp-listing-price" type="number" min="0" step="0.01" value="${product ? Number(product.price || 0) : ""}" class="${inputCls}"></div>
+        <div><label class="${labelCls}">Stock Quantity</label><input id="mp-listing-stock" type="number" min="0" step="1" value="${product ? Number(product.stock_quantity || 0) : 0}" class="${inputCls}"></div>
+        <div><label class="${labelCls}">Est. Delivery (days)</label><input id="mp-listing-deldays" type="number" min="0" step="1" value="${product && product.estimated_delivery_days != null ? Number(product.estimated_delivery_days) : ""}" class="${inputCls}"></div>
+      </div>
+      <div>
+        <label class="${labelCls}">Delivery Information</label>
+        <textarea id="mp-listing-delivery" rows="2" maxlength="1000" class="${inputCls}">${v("delivery_info")}</textarea>
+      </div>
+      <div>
+        <label class="${labelCls}">Image URLs (one per line)</label>
+        <textarea id="mp-listing-images" rows="2" class="${inputCls}" placeholder="https://…">${escapeHTML(imagesText)}</textarea>
+      </div>
+      <div>
+        <label class="${labelCls}">Variations / Options (one per line)</label>
+        <textarea id="mp-listing-variations" rows="2" class="${inputCls}" placeholder="e.g. Size L">${escapeHTML(variationsText)}</textarea>
+      </div>
+      <label class="flex items-center gap-2 text-[11px] text-slate-500">
+        <input id="mp-listing-financing" type="checkbox" ${product && product.is_financing_eligible ? "checked" : ""} class="rounded border-slate-300">
+        Eligible for cooperative financing (purchase via loan)
+      </label>
+      <div class="flex flex-wrap gap-2 pt-1">
+        <button type="button" onclick="submitMarketplaceListing()" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-white font-black text-xs shadow-md hover:brightness-105 transition">${isEdit ? "Save Changes" : "Save as Draft"}</button>
+        <button type="button" onclick="closeMpListingEditor()" class="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-bold text-xs hover:bg-slate-50 transition">Cancel</button>
+      </div>
+    </div>`;
+  editor.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function closeMpListingEditor() {
+  const editor = document.getElementById("mp-listing-editor");
+  if (editor) {
+    editor.classList.add("hidden");
+    editor.innerHTML = "";
+  }
+  _mpListingEditorProductId = null;
+}
+window.closeMpListingEditor = closeMpListingEditor;
+
+function _mpCollectListingPayload() {
+  const g = (id) => {
+    const el = document.getElementById(id);
+    return el ? el.value.trim() : "";
+  };
+  const num = (id) => {
+    const el = document.getElementById(id);
+    const n = el ? parseFloat(el.value) : NaN;
+    return isNaN(n) ? 0 : n;
+  };
+  const lines = (id) => g(id).split("\n").map((s) => s.trim()).filter(Boolean);
+  const fin = document.getElementById("mp-listing-financing");
+  const catVal = g("mp-listing-category");
+  const delEl = document.getElementById("mp-listing-deldays");
+  let delDays = null;
+  if (delEl && delEl.value.trim() !== "") {
+    const n = parseInt(delEl.value, 10);
+    delDays = isNaN(n) ? null : n;
+  }
+  return {
+    product_title: g("mp-listing-title"),
+    description: g("mp-listing-description") || null,
+    category_id: catVal ? Number(catVal) : null,
+    subcategory: g("mp-listing-subcategory") || null,
+    listing_type: g("mp-listing-type") || null,
+    condition: g("mp-listing-condition") || null,
+    unit_of_measure: g("mp-listing-unit") || null,
+    price: num("mp-listing-price"),
+    stock_quantity: Math.max(0, Math.floor(num("mp-listing-stock"))),
+    estimated_delivery_days: delDays,
+    delivery_info: g("mp-listing-delivery") || null,
+    image_urls: lines("mp-listing-images"),
+    variations: lines("mp-listing-variations").map((name) => ({ name })),
+    is_financing_eligible: fin ? fin.checked : false,
+  };
+}
+
+async function submitMarketplaceListing() {
+  const payload = _mpCollectListingPayload();
+  if (!payload.product_title || payload.product_title.length < 3) {
+    showToast("Please enter a listing title (min 3 characters).", "warning", 3000);
+    return;
+  }
+  if (payload.price < 0) {
+    showToast("Price cannot be negative.", "warning", 3000);
+    return;
+  }
+  const isEdit = Boolean(_mpListingEditorProductId);
+  const url = isEdit
+    ? `${API_BASE_URL}/marketplace/my-store/products/${_mpListingEditorProductId}`
+    : `${API_BASE_URL}/marketplace/my-store/products`;
+  try {
+    const res = await fetch(url, {
+      method: isEdit ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Could not save the listing.", "error", 4000);
+      return;
+    }
+    showToast(isEdit ? "Listing updated." : data.message || "Draft saved.", "success", 3500);
+    closeMpListingEditor();
+    loadSellerDashboard();
+  } catch (err) {
+    console.error("Listing save failed:", err);
+    showToast("Network error while saving the listing.", "error", 3000);
+  }
+}
+window.submitMarketplaceListing = submitMarketplaceListing;
+
+// =============================================================================
+// CO-CARE MARKETPLACE — STAGE 6 (SELLER FULFILMENT, BUYER CONFIRMATION,
+// DISPUTES & SETTLEMENT MONITORING)
+// Seller order management, delivery + evidence, buyer receipt confirmation,
+// disputes, and administrator fulfilment / settlement views (spec §13–§16).
+// =============================================================================
+const _MP_DELIVERY_STATUS_LABELS = {
+  PREPARING: "Preparing",
+  SHIPPED: "Shipped",
+  DELIVERED: "Delivered",
+  CONFIRMED: "Confirmed",
+  CANCELLED: "Cancelled",
+};
+const _MP_SETTLEMENT_STATUS_LABELS = {
+  AWAITING_BUYER_CONFIRMATION: "Awaiting buyer confirmation",
+  PENDING_SETTLEMENT: "Pending settlement",
+  SETTLEMENT_PROCESSING: "Processing",
+  SETTLED: "Settled",
+  SETTLEMENT_FAILED: "Failed",
+  DISPUTED: "Disputed",
+  REVERSED: "Reversed",
+};
+const _MP_DISPUTE_STATUS_LABELS = {
+  OPEN: "Open",
+  UNDER_REVIEW: "Under review",
+  RESOLVED: "Resolved",
+  REJECTED: "Rejected",
+  CANCELLED: "Cancelled",
+};
+const _MP_DISPUTE_REASON_LABELS = {
+  NOT_RECEIVED: "Not received",
+  INCOMPLETE_DELIVERY: "Incomplete delivery",
+  DEFECTIVE: "Defective item",
+  WRONG_ITEM: "Wrong item",
+  OTHER: "Other",
+};
+let _mpDeliveryContext = null;
+let _mpDisputeContext = null;
+
+function _mpDeliveryStatusBadge(status) {
+  const map = {
+    PREPARING: "bg-slate-100 text-slate-600",
+    SHIPPED: "bg-sky-100 text-sky-800",
+    DELIVERED: "bg-teal-100 text-teal-800",
+    CONFIRMED: "bg-emerald-100 text-emerald-700",
+    CANCELLED: "bg-slate-200 text-slate-600",
+  };
+  const label = _MP_DELIVERY_STATUS_LABELS[status] || String(status || "—").replace(/_/g, " ");
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-black ${map[status] || "bg-slate-100 text-slate-600"}">${escapeHTML(label)}</span>`;
+}
+
+function _mpSettlementStatusBadge(status) {
+  const map = {
+    AWAITING_BUYER_CONFIRMATION: "bg-amber-100 text-amber-800",
+    PENDING_SETTLEMENT: "bg-sky-100 text-sky-800",
+    SETTLEMENT_PROCESSING: "bg-indigo-100 text-indigo-800",
+    SETTLED: "bg-emerald-100 text-emerald-700",
+    SETTLEMENT_FAILED: "bg-rose-100 text-rose-700",
+    DISPUTED: "bg-rose-100 text-rose-700",
+    REVERSED: "bg-slate-200 text-slate-600",
+  };
+  const label = _MP_SETTLEMENT_STATUS_LABELS[status] || String(status || "—").replace(/_/g, " ");
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-black ${map[status] || "bg-slate-100 text-slate-600"}">${escapeHTML(label)}</span>`;
+}
+
+function _mpDisputeStatusBadge(status) {
+  const map = {
+    OPEN: "bg-rose-100 text-rose-700",
+    UNDER_REVIEW: "bg-amber-100 text-amber-800",
+    RESOLVED: "bg-emerald-100 text-emerald-700",
+    REJECTED: "bg-slate-200 text-slate-600",
+    CANCELLED: "bg-slate-200 text-slate-600",
+  };
+  const label = _MP_DISPUTE_STATUS_LABELS[status] || String(status || "—").replace(/_/g, " ");
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-black ${map[status] || "bg-slate-100 text-slate-600"}">${escapeHTML(label)}</span>`;
+}
+
+// ----------------------------------------------------- Seller: orders (spec §13)
+async function loadSellerOrders() {
+  const list = document.getElementById("mp-seller-orders-list");
+  if (!list) return;
+  const filterEl = document.getElementById("mp-seller-orders-filter");
+  const status = filterEl ? filterEl.value : "";
+  list.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading orders…</p>`;
+  try {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+    const res = await fetch(`${API_BASE_URL}/marketplace/seller/orders${qs}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderSellerOrders(data);
+  } catch (err) {
+    console.error("Seller orders load failed:", err);
+    list.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load your orders.</p>`;
+  }
+}
+window.loadSellerOrders = loadSellerOrders;
+
+function _mpRenderSellerOrders(data) {
+  const summary = document.getElementById("mp-seller-orders-summary");
+  const list = document.getElementById("mp-seller-orders-list");
+  const stats = data.stats || {};
+  const orders = data.orders || [];
+  if (summary) {
+    const card = (label, value, cls) =>
+      `<div class="rounded-2xl border border-slate-200 p-3"><p class="text-[10px] font-black uppercase tracking-wider text-slate-400">${label}</p><p class="text-lg font-black ${cls || "text-wmcNavy-950"}">${value}</p></div>`;
+    summary.innerHTML =
+      card("Orders received", orders.length) +
+      card("Awaiting delivery", Number(stats.orders_awaiting_delivery || 0), "text-blue-700") +
+      card("Completed sales", Number(stats.completed_sales || 0), "text-emerald-600") +
+      card("Pending settlements", Number(stats.pending_settlements || 0), "text-amber-600");
+  }
+  if (!list) return;
+  if (!orders.length) {
+    list.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">You have no orders for your store yet.</p>`;
+    return;
+  }
+  list.innerHTML = orders.map(_mpSellerOrderCard).join("");
+}
+
+function _mpSellerOrderCard(o) {
+  const st = o.order_status;
+  const canAccept = ["APPROVED", "PROCESSING"].includes(st);
+  const canReject = ["APPROVED", "PROCESSING", "AWAITING_DELIVERY"].includes(st);
+  const canDeliver = !["CANCELLED", "COMPLETED"].includes(st);
+  const actions = [`<button type="button" onclick="openOrderDetail(${o.id})" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition">View</button>`];
+  if (canAccept) {
+    actions.push(`<button type="button" onclick="mpSellerAccept(${o.id})" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white hover:bg-emerald-500 font-bold text-[11px] transition">Accept</button>`);
+    actions.push(`<button type="button" onclick="mpSellerAvailability(${o.id})" class="px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold text-[11px] transition">Confirm availability</button>`);
+  }
+  if (canDeliver) {
+    actions.push(`<button type="button" onclick="openMpDeliveryModal(${o.id})" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white hover:bg-indigo-500 font-bold text-[11px] transition">Delivery</button>`);
+  }
+  if (canReject) {
+    actions.push(`<button type="button" onclick="mpSellerReject(${o.id})" class="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 hover:bg-rose-100 font-bold text-[11px] transition">Reject</button>`);
+  }
+  return `
+    <div class="rounded-2xl border border-slate-200 p-4">
+      <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-mono text-[11px] font-bold text-slate-500">${escapeHTML(o.order_reference || "—")}</span>
+            ${_mpOrderStatusBadge(st)}
+            ${_mpDeliveryStatusBadge(o.delivery_status)}
+          </div>
+          <p class="font-black text-sm text-wmcNavy-950 mt-1 truncate">${escapeHTML(o.product_title || "Marketplace item")}${o.quantity > 1 ? ` <span class="text-slate-400 font-normal">× ${o.quantity}</span>` : ""}</p>
+          <p class="text-[11px] text-slate-500">👤 ${escapeHTML(o.buyer_name || "Buyer")}</p>
+          <p class="text-[10px] text-slate-400 mt-0.5">${o.created_at ? new Date(o.created_at).toLocaleString() : ""}</p>
+        </div>
+        <div class="sm:text-right shrink-0">
+          <p class="text-lg font-black text-wmcNavy-950">${formatNaira(o.total_amount)}</p>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-2 mt-3">${actions.join("")}</div>
+    </div>`;
+}
+
+async function _mpSellerOrderAction(orderId, path, body, successMsg, confirmMsg) {
+  if (confirmMsg && !confirm(confirmMsg)) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/orders/${orderId}/${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Could not update the order."), "error", 4000);
+      return;
+    }
+    showToast(data.message || successMsg, "success", 3500);
+    loadSellerOrders();
+  } catch (err) {
+    console.error("Seller order action failed:", err);
+    showToast("Network error while updating the order.", "error", 3000);
+  }
+}
+
+function mpSellerAccept(orderId) {
+  return _mpSellerOrderAction(orderId, "seller/accept", {}, "Order accepted.", "Accept this order and begin fulfilment?");
+}
+window.mpSellerAccept = mpSellerAccept;
+
+function mpSellerReject(orderId) {
+  const reason = prompt("Reason for rejecting this order (required):");
+  if (reason === null) return;
+  if (!reason.trim()) {
+    showToast("A reason is required to reject an order.", "warning", 3000);
+    return;
+  }
+  return _mpSellerOrderAction(orderId, "seller/reject", { reason: reason.trim() }, "Order rejected.");
+}
+window.mpSellerReject = mpSellerReject;
+
+function mpSellerAvailability(orderId) {
+  const note = prompt("Confirm product availability (optional note):") || "";
+  return _mpSellerOrderAction(orderId, "seller/availability", { reason: note.trim() }, "Availability confirmed.");
+}
+window.mpSellerAvailability = mpSellerAvailability;
+
+// ----------------------------------------------------- Seller: delivery modal
+function openMpDeliveryModal(orderId) {
+  const modal = document.getElementById("modal-mp-delivery");
+  const refEl = document.getElementById("mp-delivery-order-ref");
+  const statusEl = document.getElementById("mp-delivery-status");
+  const carrier = document.getElementById("mp-delivery-carrier");
+  const tracking = document.getElementById("mp-delivery-tracking");
+  const address = document.getElementById("mp-delivery-address");
+  const note = document.getElementById("mp-delivery-note");
+  const file = document.getElementById("mp-delivery-file");
+  if (!modal) return;
+  _mpDeliveryContext = { orderId };
+  if (refEl) refEl.textContent = `Order #${orderId}`;
+  if (statusEl) statusEl.value = "PREPARING";
+  if (carrier) carrier.value = "";
+  if (tracking) tracking.value = "";
+  if (address) address.value = "";
+  if (note) note.value = "";
+  if (file) file.value = "";
+  modal.classList.remove("hidden");
+  // Prefill from any existing delivery record.
+  fetch(`${API_BASE_URL}/marketplace/orders/${orderId}/delivery`)
+    .then((r) => (r.ok ? r.json() : {}))
+    .then((d) => {
+      const dl = d.delivery;
+      if (!dl) return;
+      if (statusEl && dl.status) statusEl.value = ["PREPARING", "SHIPPED", "DELIVERED"].includes(dl.status) ? dl.status : "PREPARING";
+      if (carrier) carrier.value = dl.carrier || "";
+      if (tracking) tracking.value = dl.tracking_number || "";
+      if (address) address.value = dl.delivery_address || "";
+      if (note) note.value = dl.delivery_note || "";
+    })
+    .catch(() => {});
+}
+window.openMpDeliveryModal = openMpDeliveryModal;
+
+function closeMpDeliveryModal() {
+  const modal = document.getElementById("modal-mp-delivery");
+  if (modal) modal.classList.add("hidden");
+  _mpDeliveryContext = null;
+}
+window.closeMpDeliveryModal = closeMpDeliveryModal;
+
+async function submitMpDelivery() {
+  if (!_mpDeliveryContext) return;
+  const orderId = _mpDeliveryContext.orderId;
+  const btn = document.getElementById("mp-delivery-submit");
+  const status = (document.getElementById("mp-delivery-status") || {}).value || "PREPARING";
+  const payload = {
+    status,
+    carrier: (document.getElementById("mp-delivery-carrier") || {}).value || null,
+    tracking_number: (document.getElementById("mp-delivery-tracking") || {}).value || null,
+    delivery_address: (document.getElementById("mp-delivery-address") || {}).value || null,
+    delivery_note: (document.getElementById("mp-delivery-note") || {}).value || null,
+  };
+  if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
+  try {
+    const fileInput = document.getElementById("mp-delivery-file");
+    const evidence = await _mpUploadEvidence(fileInput, "MARKETPLACE_DELIVERY_EVIDENCE");
+    if (evidence.length) payload.evidence_urls = evidence;
+
+    const res = await fetch(`${API_BASE_URL}/marketplace/orders/${orderId}/delivery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Could not update the delivery."), "error", 4500);
+      return;
+    }
+    showToast(data.message || "Delivery updated.", "success", 3500);
+    closeMpDeliveryModal();
+    loadSellerOrders();
+  } catch (err) {
+    console.error("Delivery update failed:", err);
+    showToast("Network error while updating the delivery.", "error", 3000);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Save delivery"; }
+  }
+}
+window.submitMpDelivery = submitMpDelivery;
+
+async function _mpUploadEvidence(fileInput, documentType) {
+  if (!fileInput || !fileInput.files || !fileInput.files[0]) return [];
+  const formData = new FormData();
+  formData.append("file", fileInput.files[0]);
+  formData.append("document_type", documentType);
+  if (currentUser && currentUser.id) formData.append("member_id", currentUser.id);
+  const upRes = await fetch(`${API_BASE_URL}/upload`, { method: "POST", body: formData });
+  if (!upRes.ok) throw new Error("Evidence upload failed");
+  const upData = await upRes.json();
+  return upData.file_url ? [upData.file_url] : [];
+}
+
+// ----------------------------------------------------- Buyer: receipt & dispute
+async function mpConfirmReceipt(orderId) {
+  const comments = prompt("Confirm receipt of this order. Add an optional note (leave blank to skip):");
+  if (comments === null) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/orders/${orderId}/confirm-delivery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ comments: comments.trim() || null }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Could not confirm receipt."), "error", 4500);
+      return;
+    }
+    showToast(data.message || "Receipt confirmed.", "success", 4000);
+    closeMpOrderModal();
+    loadMyPurchases();
+  } catch (err) {
+    console.error("Confirm receipt failed:", err);
+    showToast("Network error while confirming receipt.", "error", 3000);
+  }
+}
+window.mpConfirmReceipt = mpConfirmReceipt;
+
+function openMpDisputeModal(orderId, role) {
+  const modal = document.getElementById("modal-mp-dispute");
+  if (!modal) return;
+  _mpDisputeContext = { orderId, role: role || "BUYER" };
+  const refEl = document.getElementById("mp-dispute-order-ref");
+  const catEl = document.getElementById("mp-dispute-category");
+  const descEl = document.getElementById("mp-dispute-description");
+  const fileEl = document.getElementById("mp-dispute-file");
+  if (refEl) refEl.textContent = `Order #${orderId}`;
+  if (catEl) catEl.value = "OTHER";
+  if (descEl) descEl.value = "";
+  if (fileEl) fileEl.value = "";
+  modal.classList.remove("hidden");
+}
+window.openMpDisputeModal = openMpDisputeModal;
+
+function closeMpDisputeModal() {
+  const modal = document.getElementById("modal-mp-dispute");
+  if (modal) modal.classList.add("hidden");
+  _mpDisputeContext = null;
+}
+window.closeMpDisputeModal = closeMpDisputeModal;
+
+async function submitMpDispute() {
+  if (!_mpDisputeContext) return;
+  const orderId = _mpDisputeContext.orderId;
+  const btn = document.getElementById("mp-dispute-submit");
+  const category = (document.getElementById("mp-dispute-category") || {}).value || "OTHER";
+  const description = ((document.getElementById("mp-dispute-description") || {}).value || "").trim();
+  if (!description) {
+    showToast("Please describe the issue before submitting.", "warning", 3000);
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = "Submitting…"; }
+  try {
+    const fileInput = document.getElementById("mp-dispute-file");
+    const evidence = await _mpUploadEvidence(fileInput, "MARKETPLACE_DISPUTE_EVIDENCE");
+    const res = await fetch(`${API_BASE_URL}/marketplace/orders/${orderId}/dispute`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason_category: category, description, evidence_urls: evidence }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Could not submit the dispute."), "error", 4500);
+      return;
+    }
+    showToast(data.message || "Dispute submitted for investigation.", "success", 4000);
+    closeMpDisputeModal();
+    closeMpOrderModal();
+    loadMyPurchases();
+  } catch (err) {
+    console.error("Dispute submit failed:", err);
+    showToast("Network error while submitting the dispute.", "error", 3000);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Submit dispute"; }
+  }
+}
+window.submitMpDispute = submitMpDispute;
+
+async function mpAdminConfirmPayment(orderId) {
+  if (!confirm("Confirm that the payment/financing for this order is satisfied? The seller will be notified to fulfil it.")) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/orders/${orderId}/confirm-payment`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Could not confirm the payment."), "error", 4000);
+      return;
+    }
+    showToast(data.message || "Payment confirmed; seller notified.", "success", 4000);
+    closeMpOrderModal();
+  } catch (err) {
+    console.error("Admin confirm payment failed:", err);
+    showToast("Network error while confirming the payment.", "error", 3000);
+  }
+}
+window.mpAdminConfirmPayment = mpAdminConfirmPayment;
+
+// ----------------------------------------------------- Admin: fulfilment views
+function _mpAdminParams(filterId) {
+  const sel = document.getElementById(filterId);
+  const params = new URLSearchParams();
+  if (sel && sel.value) params.set("status", sel.value);
+  return params.toString();
+}
+
+async function loadMarketplaceAdminDeliveries() {
+  const el = document.getElementById("mp-admin-deliveries");
+  if (!el) return;
+  if (!_mpIsAdmin()) { el.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Administrator access required.</p>`; return; }
+  el.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading deliveries…</p>`;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/deliveries?${_mpAdminParams("mp-admin-deliveries-filter")}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderAdminDeliveries(data.deliveries || []);
+  } catch (err) {
+    console.error("Admin deliveries load failed:", err);
+    el.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load deliveries.</p>`;
+  }
+}
+window.loadMarketplaceAdminDeliveries = loadMarketplaceAdminDeliveries;
+
+function _mpRenderAdminDeliveries(rows) {
+  const el = document.getElementById("mp-admin-deliveries");
+  if (!el) return;
+  if (!rows.length) { el.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">No deliveries match this filter.</p>`; return; }
+  el.innerHTML = rows.map((d) => `
+    <div class="rounded-2xl border border-slate-200 p-4">
+      <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-mono text-[11px] font-bold text-slate-500">${escapeHTML(d.delivery_reference || "—")}</span>
+            ${_mpDeliveryStatusBadge(d.status)}
+            ${_mpOrderStatusBadge(d.order_status)}
+          </div>
+          <p class="text-[11px] text-slate-500 mt-1">🏪 ${escapeHTML(d.store_name || "Member Store")} • Order ${escapeHTML(d.order_reference || "—")}</p>
+          ${d.carrier ? `<p class="text-[11px] text-slate-500">Carrier: <strong>${escapeHTML(d.carrier)}</strong>${d.tracking_number ? ` • ${escapeHTML(d.tracking_number)}` : ""}</p>` : ""}
+          <p class="text-[10px] text-slate-400 mt-0.5">Updated ${d.created_at ? new Date(d.created_at).toLocaleString() : ""}</p>
+        </div>
+        <div class="shrink-0">
+          <button type="button" onclick="openOrderDetail(${d.order_id})" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition">View order</button>
+        </div>
+      </div>
+    </div>`).join("");
+}
+
+async function loadMarketplaceAdminSettlements() {
+  const el = document.getElementById("mp-admin-settlements");
+  if (!el) return;
+  if (!_mpIsAdmin()) { el.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Administrator access required.</p>`; return; }
+  el.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading settlements…</p>`;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/settlements?${_mpAdminParams("mp-admin-settlements-filter")}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderAdminSettlements(data.settlements || []);
+  } catch (err) {
+    console.error("Admin settlements load failed:", err);
+    el.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load settlements.</p>`;
+  }
+}
+window.loadMarketplaceAdminSettlements = loadMarketplaceAdminSettlements;
+
+function _mpRenderAdminSettlements(rows) {
+  const el = document.getElementById("mp-admin-settlements");
+  if (!el) return;
+  if (!rows.length) { el.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">No settlements match this filter.</p>`; return; }
+  el.innerHTML = rows.map((s) => {
+    const actions = [];
+    if (["PENDING_SETTLEMENT", "SETTLEMENT_FAILED", "SETTLEMENT_PROCESSING"].includes(s.status)) {
+      actions.push(`<button type="button" onclick="mpSettleSettlement(${s.id})" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white hover:bg-emerald-500 font-bold text-[11px] transition">Settle</button>`);
+      actions.push(`<button type="button" onclick="mpFailSettlement(${s.id})" class="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 hover:bg-amber-100 font-bold text-[11px] transition">Mark failed</button>`);
+    }
+    if (s.status === "SETTLED") {
+      actions.push(`<button type="button" onclick="mpReverseSettlement(${s.id})" class="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 hover:bg-rose-100 font-bold text-[11px] transition">Reverse</button>`);
+    }
+    return `
+    <div class="rounded-2xl border border-slate-200 p-4">
+      <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-mono text-[11px] font-bold text-slate-500">${escapeHTML(s.settlement_reference || "—")}</span>
+            ${_mpSettlementStatusBadge(s.status)}
+          </div>
+          <p class="text-[11px] text-slate-500 mt-1">🏪 ${escapeHTML(s.store_name || "Member Store")} • Order ${escapeHTML(s.order_reference || "—")}</p>
+          <p class="text-[11px] text-slate-500">Gross <strong>${formatNaira(s.gross_amount)}</strong> • Commission (${Number(s.commission_percent || 0)}%) <strong>${formatNaira(s.commission_amount)}</strong> • Net <strong class="text-emerald-700">${formatNaira(s.net_amount)}</strong></p>
+          ${s.journal_entry_number ? `<p class="text-[10px] text-emerald-700 mt-0.5">Journal: <span class="font-mono">${escapeHTML(s.journal_entry_number)}</span></p>` : ""}
+          ${s.reversal_journal_entry_number ? `<p class="text-[10px] text-rose-700 mt-0.5">Reversal: <span class="font-mono">${escapeHTML(s.reversal_journal_entry_number)}</span></p>` : ""}
+          ${s.failure_reason ? `<p class="text-[10px] text-rose-600 mt-0.5">${escapeHTML(s.failure_reason)}</p>` : ""}
+          <p class="text-[10px] text-slate-400 mt-0.5">${s.created_at ? new Date(s.created_at).toLocaleString() : ""}</p>
+        </div>
+        <div class="shrink-0 flex flex-col gap-2 items-stretch">${actions.join("")}</div>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function _mpSettlementAction(settlementId, action, successMsg, confirmMsg) {
+  if (confirmMsg && !confirm(confirmMsg)) return;
+  const note = prompt("Optional administrator note (leave blank to skip):") || "";
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/settlements/${settlementId}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ admin_note: note.trim() || null }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Could not update the settlement."), "error", 4500);
+      return;
+    }
+    showToast(data.message || successMsg, "success", 4000);
+    loadMarketplaceAdminSettlements();
+  } catch (err) {
+    console.error("Settlement action failed:", err);
+    showToast("Network error while updating the settlement.", "error", 3000);
+  }
+}
+
+function mpSettleSettlement(settlementId) {
+  return _mpSettlementAction(settlementId, "settle", "Settlement posted to the cooperative ledger.", "Post this settlement to the cooperative ledger and credit the seller now?");
+}
+window.mpSettleSettlement = mpSettleSettlement;
+
+function mpFailSettlement(settlementId) {
+  return _mpSettlementAction(settlementId, "fail", "Settlement marked failed.", "Mark this settlement as failed? No ledger movement will occur.");
+}
+window.mpFailSettlement = mpFailSettlement;
+
+function mpReverseSettlement(settlementId) {
+  return _mpSettlementAction(settlementId, "reverse", "Settlement reversed.", "Reverse this completed settlement? A reversing journal entry will be posted and the seller's ledger debited.");
+}
+window.mpReverseSettlement = mpReverseSettlement;
+
+async function loadMarketplaceAdminDisputes() {
+  const el = document.getElementById("mp-admin-disputes");
+  if (!el) return;
+  if (!_mpIsAdmin()) { el.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Administrator access required.</p>`; return; }
+  el.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading disputes…</p>`;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/disputes?${_mpAdminParams("mp-admin-disputes-filter")}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpRenderAdminDisputes(data.disputes || []);
+  } catch (err) {
+    console.error("Admin disputes load failed:", err);
+    el.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load disputes.</p>`;
+  }
+}
+window.loadMarketplaceAdminDisputes = loadMarketplaceAdminDisputes;
+
+function _mpRenderAdminDisputes(rows) {
+  const el = document.getElementById("mp-admin-disputes");
+  if (!el) return;
+  if (!rows.length) { el.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">No disputes match this filter.</p>`; return; }
+  el.innerHTML = rows.map((d) => {
+    const closable = ["OPEN", "UNDER_REVIEW"].includes(d.status);
+    const actions = [`<button type="button" onclick="openOrderDetail(${d.order_id})" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition">View order</button>`];
+    if (closable) {
+      actions.push(`<button type="button" onclick="mpResolveDispute(${d.id}, 'UNDER_REVIEW')" class="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 hover:bg-amber-100 font-bold text-[11px] transition">Under review</button>`);
+      actions.push(`<button type="button" onclick="mpResolveDispute(${d.id}, 'RESOLVED')" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white hover:bg-emerald-500 font-bold text-[11px] transition">Resolve</button>`);
+      actions.push(`<button type="button" onclick="mpResolveDispute(${d.id}, 'REJECTED')" class="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 hover:bg-rose-100 font-bold text-[11px] transition">Reject</button>`);
+    }
+    return `
+    <div class="rounded-2xl border border-slate-200 p-4">
+      <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-mono text-[11px] font-bold text-slate-500">${escapeHTML(d.dispute_reference || "—")}</span>
+            ${_mpDisputeStatusBadge(d.status)}
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-slate-100 text-slate-600">${escapeHTML(String(d.raised_by_role || "").toLowerCase() || "—")}</span>
+          </div>
+          <p class="text-[11px] text-slate-500 mt-1">🏪 ${escapeHTML(d.store_name || "Member Store")} • Order ${escapeHTML(d.order_reference || "—")}</p>
+          <p class="text-[11px] text-slate-600">Reason: <strong>${escapeHTML(d.reason_label || _MP_DISPUTE_REASON_LABELS[d.reason_category] || d.reason_category || "—")}</strong></p>
+          ${d.description ? `<p class="text-[11px] text-slate-500 mt-0.5">${escapeHTML(d.description)}</p>` : ""}
+          ${d.resolution_note ? `<p class="text-[11px] text-emerald-700 mt-0.5">Resolution: ${escapeHTML(d.resolution_note)}</p>` : ""}
+          <p class="text-[10px] text-slate-400 mt-0.5">${d.created_at ? new Date(d.created_at).toLocaleString() : ""}</p>
+        </div>
+        <div class="shrink-0 flex flex-col gap-2 items-stretch">${actions.join("")}</div>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function mpResolveDispute(disputeId, status) {
+  const note = prompt("Resolution note (optional):") || "";
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/disputes/${disputeId}/resolve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status, resolution_note: note.trim() || null }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Could not update the dispute."), "error", 4500);
+      return;
+    }
+    showToast(data.message || "Dispute updated.", "success", 3500);
+    loadMarketplaceAdminDisputes();
+  } catch (err) {
+    console.error("Dispute resolve failed:", err);
+    showToast("Network error while updating the dispute.", "error", 3000);
+  }
+}
+window.mpResolveDispute = mpResolveDispute;
+
+// =============================================================================
+// CO-CARE MARKETPLACE — STAGE 7 (EXTERNAL MARKET / SUREGIFT VOUCHERS)
+// Members submit external voucher purchase requests; the cooperative reviews,
+// approves and confirms payment; ONLY THEN is a SureGift voucher requested.
+// Until real SureGift credentials exist the adapter reports NOT_CONFIGURED and
+// NO voucher is ever fabricated (spec §17–§21, §30.14).
+// =============================================================================
+let _mpExtActiveTab = "info";
+let _mpExtConfig = null;
+
+const _MP_EXT_STATUS_LABELS = {
+  REQUEST_SUBMITTED: "Request Submitted",
+  UNDER_REVIEW: "Under Review",
+  APPROVED: "Approved",
+  REJECTED: "Rejected",
+  AWAITING_PAYMENT: "Awaiting Payment",
+  PROCESSING_WITH_SUREGIFT: "Processing with SureGift",
+  VOUCHER_GENERATED: "Voucher Generated",
+  VOUCHER_DELIVERED: "Voucher Delivered",
+  FAILED: "Failed",
+  CANCELLED: "Cancelled",
+  REFUNDED: "Refunded",
+};
+
+const _MP_EXT_CANCELLABLE = ["REQUEST_SUBMITTED", "UNDER_REVIEW", "APPROVED", "AWAITING_PAYMENT"];
+
+function _mpExtStatusLabel(s) { return _MP_EXT_STATUS_LABELS[s] || s || "—"; }
+
+function _mpExtStatusBadge(status) {
+  const map = {
+    REQUEST_SUBMITTED: "bg-sky-100 text-sky-800",
+    UNDER_REVIEW: "bg-amber-100 text-amber-800",
+    APPROVED: "bg-indigo-100 text-indigo-700",
+    AWAITING_PAYMENT: "bg-orange-100 text-orange-800",
+    PROCESSING_WITH_SUREGIFT: "bg-amber-100 text-amber-800",
+    VOUCHER_GENERATED: "bg-emerald-100 text-emerald-700",
+    VOUCHER_DELIVERED: "bg-emerald-100 text-emerald-800",
+    REJECTED: "bg-rose-100 text-rose-700",
+    FAILED: "bg-rose-100 text-rose-700",
+    CANCELLED: "bg-slate-200 text-slate-600",
+    REFUNDED: "bg-slate-200 text-slate-700",
+  };
+  const cls = map[status] || "bg-slate-100 text-slate-600";
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-black ${cls}">${escapeHTML(_mpExtStatusLabel(status))}</span>`;
+}
+
+function _mpExtPaymentBadge(ps) {
+  const map = { PENDING: "bg-amber-100 text-amber-800", PAID: "bg-emerald-100 text-emerald-700", FAILED: "bg-rose-100 text-rose-700", REFUNDED: "bg-slate-200 text-slate-700" };
+  const cls = map[ps] || "bg-slate-100 text-slate-600";
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${cls}">Payment: ${escapeHTML(ps || "—")}</span>`;
+}
+
+function _mpExtMoney(amount, currency) {
+  const num = parseFloat(amount) || 0;
+  const cur = String(currency || "NGN").toUpperCase();
+  if (cur === "NGN") return formatNaira(num);
+  return `${cur} ${num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function switchExternalTab(tab) {
+  const allowed = ["info", "new", "mine"];
+  if (_mpIsAdmin()) allowed.push("admin");
+  _mpExtActiveTab = allowed.includes(tab) ? tab : "info";
+  const activeCls = "mp-ext-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition bg-indigo-600 text-white shadow-sm";
+  const idleCls = "mp-ext-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition bg-white text-slate-600 border border-slate-200 hover:border-indigo-300 hover:text-indigo-700";
+  allowed.forEach((k) => {
+    const btn = document.getElementById(`mp-ext-tab-btn-${k}`);
+    if (btn) btn.className = k === _mpExtActiveTab ? activeCls : idleCls;
+    const panel = document.getElementById(`mp-ext-tab-${k}`);
+    if (panel) panel.classList.toggle("hidden", k !== _mpExtActiveTab);
+  });
+  const adminBtn = document.getElementById("mp-ext-tab-btn-admin");
+  if (adminBtn && !_mpIsAdmin()) adminBtn.className = "hidden";
+  if (_mpExtActiveTab === "mine") loadMyExternalRequests();
+  else if (_mpExtActiveTab === "admin") loadExternalAdminRequests();
+}
+window.switchExternalTab = switchExternalTab;
+
+function _mpExtRenderConfigBanner(cfg, fallback) {
+  const el = document.getElementById("mp-ext-config-banner");
+  if (!el) return;
+  const c = cfg || {};
+  if (c.configured && c.live_transport_enabled) {
+    el.innerHTML = `<div class="rounded-2xl border border-emerald-300/60 bg-emerald-50/70 p-4">
+      <p class="text-xs font-bold text-emerald-800">✅ SureGift integration active (${escapeHTML(c.environment || "live")})</p>
+      <p class="text-xs text-emerald-700 mt-1">External voucher requests will be fulfilled through the SureGift service.</p>
+    </div>`;
+    return;
+  }
+  const missing = Array.isArray(c.missing_configuration) && c.missing_configuration.length
+    ? `<p class="text-[11px] text-amber-700 mt-1">Missing configuration: <span class="font-bold">${escapeHTML(c.missing_configuration.join(", "))}</span></p>` : "";
+  el.innerHTML = `<div class="rounded-2xl border border-amber-300/60 bg-amber-50/70 p-4">
+    <p class="text-xs font-bold text-amber-800">⏳ SureGift fulfilment not yet enabled</p>
+    <p class="text-xs text-amber-700 mt-1">${escapeHTML(fallback || "You can still submit an external purchase request for cooperative review. No voucher can be generated until the official SureGift API documentation and credentials are supplied and the integration is verified.")}</p>
+    ${missing}
+  </div>`;
+}
+
+async function loadExternalMarket() {
+  switchExternalTab(_mpExtActiveTab);
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/external/config`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpExtConfig = data.suregift || null;
+    _mpExtRenderConfigBanner(_mpExtConfig);
+  } catch (err) {
+    console.error("External config load failed:", err);
+    _mpExtConfig = null;
+    _mpExtRenderConfigBanner(null);
+  }
+}
+window.loadExternalMarket = loadExternalMarket;
+
+async function submitExternalRequest() {
+  const errEl = document.getElementById("mp-ext-form-error");
+  const showErr = (m) => { if (errEl) { errEl.textContent = m; errEl.classList.remove("hidden"); } };
+  if (errEl) errEl.classList.add("hidden");
+  const amount = parseFloat((document.getElementById("mp-ext-amount") || {}).value);
+  const description = ((document.getElementById("mp-ext-description") || {}).value || "").trim();
+  if (!amount || amount <= 0) { showErr("Enter a positive amount."); return; }
+  if (description.length < 3) { showErr("Please describe the voucher/gift-card you need (minimum 3 characters)."); return; }
+  const payload = {
+    requested_amount: amount,
+    currency: ((document.getElementById("mp-ext-currency") || {}).value || "NGN"),
+    preferred_product: ((document.getElementById("mp-ext-product") || {}).value || "").trim() || null,
+    preferred_merchant: ((document.getElementById("mp-ext-merchant") || {}).value || "").trim() || null,
+    product_description: description,
+    quantity: parseInt((document.getElementById("mp-ext-quantity") || {}).value, 10) || 1,
+    purpose: ((document.getElementById("mp-ext-purpose") || {}).value || "").trim() || null,
+    additional_info: ((document.getElementById("mp-ext-additional") || {}).value || "").trim() || null,
+  };
+  const btn = document.getElementById("mp-ext-submit");
+  if (btn) { btn.disabled = true; btn.textContent = "Submitting…"; }
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/external/requests`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showErr(formatApiErrorMessage(data.detail, "Could not submit the request.")); return; }
+    showToast(data.message || "External purchase request submitted.", "success", 4000);
+    ["mp-ext-amount", "mp-ext-product", "mp-ext-merchant", "mp-ext-purpose", "mp-ext-description", "mp-ext-additional"].forEach((id) => {
+      const f = document.getElementById(id);
+      if (f) f.value = "";
+    });
+    const q = document.getElementById("mp-ext-quantity"); if (q) q.value = "1";
+    switchExternalTab("mine");
+  } catch (err) {
+    console.error("External request submit failed:", err);
+    showErr("Network error while submitting the request.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Submit Request"; }
+  }
+}
+window.submitExternalRequest = submitExternalRequest;
+
+async function loadMyExternalRequests() {
+  const list = document.getElementById("mp-ext-mine-list");
+  if (!list) return;
+  list.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading your external requests…</p>`;
+  const sel = document.getElementById("mp-ext-my-filter");
+  const params = new URLSearchParams();
+  if (sel && sel.value) params.set("status", sel.value);
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/external/requests?${params.toString()}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    _mpExtRenderMine(data.requests || []);
+  } catch (err) {
+    console.error("My external requests load failed:", err);
+    list.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load your external requests.</p>`;
+  }
+}
+window.loadMyExternalRequests = loadMyExternalRequests;
+
+function _mpExtRenderMine(rows) {
+  const list = document.getElementById("mp-ext-mine-list");
+  if (!list) return;
+  if (!rows.length) {
+    list.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">You have no external purchase requests yet.</p>`;
+    return;
+  }
+  list.innerHTML = rows.map((r) => _mpExtRequestCard(r, false)).join("");
+}
+
+function _mpExtRequestCard(r, isAdmin) {
+  const canCancel = !isAdmin && _MP_EXT_CANCELLABLE.includes(r.status);
+  const money = _mpExtMoney(r.requested_amount, r.currency);
+  const payable = r.payable_amount > 0 ? _mpExtMoney(r.payable_amount, r.currency) : null;
+  const v = r.voucher || null;
+  const meta = [];
+  if (r.approved_amount > 0) meta.push(`Approved: <strong>${_mpExtMoney(r.approved_amount, r.currency)}</strong>`);
+  if (r.commission_amount > 0) meta.push(`Commission (${parseFloat(r.commission_percent) || 0}%): <strong>${_mpExtMoney(r.commission_amount, r.currency)}</strong>`);
+  if (payable) meta.push(`Payable: <strong>${payable}</strong>`);
+  let voucherBlock = "";
+  if (v && (v.status === "GENERATED" || v.status === "DELIVERED")) {
+    voucherBlock = `<div class="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
+      <p class="text-[10px] font-black uppercase tracking-wider text-emerald-700">Voucher</p>
+      <div class="grid grid-cols-2 gap-2 mt-1">
+        <div><span class="text-[10px] text-slate-500 block">Code</span><span class="font-mono text-xs font-bold text-wmcNavy-950 break-all">${escapeHTML(v.voucher_code || "—")}</span></div>
+        <div><span class="text-[10px] text-slate-500 block">PIN</span><span class="font-mono text-xs font-bold text-wmcNavy-950 break-all">${escapeHTML(v.voucher_pin || "—")}</span></div>
+        ${v.voucher_serial ? `<div><span class="text-[10px] text-slate-500 block">Serial</span><span class="font-mono text-xs text-wmcNavy-950">${escapeHTML(v.voucher_serial)}</span></div>` : ""}
+        <div><span class="text-[10px] text-slate-500 block">Status</span><span class="text-xs font-bold text-wmcNavy-950">${escapeHTML(v.status)}</span></div>
+      </div>
+      ${v.redemption_instructions ? `<p class="text-[11px] text-slate-600 mt-2">${escapeHTML(v.redemption_instructions)}</p>` : ""}
+    </div>`;
+  }
+  const adminActions = isAdmin ? _mpExtAdminActions(r) : "";
+  return `
+    <div class="rounded-2xl border border-slate-200 p-4 hover:border-indigo-300 transition">
+      <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-mono text-[11px] font-bold text-slate-500">${escapeHTML(r.request_reference || "—")}</span>
+            ${_mpExtStatusBadge(r.status)}
+            ${_mpExtPaymentBadge(r.payment_status)}
+          </div>
+          <p class="font-black text-sm text-wmcNavy-950 mt-1 truncate">${escapeHTML(r.preferred_product || r.product_description || "External voucher")}${r.quantity > 1 ? ` <span class="text-slate-400 font-normal">× ${r.quantity}</span>` : ""}</p>
+          ${isAdmin ? `<p class="text-[11px] text-slate-500">👤 ${escapeHTML(r.member_name || "Member")}${r.member_code ? ` (${escapeHTML(r.member_code)})` : ""}</p>` : ""}
+          <p class="text-[11px] text-slate-500">${escapeHTML(r.purpose || r.product_description || "")}</p>
+          <p class="text-[10px] text-slate-400 mt-0.5">${r.created_at ? new Date(r.created_at).toLocaleString() : ""}</p>
+          ${r.decision_note ? `<p class="text-[10px] text-slate-500 mt-1">Note: ${escapeHTML(r.decision_note)}</p>` : ""}
+          ${r.failure_reason ? `<p class="text-[10px] text-rose-600 mt-1">Failure: ${escapeHTML(r.failure_reason)}</p>` : ""}
+          ${r.cancellation_reason ? `<p class="text-[10px] text-rose-600 mt-1">Cancellation: ${escapeHTML(r.cancellation_reason)}</p>` : ""}
+          ${voucherBlock}
+        </div>
+        <div class="sm:text-right shrink-0">
+          <p class="text-lg font-black text-wmcNavy-950">${money}</p>
+          ${meta.map((m) => `<p class="text-[11px] text-slate-500">${m}</p>`).join("")}
+          <div class="flex sm:justify-end flex-wrap gap-2 mt-2">
+            ${canCancel ? `<button type="button" onclick="cancelExternalRequest(${r.id})" class="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] transition">Cancel</button>` : ""}
+            ${adminActions}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function _mpExtAdminActions(r) {
+  const btns = [];
+  const btn = (action, label, cls) => `<button type="button" onclick="mpExternalAction(${r.id}, '${action}')" class="px-2.5 py-1.5 rounded-lg text-[10px] font-black ${cls}">${label}</button>`;
+  if (r.status === "REQUEST_SUBMITTED") btns.push(btn("review", "Review", "bg-sky-100 text-sky-800 hover:bg-sky-200"));
+  if (["REQUEST_SUBMITTED", "UNDER_REVIEW", "APPROVED", "AWAITING_PAYMENT"].includes(r.status)) {
+    btns.push(btn("approve", "Approve", "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"));
+    btns.push(btn("reject", "Reject", "bg-rose-100 text-rose-700 hover:bg-rose-200"));
+  }
+  if (["AWAITING_PAYMENT", "APPROVED", "PROCESSING_WITH_SUREGIFT"].includes(r.status) && r.payment_status !== "PAID") {
+    btns.push(btn("confirm-payment", "Confirm Payment", "bg-indigo-100 text-indigo-700 hover:bg-indigo-200"));
+  }
+  if (r.payment_status === "PAID" && !["VOUCHER_GENERATED", "VOUCHER_DELIVERED"].includes(r.status)) {
+    btns.push(btn("generate-voucher", "Generate Voucher", "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"));
+  }
+  if (["GENERATED", "DELIVERED"].includes((r.voucher || {}).status) && r.status !== "VOUCHER_DELIVERED") {
+    btns.push(btn("deliver-voucher", "Deliver", "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"));
+  }
+  if (["PROCESSING_WITH_SUREGIFT", "VOUCHER_GENERATED", "VOUCHER_DELIVERED"].includes(r.status)) {
+    btns.push(btn("reconcile", "Reconcile", "bg-slate-100 text-slate-700 hover:bg-slate-200"));
+  }
+  if (!["VOUCHER_DELIVERED", "REJECTED", "CANCELLED", "REFUNDED"].includes(r.status)) {
+    btns.push(btn("fail", "Fail", "bg-amber-100 text-amber-800 hover:bg-amber-200"));
+  }
+  if (r.payment_status === "PAID" && !["REFUNDED", "CANCELLED"].includes(r.status)) {
+    btns.push(btn("refund", "Refund", "bg-slate-200 text-slate-700 hover:bg-slate-300"));
+  }
+  return btns.join("");
+}
+
+async function loadExternalAdminRequests() {
+  const list = document.getElementById("mp-ext-admin-list");
+  if (!list) return;
+  if (!_mpIsAdmin()) { list.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Administrator access required.</p>`; return; }
+  list.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading external requests…</p>`;
+  const sel = document.getElementById("mp-ext-admin-filter");
+  const params = new URLSearchParams();
+  if (sel && sel.value) params.set("status", sel.value);
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/external/requests?${params.toString()}`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    if (data.suregift) { _mpExtConfig = data.suregift; _mpExtRenderConfigBanner(data.suregift); }
+    _mpExtRenderAdmin(data.requests || []);
+  } catch (err) {
+    console.error("Admin external requests load failed:", err);
+    list.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load external requests.</p>`;
+  }
+}
+window.loadExternalAdminRequests = loadExternalAdminRequests;
+
+function _mpExtRenderAdmin(rows) {
+  const list = document.getElementById("mp-ext-admin-list");
+  if (!list) return;
+  if (!rows.length) { list.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">No external requests match this filter.</p>`; return; }
+  list.innerHTML = rows.map((r) => _mpExtRequestCard(r, true)).join("");
+}
+
+async function cancelExternalRequest(requestId) {
+  if (!confirm("Cancel this external purchase request?")) return;
+  const reason = prompt("Reason for cancelling (optional):") || "Cancelled by member.";
+  await _mpExtCall(`${API_BASE_URL}/marketplace/external/requests/${requestId}/cancel`, { reason }, "Request cancelled.", loadMyExternalRequests);
+}
+window.cancelExternalRequest = cancelExternalRequest;
+
+async function mpExternalAction(requestId, action) {
+  const endpoints = {
+    review: "review", approve: "approve", reject: "reject", "confirm-payment": "confirm-payment",
+    "generate-voucher": "generate-voucher", "deliver-voucher": "deliver-voucher",
+    reconcile: "reconcile", fail: "fail", refund: "refund",
+  };
+  const labels = {
+    review: "Move this request to review?", approve: "Approve this external request?",
+    reject: "Reject this external request?", "confirm-payment": "Confirm the member's payment?",
+    "generate-voucher": "Request the voucher from SureGift now?",
+    "deliver-voucher": "Mark this voucher as delivered to the member?",
+    reconcile: "Reconcile this request against SureGift?", fail: "Mark this request as failed?",
+    refund: "Record a refund for this request?",
+  };
+  const ep = endpoints[action];
+  if (!ep) return;
+  if (!confirm(labels[action] || `${action} this request?`)) return;
+
+  const body = {};
+  if (action === "approve") {
+    const a = prompt("Approved amount (leave blank to use the requested amount):", "");
+    if (a && a.trim()) body.approved_amount = parseFloat(a);
+    if (body.approved_amount !== undefined && (!body.approved_amount || body.approved_amount <= 0)) {
+      showToast("The approved amount must be a positive number.", "warning", 3500); return;
+    }
+    const n = prompt("Approval note (optional):", "");
+    if (n && n.trim()) body.note = n.trim();
+  } else if (action === "reject") {
+    const n = prompt("Reason for rejection:", "Rejected by cooperative.");
+    if (n === null) return;
+    body.note = n || "Rejected by cooperative.";
+  } else if (action === "fail") {
+    const n = prompt("Reason for failure:", "Marked failed by administrator.");
+    if (n === null) return;
+    body.note = n || "Marked failed by administrator.";
+  } else if (action === "refund") {
+    const n = prompt("Refund note (optional):", "");
+    if (n && n.trim()) body.note = n.trim();
+  } else if (action === "review" || action === "confirm-payment" || action === "deliver-voucher") {
+    const n = prompt("Optional note (leave blank to skip):", "");
+    if (n && n.trim()) body.note = n.trim();
+  }
+
+  await _mpExtCall(
+    `${API_BASE_URL}/marketplace/admin/external/requests/${requestId}/${ep}`,
+    body,
+    null,
+    () => { loadExternalAdminRequests(); },
+    action,
+  );
+}
+window.mpExternalAction = mpExternalAction;
+
+async function _mpExtCall(url, body, successMsg, reload, action) {
+  try {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(formatApiErrorMessage(data.detail, "Action failed."), "error", 5000);
+      return;
+    }
+    // Voucher generation / reconciliation may legitimately return a non-SUCCESS
+    // provider status (e.g. NOT_CONFIGURED) — surface it honestly, never fake success.
+    if (action === "generate-voucher") {
+      if (data.voucher_generated) {
+        showToast(data.message || "Voucher generated.", "success", 4500);
+      } else {
+        showToast(data.message || "SureGift did not confirm a voucher; the request remains pending.", "warning", 6000);
+        if (data.config) { _mpExtConfig = data.config; _mpExtRenderConfigBanner(data.config); }
+      }
+    } else if (action === "reconcile") {
+      showToast(data.message || "Reconciliation completed.", data.reconciled ? "success" : "warning", 5000);
+    } else {
+      showToast((data && data.message) || successMsg || "Done.", "success", 3500);
+    }
+    if (typeof reload === "function") reload();
+  } catch (err) {
+    console.error("External market action failed:", err);
+    showToast("Network error while performing the action.", "error", 3000);
+  }
+}
+
+// ============================================================================
+// STAGE 8 — ADMINISTRATION, ANALYTICS/REPORTS & RECONCILIATION (spec §16/§29)
+// Listing moderation, category management, analytics reports and financial
+// reconciliation. Every endpoint is admin-gated server-side; report reads are
+// read-only and never mutate data.
+// ============================================================================
+
+const _MP_LISTING_STATUS_LABELS = {
+  DRAFT: "Draft",
+  PENDING_APPROVAL: "Pending Approval",
+  PUBLISHED: "Published",
+  UNPUBLISHED: "Unpublished",
+  ARCHIVED: "Archived",
+};
+
+function _mpListingStatusBadge(status) {
+  const map = {
+    DRAFT: "bg-slate-100 text-slate-600",
+    PENDING_APPROVAL: "bg-amber-100 text-amber-800",
+    PUBLISHED: "bg-emerald-100 text-emerald-700",
+    UNPUBLISHED: "bg-rose-100 text-rose-700",
+    ARCHIVED: "bg-slate-200 text-slate-600",
+  };
+  const cls = map[status] || "bg-slate-100 text-slate-600";
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-black ${cls}">${escapeHTML(_MP_LISTING_STATUS_LABELS[status] || status || "—")}</span>`;
+}
+
+async function _mpFetchJson(path) {
+  const res = await fetch(`${API_BASE_URL}${path}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(formatApiErrorMessage(data.detail, "Request failed."));
+  return data;
+}
+
+// ---- Listing moderation (spec §16) -----------------------------------------
+
+async function loadMarketplaceAdminListings() {
+  const list = document.getElementById("mp-admin-listings");
+  if (!list || !_mpIsAdmin()) return;
+  list.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading listings…</p>`;
+  const params = new URLSearchParams();
+  const q = ((document.getElementById("mp-admin-listings-q") || {}).value || "").trim();
+  const status = (document.getElementById("mp-admin-listings-filter") || {}).value || "";
+  if (q) params.set("q", q);
+  if (status) params.set("status", status);
+  try {
+    const data = await _mpFetchJson(`/marketplace/admin/listings?${params.toString()}`);
+    _mpRenderAdminListings(data.listings || []);
+    loadMarketplaceAdminCategories();
+  } catch (err) {
+    console.error("Admin listings load failed:", err);
+    list.innerHTML = `<p class="text-xs text-rose-500 py-6 text-center">Could not load listings.</p>`;
+  }
+}
+window.loadMarketplaceAdminListings = loadMarketplaceAdminListings;
+
+function _mpRenderAdminListings(listings) {
+  const el = document.getElementById("mp-admin-listings");
+  if (!el) return;
+  if (!listings || listings.length === 0) {
+    el.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">No listings match the current filters.</p>`;
+    return;
+  }
+  el.innerHTML = listings.map((l) => {
+    const img = Array.isArray(l.images) && l.images[0]
+      ? `<img src="${escapeHTML(l.images[0])}" class="w-14 h-14 rounded-xl object-cover border border-slate-200" alt="">`
+      : `<div class="w-14 h-14 rounded-xl bg-slate-100 flex items-center justify-center text-xl">📦</div>`;
+    const canApprove = l.listing_status !== "PUBLISHED";
+    const canReject = l.listing_status === "PENDING_APPROVAL" || l.listing_status === "PUBLISHED";
+    const canRemove = l.listing_status !== "ARCHIVED";
+    return `
+      <div class="flex flex-col sm:flex-row sm:items-center gap-3 p-3 rounded-2xl border border-slate-200 bg-white">
+        ${img}
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h4 class="text-xs font-bold text-wmcNavy-950 truncate">${escapeHTML(l.title || "Untitled listing")}</h4>
+            ${_mpListingStatusBadge(l.listing_status)}
+          </div>
+          <p class="text-[10px] text-slate-400 truncate mt-0.5">🏪 ${escapeHTML(l.store_name || "—")} · ${escapeHTML(l.category_name || "Uncategorised")} · Stock ${l.stock_quantity ?? 0}</p>
+          <p class="text-xs font-black text-wmcNavy-950 mt-1">${formatNaira(l.price)}</p>
+        </div>
+        <div class="flex items-center gap-2 flex-wrap">
+          ${canApprove ? `<button type="button" onclick="mpApproveListing(${l.id})" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-black hover:bg-emerald-500 transition">Approve</button>` : ""}
+          ${canReject ? `<button type="button" onclick="mpRejectListing(${l.id})" class="px-3 py-1.5 rounded-lg bg-amber-500 text-white text-[11px] font-black hover:bg-amber-400 transition">Reject</button>` : ""}
+          ${canRemove ? `<button type="button" onclick="mpRemoveListing(${l.id})" class="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-black hover:bg-rose-500 transition">Remove</button>` : ""}
+        </div>
+      </div>`;
+  }).join("");
+}
+
+async function _mpModerateListing(productId, action) {
+  const labels = { approve: "approve", reject: "reject", remove: "remove" };
+  const verb = labels[action] || action;
+  const note = prompt(`Optional note to the seller for this ${verb} action:`) || null;
+  if (action === "remove" && !confirm("Remove (archive) this listing from the catalogue? It is retained for records.")) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/listings/${productId}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(note ? { note } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(formatApiErrorMessage(data.detail, "Action failed."), "error", 5000); return; }
+    showToast(data.message || `Listing ${verb}d.`, "success", 3500);
+    loadMarketplaceAdminListings();
+  } catch (err) {
+    console.error("Listing moderation failed:", err);
+    showToast("Network error while moderating the listing.", "error", 3000);
+  }
+}
+function mpApproveListing(id) { return _mpModerateListing(id, "approve"); }
+function mpRejectListing(id) { return _mpModerateListing(id, "reject"); }
+function mpRemoveListing(id) { return _mpModerateListing(id, "remove"); }
+window.mpApproveListing = mpApproveListing;
+window.mpRejectListing = mpRejectListing;
+window.mpRemoveListing = mpRemoveListing;
+
+// ---- Category management (spec §16) ----------------------------------------
+
+async function loadMarketplaceAdminCategories() {
+  if (!_mpIsAdmin()) return;
+  try {
+    const data = await _mpFetchJson("/marketplace/admin/categories");
+    _mpRenderProductCategories(data.product_categories || []);
+    _mpRenderStoreCategories(data.store_categories || []);
+  } catch (err) {
+    console.error("Admin categories load failed:", err);
+  }
+}
+window.loadMarketplaceAdminCategories = loadMarketplaceAdminCategories;
+
+function _mpRenderProductCategories(cats) {
+  const list = Array.isArray(cats) ? cats : [];
+  const parentSel = document.getElementById("mp-cat-new-parent");
+  if (parentSel) {
+    const tops = list.filter((c) => !c.parent_id);
+    parentSel.innerHTML = `<option value="">Top-level category</option>` +
+      tops.map((c) => `<option value="${c.id}">${escapeHTML(c.name)}</option>`).join("");
+  }
+  const el = document.getElementById("mp-admin-product-categories");
+  if (!el) return;
+  if (list.length === 0) {
+    el.innerHTML = `<p class="text-xs text-slate-400 py-4 text-center">No product categories yet.</p>`;
+    return;
+  }
+  const byId = {};
+  list.forEach((c) => { byId[c.id] = c.name; });
+  el.innerHTML = list.map((c) => {
+    const active = c.is_active !== false;
+    const parent = c.parent_id ? (byId[c.parent_id] || `#${c.parent_id}`) : "Top-level";
+    return `
+      <div class="flex items-center gap-3 p-2.5 rounded-xl border ${active ? "border-slate-200 bg-white" : "border-slate-200 bg-slate-50"}">
+        <div class="flex-1 min-w-0">
+          <p class="text-xs font-bold text-wmcNavy-950 truncate">${c.parent_id ? "↳ " : ""}${escapeHTML(c.name)}${active ? "" : ` <span class="text-[9px] font-black text-slate-400">INACTIVE</span>`}</p>
+          <p class="text-[10px] text-slate-400 truncate">${escapeHTML(parent)}${c.listing_type ? ` · ${escapeHTML(c.listing_type)}` : ""} · ${c.listing_count ?? 0} listing(s)</p>
+        </div>
+        <button type="button" onclick="mpToggleProductCategory(${c.id})" class="px-3 py-1.5 rounded-lg text-[11px] font-black ${active ? "bg-slate-100 text-slate-600 hover:bg-slate-200" : "bg-emerald-600 text-white hover:bg-emerald-500"} transition">${active ? "Deactivate" : "Activate"}</button>
+      </div>`;
+  }).join("");
+}
+
+async function mpCreateProductCategory() {
+  const name = ((document.getElementById("mp-cat-new-name") || {}).value || "").trim();
+  if (name.length < 2) { showToast("Enter a category name (minimum 2 characters).", "error", 3500); return; }
+  const parentVal = (document.getElementById("mp-cat-new-parent") || {}).value || "";
+  const typeVal = (document.getElementById("mp-cat-new-type") || {}).value || "";
+  const payload = { name };
+  if (parentVal) payload.parent_id = parseInt(parentVal, 10);
+  if (typeVal) payload.listing_type = typeVal;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/product-categories`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(formatApiErrorMessage(data.detail, "Could not create the category."), "error", 5000); return; }
+    showToast(data.message || "Product category created.", "success", 3500);
+    const n = document.getElementById("mp-cat-new-name"); if (n) n.value = "";
+    loadMarketplaceAdminCategories();
+  } catch (err) {
+    console.error("Create product category failed:", err);
+    showToast("Network error while creating the category.", "error", 3000);
+  }
+}
+window.mpCreateProductCategory = mpCreateProductCategory;
+
+async function mpToggleProductCategory(categoryId) {
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/product-categories/${categoryId}/toggle`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(formatApiErrorMessage(data.detail, "Could not update the category."), "error", 5000); return; }
+    showToast(`Category ${data.is_active ? "activated" : "deactivated"}.`, "success", 3000);
+    loadMarketplaceAdminCategories();
+  } catch (err) {
+    console.error("Toggle product category failed:", err);
+    showToast("Network error while updating the category.", "error", 3000);
+  }
+}
+window.mpToggleProductCategory = mpToggleProductCategory;
+
+function _mpRenderStoreCategories(cats) {
+  const list = Array.isArray(cats) ? cats : [];
+  const el = document.getElementById("mp-admin-store-categories");
+  if (!el) return;
+  if (list.length === 0) {
+    el.innerHTML = `<p class="text-xs text-slate-400 py-4 text-center">No store categories yet.</p>`;
+    return;
+  }
+  el.innerHTML = list.map((c) => {
+    const active = c.is_active !== false;
+    return `
+      <div class="flex items-center gap-3 p-2.5 rounded-xl border ${active ? "border-slate-200 bg-white" : "border-slate-200 bg-slate-50"}">
+        <div class="flex-1 min-w-0">
+          <p class="text-xs font-bold text-wmcNavy-950 truncate">${escapeHTML(c.name)}${active ? "" : ` <span class="text-[9px] font-black text-slate-400">INACTIVE</span>`}</p>
+          <p class="text-[10px] text-slate-400 truncate">${escapeHTML(c.description || "No description")} · ${c.store_count ?? 0} store(s)</p>
+        </div>
+        <button type="button" onclick="mpToggleStoreCategory(${c.id})" class="px-3 py-1.5 rounded-lg text-[11px] font-black ${active ? "bg-slate-100 text-slate-600 hover:bg-slate-200" : "bg-emerald-600 text-white hover:bg-emerald-500"} transition">${active ? "Deactivate" : "Activate"}</button>
+      </div>`;
+  }).join("");
+}
+
+async function mpCreateStoreCategory() {
+  const name = ((document.getElementById("mp-scat-new-name") || {}).value || "").trim();
+  if (name.length < 2) { showToast("Enter a store category name (minimum 2 characters).", "error", 3500); return; }
+  const description = ((document.getElementById("mp-scat-new-desc") || {}).value || "").trim() || null;
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/store-categories`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, description }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(formatApiErrorMessage(data.detail, "Could not create the store category."), "error", 5000); return; }
+    showToast(data.message || "Store category created.", "success", 3500);
+    const n = document.getElementById("mp-scat-new-name"); if (n) n.value = "";
+    const d = document.getElementById("mp-scat-new-desc"); if (d) d.value = "";
+    loadMarketplaceAdminCategories();
+  } catch (err) {
+    console.error("Create store category failed:", err);
+    showToast("Network error while creating the store category.", "error", 3000);
+  }
+}
+window.mpCreateStoreCategory = mpCreateStoreCategory;
+
+async function mpToggleStoreCategory(categoryId) {
+  try {
+    const res = await fetch(`${API_BASE_URL}/marketplace/admin/store-categories/${categoryId}/toggle`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { showToast(formatApiErrorMessage(data.detail, "Could not update the store category."), "error", 5000); return; }
+    showToast(`Store category ${data.is_active ? "activated" : "deactivated"}.`, "success", 3000);
+    loadMarketplaceAdminCategories();
+  } catch (err) {
+    console.error("Toggle store category failed:", err);
+    showToast("Network error while updating the store category.", "error", 3000);
+  }
+}
+window.mpToggleStoreCategory = mpToggleStoreCategory;
+
+// ---- Analytics & reports (spec §16/§31) ------------------------------------
+
+function _mpStatCard(label, value, sub) {
+  return `<div class="rounded-2xl border border-slate-200 bg-white p-3">
+    <p class="text-[10px] font-black uppercase tracking-wider text-slate-400">${escapeHTML(label)}</p>
+    <p class="text-lg font-black text-wmcNavy-950 mt-0.5">${value}</p>
+    ${sub ? `<p class="text-[10px] text-slate-400 mt-0.5">${sub}</p>` : ""}
+  </div>`;
+}
+
+function _mpStatusBreakdown(byStatus) {
+  if (!Array.isArray(byStatus) || byStatus.length === 0) return "";
+  return byStatus.map((r) => `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 text-slate-600 mr-1">${escapeHTML(r.status || "—")} ${r.count}</span>`).join("");
+}
+
+async function loadMarketplaceReports() {
+  if (!_mpIsAdmin()) return;
+  const summaryEl = document.getElementById("mp-report-summary");
+  if (summaryEl) summaryEl.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Loading reports…</p>`;
+  try {
+    _mpRenderReportSummary(await _mpFetchJson("/marketplace/admin/reports/summary"));
+  } catch (err) {
+    console.error("Report summary failed:", err);
+    if (summaryEl) summaryEl.innerHTML = `<p class="text-xs text-rose-500 py-4 text-center">Could not load the summary.</p>`;
+  }
+  try {
+    _mpRenderReportReconciliation(await _mpFetchJson("/marketplace/admin/reports/reconciliation"));
+  } catch (err) {
+    console.error("Report reconciliation failed:", err);
+    const el = document.getElementById("mp-report-reconciliation");
+    if (el) el.innerHTML = `<p class="text-xs text-rose-500 py-4 text-center">Could not load reconciliation.</p>`;
+  }
+  try {
+    const sellers = await _mpFetchJson("/marketplace/admin/reports/seller-performance");
+    _mpRenderReportSellers(sellers.sellers || []);
+  } catch (err) { console.error("Report sellers failed:", err); }
+  try {
+    const products = await _mpFetchJson("/marketplace/admin/reports/product-performance");
+    _mpRenderReportProducts(products.products || []);
+  } catch (err) { console.error("Report products failed:", err); }
+  loadMarketplaceReportTransactions();
+}
+window.loadMarketplaceReports = loadMarketplaceReports;
+
+function _mpRenderReportSummary(s) {
+  const el = document.getElementById("mp-report-summary");
+  if (!el) return;
+  const g = s || {};
+  const stores = g.stores || {};
+  const listings = g.listings || {};
+  const orders = g.orders || {};
+  const financing = g.financing || {};
+  const deliveries = g.deliveries || {};
+  const settlements = g.settlements || {};
+  const disputes = g.disputes || {};
+  const external = g.external_requests || {};
+  el.innerHTML = `
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      ${_mpStatCard("Stores", stores.total ?? 0, _mpStatusBreakdown(stores.by_status))}
+      ${_mpStatCard("Listings", listings.total ?? 0, _mpStatusBreakdown(listings.by_status))}
+      ${_mpStatCard("Orders", orders.total ?? 0, `GMV ${formatNaira(orders.gmv || 0)}`)}
+      ${_mpStatCard("Financing", financing.total ?? 0, `Requested ${formatNaira(financing.amount_requested || 0)}`)}
+      ${_mpStatCard("Deliveries", deliveries.total ?? 0, _mpStatusBreakdown(deliveries.by_status))}
+      ${_mpStatCard("Settlements", settlements.total ?? 0, `Net settled ${formatNaira(settlements.settled_net || 0)}`)}
+      ${_mpStatCard("Disputes", disputes.total ?? 0, _mpStatusBreakdown(disputes.by_status))}
+      ${_mpStatCard("External Requests", external.total ?? 0, `Requested ${formatNaira(external.amount_requested || 0)}`)}
+    </div>
+    <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+      <p class="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2">Settled financial totals</p>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+        <p class="text-slate-600">Settled gross: <span class="font-black text-wmcNavy-950">${formatNaira(settlements.settled_gross || 0)}</span></p>
+        <p class="text-slate-600">Commission: <span class="font-black text-wmcNavy-950">${formatNaira(settlements.settled_commission || 0)}</span></p>
+        <p class="text-slate-600">Settled net: <span class="font-black text-wmcNavy-950">${formatNaira(settlements.settled_net || 0)}</span></p>
+      </div>
+    </div>`;
+}
+
+function _mpRenderReportReconciliation(r) {
+  const el = document.getElementById("mp-report-reconciliation");
+  if (!el) return;
+  const d = r || {};
+  const settlements = d.settlements || {};
+  const settled = d.settled || {};
+  const ledger = d.ledger || {};
+  const exceptions = d.exceptions || {};
+  const reconciled = Boolean(d.reconciled);
+  const banner = reconciled
+    ? `<div class="rounded-2xl border border-emerald-300/60 bg-emerald-50/70 p-3"><p class="text-xs font-bold text-emerald-800">✅ Reconciled — settlement records and posted GL entries agree.</p></div>`
+    : `<div class="rounded-2xl border border-amber-300/60 bg-amber-50/70 p-3"><p class="text-xs font-bold text-amber-800">⚠️ Exceptions detected — review the figures below.</p></div>`;
+  const flag = (n) => (n ? "text-rose-600" : "text-emerald-700");
+  el.innerHTML = `
+    ${banner}
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      ${_mpStatCard("Settlement records", settlements.total_count ?? 0, `Gross ${formatNaira(settlements.gross || 0)}`)}
+      ${_mpStatCard("Settled", settled.count ?? 0, `Net ${formatNaira(settled.net || 0)}`)}
+      ${_mpStatCard("GL entries", ledger.entries ?? 0, `Dr ${formatNaira(ledger.total_debit || 0)}`)}
+      ${_mpStatCard("GL difference", formatNaira(ledger.difference || 0), `Cr ${formatNaira(ledger.total_credit || 0)}`)}
+    </div>
+    <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+      <p class="text-slate-600">Unbalanced journal entries: <span class="font-black ${flag(exceptions.unbalanced_journal_entries)}">${exceptions.unbalanced_journal_entries ?? 0}</span></p>
+      <p class="text-slate-600">Settled without journal entry: <span class="font-black ${flag(exceptions.settled_without_journal)}">${exceptions.settled_without_journal ?? 0}</span></p>
+      <p class="text-slate-600">Amount mismatches (net + commission + charges ≠ gross): <span class="font-black ${flag(exceptions.amount_mismatches)}">${exceptions.amount_mismatches ?? 0}</span></p>
+    </div>`;
+}
+
+function _mpRenderReportSellers(sellers) {
+  const el = document.getElementById("mp-report-sellers");
+  if (!el) return;
+  if (!sellers || sellers.length === 0) {
+    el.innerHTML = `<p class="text-xs text-slate-400 py-4 text-center">No seller activity yet.</p>`;
+    return;
+  }
+  el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left text-xs">
+    <thead><tr class="text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-200">
+      <th class="py-2 pr-2">Store</th><th class="py-2 px-2">Listings</th><th class="py-2 px-2">Orders</th><th class="py-2 px-2">Completed</th><th class="py-2 px-2">Gross sales</th><th class="py-2 pl-2">Settled net</th>
+    </tr></thead>
+    <tbody>${sellers.map((s) => `<tr class="border-b border-slate-100">
+      <td class="py-2 pr-2 font-bold text-wmcNavy-950">${escapeHTML(s.store_name || "—")}<span class="block text-[10px] font-normal text-slate-400">${escapeHTML(s.store_status || "")}</span></td>
+      <td class="py-2 px-2">${s.listings ?? 0} <span class="text-slate-400">(${s.published ?? 0} live)</span></td>
+      <td class="py-2 px-2">${s.orders ?? 0}</td>
+      <td class="py-2 px-2">${s.completed_orders ?? 0}</td>
+      <td class="py-2 px-2 font-bold">${formatNaira(s.gross_sales || 0)}</td>
+      <td class="py-2 pl-2 font-bold">${formatNaira(s.settled_net || 0)}</td>
+    </tr>`).join("")}</tbody></table></div>`;
+}
+
+function _mpRenderReportProducts(products) {
+  const el = document.getElementById("mp-report-products");
+  if (!el) return;
+  if (!products || products.length === 0) {
+    el.innerHTML = `<p class="text-xs text-slate-400 py-4 text-center">No product activity yet.</p>`;
+    return;
+  }
+  el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left text-xs">
+    <thead><tr class="text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-200">
+      <th class="py-2 pr-2">Product</th><th class="py-2 px-2">Status</th><th class="py-2 px-2">Units sold</th><th class="py-2 px-2">Revenue</th><th class="py-2 pl-2">Rating</th>
+    </tr></thead>
+    <tbody>${products.map((p) => `<tr class="border-b border-slate-100">
+      <td class="py-2 pr-2 font-bold text-wmcNavy-950">${escapeHTML(p.product_title || "—")}<span class="block text-[10px] font-normal text-slate-400">${escapeHTML(p.store_name || "")}</span></td>
+      <td class="py-2 px-2">${_mpListingStatusBadge(p.listing_status)}</td>
+      <td class="py-2 px-2">${p.units_sold ?? 0}</td>
+      <td class="py-2 px-2 font-bold">${formatNaira(p.revenue || 0)}</td>
+      <td class="py-2 pl-2">${(p.review_count || 0) > 0 ? `⭐ ${(p.avg_rating || 0).toFixed(2)} (${p.review_count})` : "—"}</td>
+    </tr>`).join("")}</tbody></table></div>`;
+}
+
+async function loadMarketplaceReportTransactions() {
+  const el = document.getElementById("mp-report-transactions");
+  if (!el) return;
+  el.innerHTML = `<p class="text-xs text-slate-400 py-4 text-center">Loading transactions…</p>`;
+  const type = (document.getElementById("mp-report-txn-type") || {}).value || "ALL";
+  const days = (document.getElementById("mp-report-txn-days") || {}).value || "30";
+  const params = new URLSearchParams({ type, days });
+  try {
+    const data = await _mpFetchJson(`/marketplace/admin/reports/transactions?${params.toString()}`);
+    _mpRenderReportTransactions(data.transactions || []);
+  } catch (err) {
+    console.error("Transaction report failed:", err);
+    el.innerHTML = `<p class="text-xs text-rose-500 py-4 text-center">Could not load transactions.</p>`;
+  }
+}
+window.loadMarketplaceReportTransactions = loadMarketplaceReportTransactions;
+
+function _mpRenderReportTransactions(rows) {
+  const el = document.getElementById("mp-report-transactions");
+  if (!el) return;
+  if (!rows || rows.length === 0) {
+    el.innerHTML = `<p class="text-xs text-slate-400 py-4 text-center">No transactions in the selected window.</p>`;
+    return;
+  }
+  const typeCls = {
+    ORDER: "bg-indigo-100 text-indigo-700",
+    FINANCING: "bg-sky-100 text-sky-700",
+    SETTLEMENT: "bg-emerald-100 text-emerald-700",
+    EXTERNAL: "bg-amber-100 text-amber-800",
+  };
+  el.innerHTML = `<div class="overflow-x-auto"><table class="w-full text-left text-xs">
+    <thead><tr class="text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-200">
+      <th class="py-2 pr-2">Reference</th><th class="py-2 px-2">Type</th><th class="py-2 px-2">Party</th><th class="py-2 px-2">Status</th><th class="py-2 px-2">Amount</th><th class="py-2 pl-2">Date</th>
+    </tr></thead>
+    <tbody>${rows.map((r) => `<tr class="border-b border-slate-100">
+      <td class="py-2 pr-2 font-mono text-[10px] text-wmcNavy-950">${escapeHTML(r.reference || "—")}</td>
+      <td class="py-2 px-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-black ${typeCls[r.type] || "bg-slate-100 text-slate-600"}">${escapeHTML(r.type || "—")}</span></td>
+      <td class="py-2 px-2">${escapeHTML(r.store_name || r.member_name || "—")}</td>
+      <td class="py-2 px-2">${escapeHTML(r.status || "—")}</td>
+      <td class="py-2 px-2 font-bold">${formatNaira(r.amount || 0)}</td>
+      <td class="py-2 pl-2 text-slate-400">${r.created_at ? escapeHTML(String(r.created_at).slice(0, 10)) : "—"}</td>
+    </tr>`).join("")}</tbody></table></div>`;
+}
 
 function addGuarantorRow(defaultId = "", defaultAmount = "") {
   const container = document.getElementById("loan-guarantors-container");
@@ -13559,6 +17138,7 @@ window.loadMemberAdministrativeLedgers = loadMemberAdministrativeLedgers;
 // 1. Dynamic Shortcuts & Favorites
 const AVAILABLE_SHORTCUTS = [
   { id: "dues", icon: "💳", label: "Dues & Payments", route: "dues" },
+  { id: "marketplace", icon: "🛒", label: "CO-CARE Marketplace", route: "marketplace" },
   { id: "health", icon: "🩺", label: "Financial Health", route: "health" },
   { id: "loans", icon: "🤝", label: "Apply for Loan", route: "loans" },
   { id: "targets", icon: "🎯", label: "Target Savings", route: "targets" },

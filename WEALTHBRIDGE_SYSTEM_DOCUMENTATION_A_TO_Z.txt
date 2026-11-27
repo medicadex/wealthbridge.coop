@@ -373,13 +373,15 @@ and qualification statuses have been harmonized throughout the database layer:
 - Benefit Qualification: is_minimum_met and enefits_qualified are automatically
   derived as (units_held >= 5) whenever paid_up_amount changes.
 - Operations Updated:
-  * everse_transaction: Reversing a share transaction dynamically recalculates units
+  * 
+everse_transaction: Reversing a share transaction dynamically recalculates units
     and qualification flags from the updated paid_up_amount.
   * Transaction Modifications: Quantity and amount edits preserve the fractional equity
     invariant and recalculate holding units without drift.
   * erify_manual_bank_payment: Verified deposits accumulate paid_up_amount and
     synchronize units_held and qualification status.
-  * edistribute_remittance: Reallocations between ledger accounts recalculate
+  * 
+edistribute_remittance: Reallocations between ledger accounts recalculate
     units_held and qualification flags from net paid_up_amount.
   * process_simplified_remittance: Fractional remittances accumulate to paid_up_amount
     and derive integer units_held.
@@ -553,3 +555,1275 @@ SECTION 20: NOVEMBER 24-25, 2026 ENHANCEMENTS & ACCOUNTING CHANGELOG
   * Loan Appeals Desk Fix: Resolved wrapper-object parsing mismatch in
     `loadExecutiveLoanAppeals()`.
 ================================================================================
+
+
+================================================================================
+SECTION 21: CO-CARE MARKETPLACE — STAGE 1 (FOUNDATION)
+================================================================================
+Date Implemented: 2026-11-26
+Scope: Marketplace Foundation (spec Stage 1). Build is stage-by-stage; later
+stages are not yet implemented. Branding retained as "CO-CARE Marketplace".
+
+OBJECTIVE
+---------
+Introduce a Marketplace module inside the existing Wealthbridge platform WITHOUT
+building an isolated application. It reuses existing member authentication,
+RBAC permissions and the existing PostgreSQL database engine. No existing
+production data or workflows were modified.
+
+NEW FILES
+---------
+- `marketplace_api.py`
+  Factory `build_marketplace_router(db, get_current_user)` returns a FastAPI
+  APIRouter (prefix `/api/marketplace`) so the Marketplace inherits the platform's
+  bearer-token session handling. Endpoints:
+    * GET /api/marketplace/health  — diagnostic (no auth); reports store/product counts.
+    * GET /api/marketplace/landing — auth; returns the Internal Market and External
+      Market sections, featured/recent catalogue rows (real DB data only, no mock
+      data), categories, and live store/listing counts.
+    * GET /api/marketplace/me      — auth; returns the signed-in member's marketplace
+      context and whether they already own a store (enforces one-store-per-member).
+  Catalogue reads are defensive: an empty/legacy `marketplace_*` schema yields empty
+  lists rather than errors.
+
+MODIFIED FILES
+--------------
+- `wbmf_api.py`
+  Mounts the Marketplace router via `app.include_router(...)` immediately before the
+  catch-all static-file mount so `/api/marketplace/*` resolves. Reuses the shared
+  `db` instance and the existing `get_current_user` dependency.
+
+- `index.html`
+  * Sidebar (Member Services): new link `#/marketplace` (`sidebar-link-marketplace`).
+  * Mobile drawer (member nav): new "CO-CARE Marketplace" entry.
+  * New workspace page `#page-marketplace` containing the Marketplace hero (brand,
+    live stats, "Open in New Window", shortcut button), the Internal/External Market
+    section switcher, and the Internal Market sub-navigation (Browse Products, Browse
+    Stores, My Store, My Purchases, Seller Dashboard, Orders) with informative empty
+    states. External Market shows an "not yet enabled" notice (SureGift pending).
+  * New modal `#modal-marketplace-hotkey` for configuring the keyboard shortcut.
+
+- `app.js`
+  * Route `marketplace` added to `VALID_ROUTES`, page toggling, header breadcrumb
+    map, sidebar-active highlighting, and `handleRoute()` data hydration.
+  * Dashboard shortcut "CO-CARE Marketplace" added to `AVAILABLE_SHORTCUTS`.
+  * Marketplace module: `loadMarketplaceLanding()`, `loadMarketplaceMe()`,
+    `switchMarketplaceSection()`, `switchMarketplaceTab()`, `openMarketplaceNewWindow()`.
+  * Configurable keyboard shortcut (default `Ctrl+Shift+M`, stored in localStorage
+    key `wmc_marketplace_hotkey`) via `initMarketplaceHotkey()` + hotkey modal
+    handlers (`openMarketplaceHotkeyModal`, `captureMarketplaceHotkey`,
+    `saveMarketplaceHotkey`, `resetMarketplaceHotkey`). The shortcut is ignored
+    while typing in a form field.
+  * `redirectToMarketplacePortal()` now navigates to the real `#/marketplace` route
+    (used by the General Purchase Loan flow per spec §2B).
+
+ACCESS CONTROL
+--------------
+- Server-side: `/api/marketplace/*` requires authentication; access granted with the
+  existing `view_marketplace` permission or an executive/super-admin account.
+- The route guard keeps `marketplace` browsable by members (not force-redirected to
+  the Executive console), so executives and members can both use it.
+
+SAFEGUARDS OBSERVED
+-------------------
+- No production data inserted or modified; no existing table altered this stage.
+- No existing loan product, approval workflow or financial posting changed.
+- External Market is informational only (no SureGift calls, no fabricated vouchers).
+- No live endpoints/credentials invented.
+
+NEXT STAGES (NOT YET IMPLEMENTED)
+---------------------------------
+Stage 2 (stores) through Stage 8 (admin/reporting/SureGift) remain pending and will
+be delivered incrementally with approval between stages, against the local sandbox
+PostgreSQL database.
+================================================================================
+
+
+SECTION 22: CO-CARE MARKETPLACE — STAGE 2 (INTERNAL MARKET STORES)
+================================================================================
+Date Implemented: 2026-11-26
+Scope: Internal Market store lifecycle (spec Stage 2). Build remains stage-by-stage;
+later stages are not yet implemented. Branding retained as "CO-CARE Marketplace".
+
+OBJECTIVE
+---------
+Allow each member to operate ONE store (one-store-per-member), submit it for
+administrative approval, and have administrators review / approve / reject /
+suspend / reactivate / close stores. This EXTENDS the existing `marketplace_merchants`
+table rather than replacing it, preserving any existing data and workflows.
+
+DATABASE CHANGES (REVERSIBLE MIGRATION)
+---------------------------------------
+- NEW FILE `migrations/migrate_marketplace_stores.py`
+  Reversible migration using the project's standard pattern (`UP_STATEMENTS` /
+  `DOWN_STATEMENTS` + `migrate(direction, allow_remote)`). Refuses to run against a
+  non-local host unless `--remote` is passed; connects via
+  `WealthbridgeDB._parse_pg_creds()`. Applied to the local sandbox only.
+
+  ALTER `public.marketplace_merchants` (adds columns):
+    store_description, logo_url, contact_phone, contact_email, store_location,
+    approved_by, approved_at, approval_note, updated_at.
+  Widened the `status` CHECK constraint to:
+    ('PENDING_APPROVAL','APPROVED','SUSPENDED','CLOSED','REJECTED').
+  Note: `member_id` already carried a UNIQUE constraint, which enforces the
+  one-store-per-member rule at the database level.
+
+  NEW TABLE `public.marketplace_store_categories` — seeded with 13 categories.
+  NEW TABLE `public.marketplace_store_status_history` — audit trail of every store
+  status transition (previous status, new status, actor, note, timestamp).
+  RLS parity applied to both new tables (matching existing marketplace tables).
+
+  Verified on local sandbox: all statements applied OK, 13 categories seeded,
+  both new tables present, new columns present on `marketplace_merchants`.
+
+BACKEND CHANGES
+---------------
+- MODIFIED `marketplace_api.py` (router `build_marketplace_router`)
+  Added module helpers `_one()`, `_write()` (issues the write and returns
+  `lastrowid`), `_is_marketplace_admin()`, and Pydantic models
+  `StoreUpsertRequest` / `StoreDecisionRequest`. Stage 2 endpoints (13 new, 16 total):
+
+    GET  /api/marketplace/store-categories          — active categories for selects.
+    GET  /api/marketplace/stores                    — public store directory
+                                                      (search + category filter).
+    GET  /api/marketplace/stores/{store_id}         — store detail (products later).
+    GET  /api/marketplace/my-store                  — the caller's own store (if any).
+    POST /api/marketplace/my-store                  — create store (enforces
+                                                      one-store-per-member -> 409).
+                                                      Created as PENDING_APPROVAL.
+    PUT  /api/marketplace/my-store                  — edit own store; re-submits for
+                                                      approval when applicable.
+    POST /api/marketplace/my-store/close            — owner closes own store.
+    GET  /api/marketplace/admin/stores              — admin list (status filter).
+    POST /api/marketplace/admin/stores/{id}/approve
+    POST /api/marketplace/admin/stores/{id}/reject
+    POST /api/marketplace/admin/stores/{id}/suspend
+    POST /api/marketplace/admin/stores/{id}/reactivate
+    POST /api/marketplace/admin/stores/{id}/close
+
+  Access control: admin actions limited to MARKETPLACE_ADMIN_ROLES
+  (SUPER_ADMIN, PRESIDENT, GENERAL_SECRETARY) / executives / `manage_marketplace`.
+  Every create, edit, close and admin decision is written to
+  `marketplace_store_status_history` and to the immutable `audit_logs` via
+  `db.log_audit_event(...)`. All status changes run through `_admin_set_status()`
+  for consistency.
+
+FRONTEND CHANGES
+----------------
+- MODIFIED `index.html`
+  * New admin-only tab button `#mp-tab-btn-admin` ("Store Approvals").
+  * Store Directory tab now has a search input `#mp-stores-search` and a category
+    filter `#mp-stores-category`, rendering into `#mp-stores-directory`.
+  * My Store tab hosts the create/edit form container `#mp-mystore-form`.
+  * New admin panel `#mp-tab-admin` with status filter `#mp-admin-status-filter`
+    (all / PENDING_APPROVAL / APPROVED / SUSPENDED / REJECTED / CLOSED) and the
+    `#mp-admin-stores` list.
+  * New store detail modal `#modal-mp-store` with `#mp-store-modal-body`.
+
+- MODIFIED `app.js`
+  * `_mpIsAdmin()` gate; the admin tab is only shown/activated for admins
+    (extended `_applyMarketplaceTabStyles()` and `switchMarketplaceTab()`).
+  * `loadMarketplaceMe()` simplified now that store state is owned by `loadMyStore()`.
+  * New Stage 2 module: `loadMarketplaceCategories()`, debounced store search
+    (`_mpDebouncedLoadStores()`), `loadMarketplaceStores()` / `_mpRenderStores()`,
+    store detail modal (`openMpStoreDetail` / `closeMpStoreModal`),
+    `loadMyStore()` / `_mpRenderStoreForm()` / `_mpCollectStorePayload()` /
+    `_mpSubmitStore()` (create/update), `closeMarketplaceStore()`,
+    `loadMarketplaceAdminStores()` / `_mpRenderAdminStores()` / `mpAdminStoreAction()`,
+    plus status label/badge helpers.
+
+SAFEGUARDS OBSERVED
+-------------------
+- No production data inserted or modified; changes applied to the LOCAL SANDBOX only.
+- Existing `marketplace_merchants` data preserved (extend, not replace).
+- No existing loan product, approval workflow or financial posting changed this stage.
+- External Market / SureGift still informational only (no calls, no fabricated data).
+- Migration is fully reversible (DOWN statements restore prior schema).
+
+NEXT STAGES (NOT YET IMPLEMENTED)
+---------------------------------
+Stage 3 (product/service listings) through Stage 8 (purchase workflow, loan
+integration, fulfilment/settlement, External Market/SureGift, admin/reporting)
+remain pending and will be delivered incrementally with approval between stages,
+against the local sandbox PostgreSQL database.
+================================================================================
+
+SECTION 23: CO-CARE MARKETPLACE — STAGE 3 (PRODUCT & SERVICE LISTINGS)
+================================================================================
+Date Implemented: 2026-11-26
+Scope: Product & service listings (spec Stage 3). Build remains stage-by-stage;
+later stages are not yet implemented. Branding retained as "CO-CARE Marketplace".
+
+OBJECTIVE
+---------
+Let an approved store owner create and manage product/service listings (draft ->
+publish -> unpublish/archive) and let members browse a PRODUCT-FIRST catalogue
+(listings, not a store directory) with search, category/type/condition filters,
+price range and availability, plus a product detail view (gallery, seller info,
+ratings/reviews, financing-eligible flag) leading into the purchase workflow.
+
+DATABASE CHANGES (REVERSIBLE MIGRATION)
+---------------------------------------
+- NEW FILE `migrations/migrate_marketplace_products.py`
+  Same reversible pattern as Stage 2 (`UP_STATEMENTS` / `DOWN_STATEMENTS` +
+  `migrate(direction, allow_remote)`); refuses non-local hosts unless `--remote`;
+  connects via `WealthbridgeDB._parse_pg_creds()`. Applied to local sandbox only.
+
+  EXTEND `public.marketplace_products` (adds columns, preserve existing data):
+    category_id INTEGER, subcategory VARCHAR(100), listing_type VARCHAR(40),
+    unit_of_measure VARCHAR(50), condition VARCHAR(30),
+    image_urls JSONB NOT NULL DEFAULT '[]', delivery_info TEXT,
+    estimated_delivery_days INTEGER, variations JSONB NOT NULL DEFAULT '[]',
+    listing_status TEXT NOT NULL DEFAULT 'DRAFT', published_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP.
+  FK `fk_mp_product_category` (marketplace_products.category_id ->
+  marketplace_product_categories.id). CHECK on listing_status
+  (DRAFT/PENDING_APPROVAL/PUBLISHED/UNPUBLISHED/ARCHIVED).
+
+  NEW TABLE `public.marketplace_product_categories` — hierarchical
+  (parent_id self-reference); seeded 6 parent categories + 20 subcategories.
+  NEW TABLE `public.marketplace_product_reviews` — member ratings/reviews.
+  RLS parity applied to both new tables.
+
+  Verified on local sandbox: all statements applied OK, categories seeded
+  ([SUCCESS] Seeded product categories (6 parents, 20 subcategories).), new
+  columns/constraints present, both new tables present.
+
+BACKEND CHANGES
+---------------
+- MODIFIED `marketplace_api.py` (router `build_marketplace_router`)
+  Added `ProductUpsertRequest` Pydantic model and listing helpers
+  (`_norm_product_row`, JSONB image/variation handling via `%s::jsonb`).
+  Stage 3 endpoints (9 new, 25 total):
+
+    GET  /api/marketplace/product-categories         — product categories
+                                                       (parents + subcategories).
+    GET  /api/marketplace/catalogue                  — PRODUCT-FIRST listing
+                                                       catalogue: q, category_id,
+                                                       listing_type, condition,
+                                                       min_price, max_price,
+                                                       available, sort.
+    GET  /api/marketplace/products/{product_id}      — product detail; returns
+                                                       {product, store, reviews,
+                                                       rating, is_owner}.
+    GET  /api/marketplace/my-store/products          — owner's own listings.
+    POST /api/marketplace/my-store/products          — create listing (201,
+                                                       created as DRAFT).
+    PUT  /api/marketplace/my-store/products/{id}     — edit own listing.
+    POST /api/marketplace/my-store/products/{id}/publish   — requires the store
+                                                       to be APPROVED.
+    POST /api/marketplace/my-store/products/{id}/unpublish
+    POST /api/marketplace/my-store/products/{id}/archive
+
+  Access control: only the owning member of an APPROVED store may publish;
+  listing mutations are ownership-checked. Catalogue/detail are readable by any
+  caller holding `view_marketplace`. Every listing create/edit and lifecycle
+  transition is written to the immutable `audit_logs` via
+  `db.log_audit_event(...)`.
+
+FRONTEND CHANGES
+----------------
+- MODIFIED `index.html`
+  * Browse tab (`#mp-tab-browse`) rebuilt into a product-first catalogue:
+    search `#mp-catalogue-search`, filters `#mp-catalogue-category`,
+    `#mp-catalogue-type`, `#mp-catalogue-condition`, `#mp-catalogue-sort`,
+    price range `#mp-catalogue-min` / `#mp-catalogue-max`, availability checkbox
+    `#mp-catalogue-available`, results grid `#mp-catalogue-grid`.
+  * Seller tab (`#mp-tab-seller`): "＋ New Listing" button, `#mp-seller-summary`
+    stat cards, `#mp-seller-listings` rows, and a hidden `#mp-listing-editor`
+    form (title, description, category, subcategory, type, condition, unit,
+    price, stock, delivery days, delivery info, image URLs, variations,
+    financing-eligible).
+  * New product detail modal `#modal-mp-product` with `#mp-product-modal-body`.
+  * Bumped `app.js` cache-buster to `?v=20261126-marketplace-stage3-v13`.
+
+- MODIFIED `app.js`
+  * `handleRoute()` now hydrates the marketplace route: navigating to
+    `#/marketplace` calls `loadMarketplaceLanding()` then
+    `switchMarketplaceTab(_mpActiveTab || "browse")`.
+  * New Stage 3 module (24 functions): catalogue
+    (`loadMarketplaceProductCategories`, `_mpPopulateCatalogueCategorySelect`,
+    `_mpDebouncedLoadCatalogue`, `loadMarketplaceCatalogue`, `_mpCatalogueCard`,
+    `_mpRenderCatalogue`), product detail (`openMpProductDetail`,
+    `_mpRenderProductDetail`, `closeMpProductModal`,
+    `startMarketplacePurchase` — stub until Stage 4), seller management
+    (`loadSellerDashboard`, `_mpListingActionBtn`, `_mpRenderSellerListings`,
+    `mpListingAction`, `newMarketplaceListing`, `editMarketplaceListing`,
+    `_mpRenderListingEditor`, `closeMpListingEditor`, `_mpCollectListingPayload`,
+    `submitMarketplaceListing`), plus label/format helpers.
+
+VERIFICATION
+------------
+- `marketplace_api.py` compiles OK (`py_compile doraise=True`); 25 routes.
+- Stage 3 `app.js` block (28,721 chars) validated by a real JS parser (esprima):
+  SYNTAX OK, 24 functions, 0 ES2020-only tokens. IDE diagnostics: zero.
+- Migration applied to local sandbox; seeding confirmed.
+
+BUG FIX (post-verification)
+---------------------------
+- Routing: `#/marketplace` resolved to the PUBLIC LANDING page instead of the
+  Marketplace. Root cause: `VALID_ROUTES` in `app.js` did not include
+  `"marketplace"`, so `getHashRoute()` fell back to `"landing"`. Fix: added
+  `"marketplace"` to `VALID_ROUTES`. This repairs the dashboard Marketplace
+  shortcut, the configurable hotkey (Ctrl+Shift+M) and the "General Purchase"
+  redirect (`redirectToMarketplacePortal`) — all of which navigate to
+  `#/marketplace`. Cache-buster bumped to `?v=20261126-marketplace-stage3-v14`.
+
+
+SAFEGUARDS OBSERVED
+-------------------
+- No production data inserted or modified; changes applied to the LOCAL SANDBOX only.
+- Existing `marketplace_products` data preserved (extend, not replace).
+- No existing loan product, approval workflow or financial posting changed this stage.
+- External Market / SureGift still informational only (no calls, no fabricated data).
+- Migration fully reversible (DOWN statements restore prior schema/columns/tables).
+
+NEXT STAGES (NOT YET IMPLEMENTED)
+---------------------------------
+Stage 4 (purchase workflow) through Stage 8 (loan integration,
+fulfilment/settlement, External Market/SureGift, admin/reporting) remain pending
+and will be delivered incrementally with approval between stages, against the
+local sandbox PostgreSQL database.
+================================================================================
+
+
+SECTION 24: CO-CARE MARKETPLACE — STAGE 4 (INTERNAL PURCHASE WORKFLOW)
+================================================================================
+Scope reference: "# PROJECT WEALTHBRIDGE MARKETPLACE.txt" §9–§12, §25.
+Objective: enable members to purchase from Internal Market listings with the
+three mandated payment options, generate purchase references, record purchase
+financing requests and expose a My Purchases dashboard. Financing requests are
+RECORDED only — routing into the existing loan platform is Stage 5 and ledger
+posting is Stage 6. Nothing is auto-approved and no payment is auto-confirmed.
+
+DATABASE CHANGES
+----------------
+New reversible migration: `migrations/migrate_marketplace_orders.py`
+(UP_STATEMENTS / DOWN_STATEMENTS, local-host guard, `--down` to reverse).
+Creates five tables (all monetary columns NUMERIC(15,2) — never floating point):
+  1. `marketplace_orders` — order_reference (UNIQUE), buyer_member_id (→members),
+     merchant_id (→marketplace_merchants), payment_option
+     (CHECK PAY_UPFRONT / DEPOSIT_PLUS_FINANCING / FULL_FINANCING),
+     subtotal / deposit_amount / financing_amount / total_amount,
+     payment_method, deposit_reference,
+     order_status (CHECK AWAITING_PAYMENT / FINANCING_PENDING / APPROVED /
+       PROCESSING / AWAITING_DELIVERY / DELIVERED / COMPLETED / CANCELLED / DISPUTED),
+     payment_status (CHECK UNPAID / DEPOSIT_PAID / PARTIAL / PAID / REFUNDED),
+     financing_status (CHECK NOT_REQUESTED / SUBMITTED / UNDER_REVIEW /
+       PENDING_INFO / APPROVED / REJECTED / CANCELLED / DISBURSED / COMPLETED),
+     delivery_status (CHECK PENDING / PREPARING / SHIPPED / DELIVERED /
+       CONFIRMED / CANCELLED), delivery_address, buyer_note,
+     expected_delivery_date, cancelled_at/cancelled_reason, created/updated_at.
+  2. `marketplace_order_items` — order_id (→orders), product_id (→products),
+     product_title, unit_of_measure, variation, unit_price, quantity (CHECK >0),
+     line_total.
+  3. `marketplace_purchase_financing` — order_id, member_id, financing_reference
+     (UNIQUE), financing_option, product_summary, store_summary,
+     total_purchase_value, member_deposit, financing_amount, quantity,
+     supporting_documents (JSONB), status, loan_application_reference,
+     decision_by/decision_at/decision_note, application_date.
+  4. `marketplace_payments` — order_id, member_id, payment_reference, amount,
+     payment_type (CHECK FULL_PAYMENT / DEPOSIT / BALANCE), payment_method,
+     status (CHECK PENDING / CONFIRMED / FAILED / REFUNDED), recorded_by,
+     confirmed_at, note.
+  5. `marketplace_order_status_history` — order_id, old_status, new_status,
+     changed_by, changed_by_role, note, created_at.
+8 indexes added; permissive RLS parity policies on all five tables (matching the
+existing marketplace tables); DOWN drops them in dependency order.
+Applied to the LOCAL SANDBOX: 28/28 statements OK (host=127.0.0.1,
+db=wealthbridge_sandbox). Verified: 5/5 Stage 4 tables present.
+
+BACKEND CHANGES (`marketplace_api.py`)
+--------------------------------------
+`marketplace_api.py` now compiles OK (`py_compile doraise=True`) and exposes
+29 routes total. New Stage 4 endpoints (all under /api/marketplace, bearer auth,
+reusing the existing `get_current_user` dependency and `_require_marketplace_view`
+RBAC helper):
+  - POST /orders (201)  — create a purchase. Validates the payment option;
+    loads the listing + store and requires listing_status=PUBLISHED and
+    store_status=APPROVED; forbids buying from one's own store; enforces stock
+    and requested quantity. Money handled with Decimal (ROUND_HALF_UP); totals
+    computed as unit_price × quantity. Per option:
+      A) PAY_UPFRONT → order AWAITING_PAYMENT, full amount payable now;
+      B) DEPOSIT_PLUS_FINANCING → deposit must be >0 and < total, financing =
+         total − deposit, order FINANCING_PENDING, financing SUBMITTED;
+      C) FULL_FINANCING → entire total financed (requires the listing to be
+         financing-eligible). Options B/C require is_financing_eligible.
+    Generates MP-ORD-<date>-<rand> reference; inserts the order, one order item,
+    a PENDING payment intent (when amount payable > 0) and a financing request
+    (MP-FIN-…, status SUBMITTED) when financing > 0; writes a status-history
+    row and an immutable audit event (MARKETPLACE_ORDER_CREATED). Includes a
+    60-second duplicate-open-order guard returning 409.
+  - GET /orders — the signed-in member's purchases (My Purchases), newest first,
+    optional `?status=` filter (validated against ORDER_STATUSES).
+  - GET /orders/{order_id} — full purchase detail + items, status timeline,
+    financing request and payment records; visible ONLY to the buyer, the
+    seller of record and marketplace administrators (else 404).
+  - POST /orders/{order_id}/cancel — buyer-only; permitted only while the order
+    is AWAITING_PAYMENT or FINANCING_PENDING. Sets order CANCELLED, cancels any
+    still-open financing request, writes status history + audit
+    (MARKETPLACE_ORDER_CANCELLED).
+
+FRONTEND CHANGES
+----------------
+`index.html`
+  - `#mp-tab-purchases` rebuilt from a static placeholder into a live My
+    Purchases panel with a status filter (`#mp-purchases-status`) and a results
+    container (`#mp-purchases-list`).
+  - Added `#modal-mp-purchase` (checkout: quantity, variation, payment options
+    A/B/C, deposit field, payment method, delivery address, note, live totals).
+  - Added `#modal-mp-order` (purchase detail: items, totals, financing request,
+    payments, delivery/note, status timeline, buyer-cancel action).
+  - Cache-buster bumped to `app.js?v=20261127-marketplace-stage4-v15`.
+`app.js`
+  - Replaced the `startMarketplacePurchase()` stub with the live checkout flow.
+  - New Stage 4 functions: payment-option / order / financing / payment status
+    label+badge helpers; `startMarketplacePurchase`, `_mpRenderPurchaseModal`,
+    `_mpPaymentOptionRow`, `_mpSelectedPaymentOption`,
+    `_mpOnPaymentOptionChange`, `_mpRefreshPurchaseTotals`,
+    `submitMarketplacePurchase`, `closeMpPurchaseModal`, `loadMyPurchases`,
+    `_mpRenderPurchases`, `_mpPurchaseCard`, `openOrderDetail`,
+    `_mpRenderOrderDetail`, `closeMpOrderModal`, `cancelOrder`.
+  - `switchMarketplaceTab()` now dispatches the `purchases` tab to
+    `loadMyPurchases()`. Purchase submission posts to POST /orders; on success
+    the checkout closes and the My Purchases tab opens.
+
+VERIFICATION
+------------
+- `marketplace_api.py` compiles OK (`py_compile doraise=True`); 29 routes,
+  including the four Stage 4 order endpoints.
+- Migration applied to local sandbox; 5/5 Stage 4 tables confirmed present.
+- Stage 4 `app.js` block (26,299 chars) validated by a real JS parser (esprima):
+  SYNTAX OK, 14 function definitions, 0 ES2020-only tokens.
+- IDE diagnostics on all modified files: zero.
+
+SAFEGUARDS OBSERVED
+-------------------
+- No production data inserted or modified; changes applied to the LOCAL SANDBOX only.
+- Existing marketplace tables and rows untouched (extend, not replace).
+- No existing loan product, approval workflow, financial posting or ledger entry
+  changed this stage — financing requests are recorded in a new marketplace table
+  only and remain SUBMITTED (never auto-approved); no payment is auto-confirmed.
+- External Market / SureGift still informational only (no calls, no fabricated data).
+- Migration fully reversible (`--down` drops the five new tables in dependency order).
+
+NEXT STAGES (NOT YET IMPLEMENTED)
+---------------------------------
+Stage 5 (Loan Platform Integration — route recorded financing requests into the
+existing loan platform as "MARKETPLACE PURCHASE"; seller fulfilment & settlement)
+through Stage 8 (External Market/SureGift, admin/testing/reporting) remain
+pending and will be delivered incrementally with approval between stages, against
+the local sandbox PostgreSQL database.
+================================================================================
+
+
+SECTION 25: CO-CARE MARKETPLACE — STAGE 5 (LOAN PLATFORM INTEGRATION)
+================================================================================
+Scope reference: "# PROJECT WEALTHBRIDGE MARKETPLACE.txt" §11, §16, §27, §29.
+Objective: route marketplace purchase financing into the EXISTING loan platform
+(reusing the General Purchase Loan — no parallel approval engine) and give the
+marketplace administrator control over the charges, commissions, buyer financing
+profit and financing mode. Loan-platform decisions flow back into the marketplace
+financing request and purchase. Ledger posting for disbursement/settlement is
+Stage 6 and is NOT performed here. Nothing is auto-approved and no payment is
+auto-confirmed.
+
+OWNER DECISION (AMENDMENT)
+--------------------------
+The existing General Purchase Loan is reused as the financing vehicle, BUT a new
+marketplace-admin settings module governs: store opening charge, commission on
+each sale, profit repaid by buyers on financing, commission on voucher
+generation, and the financing mode (debit from savings / convert to Ordinary
+Loan (×2 of savings) / approved sales limit / linked to marketplace). The prior
+standalone "general purchase settings" therefore become driven by these
+marketplace settings — i.e. linked to the marketplace.
+
+DATABASE CHANGES
+----------------
+New reversible migration: `migrations/migrate_marketplace_financing_loan_link.py`
+(UP_STATEMENTS / DOWN_STATEMENTS, local-host guard, `--down` to reverse).
+ADDITIVE only — no existing loan/product/financial row is altered or deleted:
+  1. `loans.loan_category` — VARCHAR(40) NOT NULL DEFAULT 'STANDARD'
+     (CHECK IN ('STANDARD','MARKETPLACE_PURCHASE'), guarded constraint).
+  2. `loans.source_order_id` — the marketplace order that originated the loan
+     (FK → marketplace_orders.id ON DELETE SET NULL).
+  3. `loans.source_financing_id` — the marketplace_purchase_financing row
+     (FK → marketplace_purchase_financing.id ON DELETE SET NULL).
+  4. `marketplace_purchase_financing.loan_id` — the linked loan-platform record
+     (FK → loans.id ON DELETE SET NULL).
+  5. `marketplace_settings` — setting_key (UNIQUE), setting_value, data_type
+     (CHECK TEXT/DECIMAL/INTEGER/BOOLEAN), category, description, updated_by,
+     created/updated_at.
+8 seeded defaults are NON-RESTRICTIVE (spec §9): store_opening_fee 0.00,
+sales_commission_percent 0.00, buyer_financing_profit_percent 0.00,
+voucher_commission_percent 0.00, financing_mode LINKED_TO_MARKETPLACE,
+financing_qualification_enabled false, default_financing_tenure_months 6,
+buyer_confirmation_window_days 7.
+3 indexes added; permissive RLS parity policy on marketplace_settings; DOWN
+reverses 13 statements in dependency order.
+Applied to the LOCAL SANDBOX: 16/16 statements OK (host=127.0.0.1). Verified:
+new columns, loan-category constraint and marketplace_settings present.
+
+BACKEND CHANGES
+---------------
+`marketplace_api.py` now compiles OK (`py_compile`) and exposes 33 routes total
+(was 29). Added module-level Stage 5 vocabulary and helpers:
+  - FINANCING_MODES = LINKED_TO_MARKETPLACE | ORDINARY_LOAN_2X | DEBIT_SAVINGS |
+    APPROVED_SALES_LIMIT; FINANCING_MODE_LABELS; LOAN_STAGE_LABELS.
+  - DEFAULT_MARKETPLACE_SETTINGS + MARKETPLACE_SETTING_SPECS (per-key
+    data_type/category/label/description/min/max/options); _coerce_setting_value;
+    get_marketplace_settings(db) (DB rows merged over defaults).
+  - _resolve_loan_product(db, code) (by product_code → id 4 → first available);
+    _FINANCING_MODE_PRODUCT_CODE (LINKED_TO_MARKETPLACE / DEBIT_SAVINGS /
+    APPROVED_SALES_LIMIT → GENERAL_PURCHASE_LOAN; ORDINARY_LOAN_2X →
+    ORDINARY_LOAN); _map_loan_state_to_financing (DECLINED→REJECTED,
+    ACTIVE/DISBURSED→DISBURSED, COMPLETED→COMPLETED, APPROVED→APPROVED,
+    PENDING/UNDER_APPEAL→UNDER_REVIEW).
+  - create_linked_marketplace_loan(db, order_id, financing_id, member_id,
+    financing_amount, member_deposit, total_purchase_value, purchase_reference,
+    product_summary, store_summary, purchase_quantity): resolves the product by
+    the admin-selected financing mode, computes the buyer financing profit from
+    `buyer_financing_profit_percent`, clamps the tenure to
+    `default_financing_tenure_months`, enforces the product ceiling ONLY when
+    `financing_qualification_enabled` is true, INSERTs the loan tagged
+    loan_category='MARKETPLACE_PURCHASE' with source_order_id/source_financing_id,
+    then back-links financing.loan_id/loan_application_reference and moves the
+    financing request SUBMITTED → UNDER_REVIEW.
+  - sync_marketplace_financing_for_loan(db, loan_id): idempotent; maps the loan
+    state onto the financing request, updates decision_note/decision_at, updates
+    the order's financing_status and advances the order status only within
+    AWAITING_PAYMENT/FINANCING_PENDING/APPROVED buckets; returns None when the
+    loan is not a marketplace financing. REJECTED financing deliberately leaves
+    the purchase open so the buyer may cancel or retry.
+  - _append_order_status_history (system timeline entries).
+Wiring changes:
+  - POST /orders (create_order): after recording the financing request it calls
+    create_linked_marketplace_loan inside an isolated try/except (a routing error
+    never fails the purchase), sets the order financing_status to UNDER_REVIEW and
+    returns financing_status, loan_reference, linked_loan_id and financing_mode.
+  - GET /orders (my_orders): LEFT JOIN financing adds financing_reference and
+    loan_application_reference per order.
+  - GET /orders/{order_id} (order_detail): adds a `linked_loan` block (loan
+    reference, status, stage_label, principal, repayable, tenure, monthly).
+  New Stage 5 endpoints (all under /api/marketplace, bearer auth, admin-gated via
+  `_require_admin`, audited):
+  - GET /admin/settings — current settings with editable metadata + the selectable
+    financing modes.
+  - PUT /admin/settings — validates each value by data_type (range/options),
+    upserts via INSERT ... ON CONFLICT (setting_key) DO UPDATE, audits
+    (MARKETPLACE_SETTINGS_UPDATED).
+  - GET /admin/financing — purchase financing requests newest first with optional
+    `?status=` filter, alongside the order status, store name and linked loan ref.
+  - POST /admin/financing/{financing_id}/sync — pulls the latest linked-loan state
+    back into the financing request and purchase (safe to call repeatedly);
+    audits (MARKETPLACE_FINANCING_SYNCED).
+
+`wbmf_api.py`
+-------------
+`POST /api/admin/loans/{loan_id}/review` now calls
+`sync_marketplace_financing_for_loan(db, loan_id)` after the existing review
+result, wrapped in an isolated try/except that only logs a warning — the loan
+approval response is never affected by a marketplace sync error. The existing
+router mount (`app.include_router(build_marketplace_router(...))`) is unchanged.
+
+FRONTEND CHANGES
+----------------
+`index.html`
+  - New admin-only tab button `#mp-tab-btn-settings` ("⚙️ Marketplace Settings").
+  - New panel `#mp-tab-settings` with a settings form container
+    `#mp-settings-form` + Save button (`#mp-settings-save`), and a purchase
+    financing list `#mp-admin-financing` with a status filter
+    (`#mp-admin-financing-filter`).
+  - Cache-buster bumped to `app.js?v=20261127-marketplace-stage5-v16`.
+`app.js`
+  - `_applyMarketplaceTabStyles` / `switchMarketplaceTab` now expose and dispatch
+    the `settings` tab to administrators only.
+  - New Stage 5 functions: `loadMarketplaceSettings`, `_mpRenderSettingsForm`,
+    `_mpSettingField` (renders DECIMAL/INTEGER/BOOLEAN/TEXT-select inputs),
+    `saveMarketplaceSettings` (PUT /admin/settings), `loadMarketplaceAdminFinancing`,
+    `_mpRenderAdminFinancing`, `mpSyncFinancing` (POST .../sync).
+  - `_mpRenderOrderDetail` now renders a "Cooperative financing (loan platform)"
+    block from `linked_loan` (reference, stage, status, principal, repayable,
+    tenure, monthly installment).
+
+VERIFICATION
+------------
+- `python -m py_compile marketplace_api.py wbmf_api.py` OK.
+- `marketplace_api.py` exposes 33 routes, including the four Stage 5 admin
+  endpoints.
+- Migration applied to the local sandbox; 16/16 statements OK; new columns and
+  `marketplace_settings` confirmed present.
+- End-to-end synthetic test against the local sandbox (all rows removed after):
+  settings contain every default key; GENERAL_PURCHASE_LOAN resolves (id 4);
+  create_linked_marketplace_loan tags the loan MARKETPLACE_PURCHASE with correct
+  source_order_id/source_financing_id and back-links financing.loan_id →
+  UNDER_REVIEW; sync APPROVED → financing APPROVED → order APPROVED; sync DECLINED
+  → financing REJECTED; a non-marketplace loan returns None.
+- `app.js` validated by a real JS parser (esprima): whole-file SYNTAX OK (only
+  pre-existing ES2020 `?.`/`??` tokens neutralized for the old parser build); the
+  Stage 5 block, the tab-switching functions and `_mpRenderOrderDetail` parse
+  cleanly.
+- Temporary verification scripts and outputs were deleted after use.
+
+SAFEGUARDS OBSERVED
+-------------------
+- No production data touched; migration and tests ran against the LOCAL SANDBOX only.
+- All schema changes are ADDITIVE; no existing loan, product, financial posting or
+  ledger row was altered, deleted or truncated.
+- No parallel approval engine: marketplace financing enters the SAME loan pipeline
+  (tagged loan_category='MARKETPLACE_PURCHASE'); the approval chain is unchanged.
+- The linked-loan creation and the loan-review sync hook are best-effort and
+  isolated, so a marketplace-side error can never break a loan approval or a
+  purchase.
+- Defaults are NON-RESTRICTIVE (zero charges, zero financing profit, qualification
+  disabled) until the cooperative adopts real figures; the product ceiling is
+  enforced only when financing qualification is enabled.
+- Ledger posting for disbursement/settlement remains Stage 6 — nothing is posted
+  here and no payment is auto-confirmed.
+- External Market / SureGift still informational only (no calls, no fabricated data).
+- Migration fully reversible (`--down` reverses 13 statements in dependency order).
+
+NEXT STAGES (NOT YET IMPLEMENTED)
+---------------------------------
+Stage 7 (External Market / SureGift vouchers) and Stage 8 (Admin / testing /
+reporting) remain pending and will be delivered incrementally with approval
+between stages, against the local sandbox PostgreSQL database. (Stage 6 —
+Fulfilment & Settlement — was completed in SECTION 26 below.)
+================================================================================
+
+
+SECTION 26: CO-CARE MARKETPLACE — STAGE 6 (SELLER FULFILMENT & SETTLEMENT)
+================================================================================
+Scope reference: "# PROJECT WEALTHBRIDGE MARKETPLACE.txt" §13, §14, §15, §16,
+§29, §30 (safeguards), §32 (acceptance Scenarios 4–6).
+Objective: complete the marketplace transaction lifecycle after a purchase is
+paid/financed — the seller fulfils it (review → accept/reject → delivery with
+evidence), the buyer confirms receipt (or raises a dispute), and the cooperative
+settles the seller: recompute the payable from the marketplace-admin settings,
+post the BALANCED DOUBLE-ENTRY to the cooperative ledger, credit the seller's
+member ledger, and mark the settlement Settled. Nothing is auto-transferred and
+no payment is auto-confirmed — every financial movement is an explicit,
+audited, officer-triggered action.
+
+OWNER DECISIONS (RECORDED)
+--------------------------
+- Settlement is posted as a live double-entry at the moment the administrator
+  settles (not deferred).
+- The settlement commission is derived from the MARKETPLACE SETTINGS module
+  (`sales_commission_percent`), i.e. Stage 5 settings govern Stage 6 settlement.
+- The seller's net proceeds are credited to the SELLER MEMBER LEDGER (member
+  savings — GL 2010 Member Regular Savings).
+
+DATABASE CHANGES
+----------------
+New reversible migration:
+`migrations/migrate_marketplace_fulfilment_settlement.py`
+(UP_STATEMENTS / DOWN_STATEMENTS, local-host guard, `--down` to reverse,
+`--remote` to override the guard). ADDITIVE only — no existing marketplace order,
+loan, product, financial posting or ledger row is altered or deleted:
+  1. `marketplace_deliveries` — a seller's fulfilment record per order
+     (delivery_reference UNIQUE, order_id FK→marketplace_orders, merchant_id,
+     seller_member_id, carrier, tracking_number, delivery_address, delivery_note,
+     evidence_urls JSONB, status CHECK IN PREPARING/SHIPPED/DELIVERED/CONFIRMED/
+     CANCELLED, shipped_at/delivered_at/confirmed_at/confirmed_by/
+     confirmation_note, created_by, timestamps) (§13/§14).
+  2. `marketplace_settlements` — the seller settlement for a confirmed order
+     (settlement_reference UNIQUE, order_id FK, merchant_id, seller_member_id,
+     gross_amount / commission_percent / commission_amount / other_charges /
+     net_amount all NUMERIC(15,2), status CHECK IN AWAITING_BUYER_CONFIRMATION/
+     PENDING_SETTLEMENT/SETTLEMENT_PROCESSING/SETTLED/SETTLEMENT_FAILED/DISPUTED/
+     REVERSED, journal_entry_id + journal_entry_number, reversal_journal_entry_id
+     + reversal_journal_entry_number, settled_at/settled_by, reversed_at/
+     reversed_by, failure_reason, admin_note, timestamps; amount-sanity CHECK
+     all amounts >= 0) (§15).
+  3. `marketplace_disputes` — buyer/seller dispute investigated before settlement
+     (dispute_reference UNIQUE, order_id FK, settlement_id FK, raised_by,
+     raised_by_role CHECK BUYER/SELLER/ADMIN, reason_category CHECK
+     NOT_RECEIVED/INCOMPLETE_DELIVERY/DEFECTIVE/WRONG_ITEM/OTHER, description,
+     evidence_urls JSONB, status CHECK OPEN/UNDER_REVIEW/RESOLVED/REJECTED/
+     CANCELLED, resolution_note, resolved_by, resolved_at, timestamps) (§15).
+  4. Two statutory GL accounts seeded idempotently (ON CONFLICT DO NOTHING):
+     1050 "Marketplace Clearing Account" (ASSET — funds held for seller
+     settlement) and 4090 "Marketplace Commission Income" (INCOME — cooperative
+     commission on sales).
+  5. Idempotent extension of the `journal_entries_source_module_check` CHECK to
+     permit `MARKETPLACE_SETTLEMENT` (guarded DO block; the constraint is only
+     dropped/re-added when MARKETPLACE_SETTLEMENT is absent).
+  9 indexes added (delivery order/merchant/status; settlement order/merchant/
+  seller/status; dispute order/status) and permissive RLS parity policies on all
+  three tables (matching the existing marketplace tables). Total UP = 23
+  statements; DOWN = 8 statements (restore source_module CHECK without the
+  marketplace module, delete the two GL accounts ONLY when unreferenced, drop
+  the three policies then the three tables in dependency order).
+Applied to the LOCAL SANDBOX: all 23 statements OK (host=127.0.0.1, dbname=
+wealthbridge_sandbox). Verified: the three tables exist, GL 1050/4090 present
+with the correct names/types, and the source_module CHECK now includes
+MARKETPLACE_SETTLEMENT.
+
+BACKEND CHANGES
+---------------
+`marketplace_api.py` compiles OK (`py_compile`) and now exposes 49 routes total
+(was 33). Reuses the EXISTING double-entry GL engine — the settlement does NOT
+introduce a parallel ledger. Added module-level Stage 6 vocabulary/constants:
+  - DELIVERY_STATUSES, SELLER_SETTABLE_DELIVERY_STATUSES (PREPARING/SHIPPED/
+    DELIVERED — a seller may not self-set CONFIRMED/CANCELLED), SETTLEMENT_STATUSES,
+    DISPUTE_STATUSES, DISPUTE_REASON_CATEGORIES, plus label maps
+    (SETTLEMENT_STATUS_LABELS, DISPUTE_REASON_LABELS).
+  - GL codes: MARKETPLACE_CLEARING_GL='1050', MARKETPLACE_COMMISSION_GL='4090',
+    SELLER_LEDGER_GL='2010'.
+Router-inner helpers:
+  - `_seller_owns(order, user)` (seller-scope guard), `_notify_admins(...)`.
+  - `_compute_settlement_amounts(order)` — gross = order total; commission =
+    gross × `sales_commission_percent` (from get_marketplace_settings); net =
+    gross − commission − other (other currently 0). Amounts are NUMERIC via
+    `_money` (never float).
+  - `_norm_settlement(row)` / `_norm_delivery(row)` — stable response shapes
+    (monetary values returned as floats for the UI; status_label included).
+  - `_ensure_delivery(...)` (idempotent PREPARING delivery) and
+    `_ensure_settlement(...)` (idempotent settlement; only advances status).
+  - `_apply_settlement_ledger(order, settlement, amounts, officer_id)` — posts
+    ONE balanced journal entry in a SINGLE commit:
+      Dr 1050 Marketplace Clearing        (gross)
+      Cr 2010 Member Regular Savings       (seller net proceeds)
+      Cr 4090 Marketplace Commission Income (commission)
+    via `db._post_journal_entry_with_cursor(..., source_module=
+    'MARKETPLACE_SETTLEMENT', status='POSTED')`, then credits the seller's
+    savings_accounts total_balance (inserting the row when missing) and inserts a
+    `transactions` row (transaction_type CREDIT, ledger_category
+    'MARKETPLACE_SETTLEMENT', payment_method 'INTERNAL_SET_OFF', status
+    'VERIFIED'). Rolls back on any error.
+New Stage 6 endpoints (all under /api/marketplace, bearer auth, audited; admin
+endpoints additionally gated by `_require_admin`):
+  Seller fulfilment (§13) — scope: the owning seller:
+  - GET  /seller/orders — seller order queue + store stats + product performance.
+  - POST /orders/{id}/seller/accept — APPROVED/PROCESSING → AWAITING_DELIVERY
+    (creates the delivery record), notifies the buyer.
+  - POST /orders/{id}/seller/reject — requires a reason; → CANCELLED (delivery
+    CANCELLED), notifies buyer + admins.
+  - POST /orders/{id}/seller/availability — records an availability timeline note.
+  - POST /orders/{id}/delivery — sets delivery details + evidence and moves the
+    fulfilment status PREPARING → SHIPPED → DELIVERED; DELIVERED advances the
+    order and asks the buyer to confirm.
+  Buyer confirmation & disputes (§14/§15) — scope: the buyer (or either party):
+  - GET  /orders/{id}/delivery — delivery record (buyer, seller or admin).
+  - POST /orders/{id}/confirm-delivery — buyer-only; marks delivery CONFIRMED,
+    order COMPLETED, and opens the settlement as PENDING_SETTLEMENT. Funds are
+    NOT moved here.
+  - POST /orders/{id}/dispute — buyer or seller; category-validated; marks the
+    order DISPUTED and the linked settlement DISPUTED (unless already
+    SETTLED/REVERSED).
+  Admin oversight & settlement (§16) — admin-gated:
+  - POST /admin/orders/{id}/confirm-payment — verifies payment/financing, sets
+    the order APPROVED + payment PAID and confirms pending marketplace_payments;
+    notifies the seller to fulfil.
+  - GET  /admin/deliveries — monitor fulfilment across stores (`?status=`).
+  - GET  /admin/settlements — monitor settlements across stores (`?status=`).
+  - GET  /admin/disputes — monitor disputes (`?status=`; adds reason_label).
+  - POST /admin/disputes/{id}/resolve — outcome UNDER_REVIEW/RESOLVED/REJECTED/
+    CANCELLED; resolving returns the order DISPUTED → DELIVERED and the
+    settlement DISPUTED → PENDING_SETTLEMENT.
+  - POST /admin/settlements/{id}/settle — the money step: valid only when the
+    order is COMPLETED and the settlement is PENDING_SETTLEMENT/SETTLEMENT_FAILED/
+    SETTLEMENT_PROCESSING; recomputes amounts from the current settings, marks
+    SETTLEMENT_PROCESSING, posts the journal entry, credits the seller ledger,
+    then SETTLED (records journal_entry_number, settled_at/by). Idempotent —
+    an already-SETTLED settlement is returned unchanged. On posting failure the
+    settlement is marked SETTLEMENT_FAILED with the reason.
+  - POST /admin/settlements/{id}/fail — SETTLEMENT_FAILED with a reason; no
+    ledger movement.
+  - POST /admin/settlements/{id}/reverse — SETTLED-only; posts a balanced
+    REVERSING journal entry (`_reverse_journal_entry_with_cursor`) and debits the
+    seller ledger back (GREATEST(0, balance − net)) recording a reversal
+    transaction; the settlement becomes REVERSED. Notifies the seller.
+Response shapes (confirmed against the routes): GET /orders/{id} →
+{order, items, history, financing, payments, linked_loan, is_buyer};
+GET /seller/orders → {store, stats, product_performance, orders, count};
+GET /admin/{deliveries|settlements|disputes} → {<list>, count}.
+
+`wbmf_db.py`
+------------
+`ensure_remittance_gl_readiness()` self-heals the Stage 6 objects on startup —
+it guarantees the `MARKETPLACE_SETTLEMENT` source_module value and the GL
+accounts 1050/4090 exist, so the settlement engine is safe on a fresh database.
+
+FRONTEND CHANGES
+----------------
+`index.html`
+  - Cache-buster bumped to `app.js?v=20261127-marketplace-stage6-v17`.
+  - Seller tab (`#mp-tab-seller`): new "Orders Received" card — status filter
+    `#mp-seller-orders-filter`, summary `#mp-seller-orders-summary`, list
+    `#mp-seller-orders-list`.
+  - Settings/admin tab (`#mp-tab-settings`, admin-only): three monitoring cards —
+    `#mp-admin-deliveries-filter` + `#mp-admin-deliveries`,
+    `#mp-admin-settlements-filter` + `#mp-admin-settlements`,
+    `#mp-admin-disputes-filter` + `#mp-admin-disputes`.
+  - Two new modals: `#modal-mp-delivery` (carrier, tracking number, address, note,
+    evidence file, submit) and `#modal-mp-dispute` (reason category, description,
+    evidence file, submit).
+`app.js`
+  - `loadMarketplaceSettings` also loads the three new admin panels
+    (`loadMarketplaceAdminDeliveries`, `loadMarketplaceAdminSettlements`,
+    `loadMarketplaceAdminDisputes`); `loadSellerDashboard` now calls
+    `loadSellerOrders()`.
+  - `openOrderDetail` fetches the order and its delivery in parallel and passes
+    both to `_mpRenderOrderDetail`, which now renders a delivery block plus
+    role-aware actions: buyer "Confirm receipt" (`mpConfirmReceipt`) and
+    "Raise dispute" (`openMpDisputeModal`), admin "Confirm payment"
+    (`mpAdminConfirmPayment`).
+  - New Stage 6 UI block (status-label maps, badges, and ~31 functions):
+    seller fulfilment (`loadSellerOrders`/`_mpRenderSellerOrders`/
+    `_mpSellerOrderCard`/`mpSellerAccept`/`mpSellerReject`/`mpSellerAvailability`),
+    the delivery modal (`openMpDeliveryModal`/`submitMpDelivery`/
+    `_mpUploadEvidence` via POST /api/upload), buyer confirmation
+    (`mpConfirmReceipt`) and disputes (`openMpDisputeModal`/`submitMpDispute`),
+    and admin views (`loadMarketplaceAdminDeliveries`/`Settlements`/`Disputes`
+    with renderers, `mpAdminConfirmPayment`, `_mpSettlementAction` driving
+    `mpSettleSettlement`/`mpFailSettlement`/`mpReverseSettlement`, and
+    `mpResolveDispute`). Settlement-card actions gate on status (settle/fail for
+    PENDING_SETTLEMENT/SETTLEMENT_FAILED/SETTLEMENT_PROCESSING; reverse for
+    SETTLED). All new functions are registered on `window`.
+
+VERIFICATION
+------------
+- `python -m py_compile` OK for marketplace_api.py, wbmf_db.py, app.py and the
+  Stage 6 migration.
+- Router builds; 49 routes total (43 unique paths); all 15 Stage 6 paths present
+  (the delivery GET+POST pair is one path → 16 route handlers).
+- Migration applied to the local sandbox; 23/23 statements OK.
+- DB-only sandbox verification (`_s6_e2e.py`, read-only): connected to
+  host=127.0.0.1 dbname=wealthbridge_sandbox; `marketplace_deliveries`,
+  `marketplace_settlements`, `marketplace_disputes` all present; GL 1050
+  "Marketplace Clearing Account"(ASSET) and 4090 "Marketplace Commission Income"
+  (INCOME) present; `journal_entries_source_module_check` includes
+  MARKETPLACE_SETTLEMENT; the reused engine methods
+  (`_post_journal_entry_with_cursor`, `_reverse_journal_entry_with_cursor`,
+  `_lookup_account_id`) exist; the `transactions` CHECK accepts both
+  MARKETPLACE_SETTLEMENT and INTERNAL_SET_OFF.
+- `app.js` validated by a real JS parser (esprima): the Stage 6 block
+  (SYNTAX OK, 30,576 chars) and the order-detail block (SYNTAX OK, 11,717 chars)
+  parse cleanly; the whole-file parse is blocked only by pre-existing ES2020
+  `?.` tokens in unrelated code.
+- DOM integrity: all 24 newly-referenced element IDs confirmed present in
+  index.html.
+- Temporary verification scripts and outputs were deleted after use.
+
+SAFEGUARDS OBSERVED
+-------------------
+- No production data touched; the migration and all checks ran against the
+  LOCAL SANDBOX only (host asserted 127.0.0.1/localhost/::1).
+- All schema changes are ADDITIVE; no existing order, loan, product, financial
+  posting or ledger row was altered, deleted or truncated.
+- No parallel ledger: settlement reuses the existing journal engine
+  (`_post_journal_entry_with_cursor` / `_reverse_journal_entry_with_cursor`) and
+  posts a single balanced entry; the entry is POSTED only on explicit admin
+  action.
+- Nothing is auto-transferred and no payment is auto-confirmed; the seller
+  cannot self-set CONFIRMED/CANCELLED delivery statuses; a settlement cannot be
+  posted until the buyer has confirmed receipt (order COMPLETED).
+- Money is stored/computed as NUMERIC(15,2) — never floating point.
+- Reversal is additive (balanced reversing entry + a compensating ledger debit
+  floored at zero), preserving the audit trail rather than deleting the original.
+- Migration fully reversible (`--down` reverses 8 statements in dependency order;
+  the GL accounts are removed only when unreferenced).
+- External Market / SureGift still informational only (no calls, no fabricated data).
+
+NEXT STAGES (NOT YET IMPLEMENTED)
+---------------------------------
+Stage 7 (External Market / SureGift vouchers) was delivered in SECTION 27 below.
+Stage 8 (Admin / testing / reporting) remains pending and will be delivered
+incrementally with approval between stages, against the local sandbox
+PostgreSQL database.
+================================================================================
+
+
+SECTION 27: CO-CARE MARKETPLACE — STAGE 7 (EXTERNAL MARKET / SUREGIFT VOUCHERS)
+================================================================================
+Scope reference: "# PROJECT WEALTHBRIDGE MARKETPLACE.txt" §17 (External Market
+overview), §18 (External Purchase Request), §19 (SureGift API Integration),
+§20 (External Market Voucher Process), §21 (External Market Member Dashboard),
+§29 (Stage 7), §30 (safeguards — esp. §30.7 sandbox credentials, §30.14 no
+fabricated voucher success), §32 (acceptance Scenario 7).
+Objective: give members a cooperative-facilitated way to request EXTERNAL
+vouchers/gift-cards (e.g. SureGift) — reviewed, approved and paid through the
+cooperative — WITHOUT ever inventing SureGift endpoints/credentials or
+fabricating a voucher. A request is explicitly NOT a purchase from an Internal
+Market seller. The full lifecycle, member dashboard and admin oversight are
+built now; the actual SureGift transport stays dormant ("NOT_CONFIGURED") until
+the operator supplies the official API documentation and credentials.
+
+OWNER DECISIONS (RECORDED)
+--------------------------
+- Build the full external-purchase lifecycle NOW with a pluggable, non-
+  fabricating SureGift adapter (the project has no SureGift credentials yet).
+- NO simulation: voucher generation never succeeds synthetically — requests
+  remain safely pending until real credentials/endpoints exist (§30.14).
+- Commission on the payable is driven by the Marketplace Settings key
+  `voucher_commission_percent` (Stage 5 settings govern Stage 7).
+
+DATABASE CHANGES
+----------------
+New reversible migration:
+`migrations/migrate_marketplace_external_market.py`
+(UP_STATEMENTS / DOWN_STATEMENTS, local-host guard, `--down` to reverse,
+`--remote` to override the guard). ADDITIVE only — no existing marketplace,
+loan, product, financial posting or ledger row is altered or deleted:
+  1. `marketplace_external_requests` — a member's external voucher purchase
+     request (request_reference UNIQUE, member_id FK→members, requested_amount
+     NUMERIC(15,2), currency default 'NGN', preferred_product,
+     preferred_merchant, product_description, quantity default 1, purpose,
+     additional_info, status CHECK IN REQUEST_SUBMITTED/UNDER_REVIEW/APPROVED/
+     REJECTED/AWAITING_PAYMENT/PROCESSING_WITH_SUREGIFT/VOUCHER_GENERATED/
+     VOUCHER_DELIVERED/FAILED/CANCELLED/REFUNDED, payment_status CHECK IN
+     PENDING/PAID/FAILED/REFUNDED, approved_amount, commission_percent
+     NUMERIC(7,4), commission_amount, payable_amount, linked_loan_id FK→loans,
+     linked_loan_reference, decided_by, decided_at, decision_note,
+     failure_reason, cancellation_reason, timestamps; amount-sanity CHECK all
+     amounts >= 0) (§18/§20).
+  2. `marketplace_external_vouchers` — the provider voucher (voucher_reference
+     UNIQUE, request_id FK, member_id FK, provider default 'SUREGIFT',
+     provider_transaction_reference, product_code, denomination,
+     currency, voucher_code, voucher_pin, voucher_serial,
+     redemption_instructions, status CHECK IN PENDING/PROCESSING/GENERATED/
+     DELIVERED/FAILED/CANCELLED/REFUNDED, idempotency_key UNIQUE,
+     failure_reason, provider_response JSONB, generated_at, delivered_at,
+     timestamps) (§20).
+  3. `marketplace_external_status_history` — append-only lifecycle timeline
+     (request_id FK, old_status, new_status, changed_by, changed_by_role, note,
+     created_at) (§20).
+  6 indexes added and permissive RLS parity policies on all three tables
+  (matching the existing marketplace tables). DOWN reverses them in dependency
+  order (policies → tables). Total UP = 18 statements; DOWN = 6 statements.
+  NOTE: no new GL accounts are introduced by Stage 7 — no cooperative funds move
+  in the voucher-request lifecycle itself (payment confirmation is recorded, not
+  posted here).
+Applied to the LOCAL SANDBOX: all 18 statements OK (host=127.0.0.1, dbname=
+wealthbridge_sandbox). Verified: the three tables exist with the expected
+columns, status CHECKs and indexes.
+
+SUREGIFT ADAPTER
+----------------
+New module `suregift_service.py` — the single, explicitly NON-FABRICATING
+boundary between the marketplace and SureGift (mirrors the `squad_service.py`
+service-module pattern). All configuration is env-driven (nothing hard-coded):
+  SUREGIFT_BASE_URL, SUREGIFT_API_KEY, SUREGIFT_API_SECRET, SUREGIFT_ENV
+  (default "sandbox"), SUREGIFT_VOUCHER_PATH, SUREGIFT_STATUS_PATH,
+  SUREGIFT_AUTH_HEADER (default "Authorization"), SUREGIFT_AUTH_SCHEME
+  (default "Bearer"), SUREGIFT_TRANSPORT_ENABLED (opt-in flag).
+Public interface:
+  - `get_configuration()` → {provider, configured, live_transport_enabled,
+    environment, missing_configuration[], documentation_required:true, message}.
+    `configured` requires BASE_URL + API_KEY + VOUCHER_PATH to be present.
+  - `generate_voucher(payload)` → returns NOT_CONFIGURED / NOT_ENABLED /
+    NOT_IMPLEMENTED — NEVER SUCCESS with a fabricated voucher.
+  - `check_voucher_status(provider_reference)` → same blocking/NOT_IMPLEMENTED
+    behaviour.
+  - `verify_webhook_signature(raw_body, signature)` → HMAC-SHA512; returns False
+    when no secret is configured.
+IMPORTANT: `.env.example` currently contains NO SureGift variables — the
+operator must supply the official documentation + credentials before live
+transport can be enabled.
+
+BACKEND CHANGES
+---------------
+`marketplace_api.py` compiles OK (`py_compile`) and now exposes 64 routes total
+(was 49; +15 Stage 7 routes). A defensive optional import
+(`try: from suregift_service import SureGiftService except: None`) keeps the
+router buildable even if the adapter is absent. Added module-level Stage 7
+vocabulary/constants: EXTERNAL_REQUEST_STATUSES, EXTERNAL_REQUEST_STATUS_LABELS,
+EXTERNAL_CANCELLABLE_STATUSES, EXTERNAL_TERMINAL_STATUSES,
+EXTERNAL_PAYMENT_STATUSES, EXTERNAL_VOUCHER_STATUSES. New pydantic models:
+ExternalRequestCreateRequest (requested_amount>0, currency default 'NGN',
+product_description min 3, quantity 1..100000), ExternalDecisionRequest
+(approved_amount>=0, note), ExternalActionRequest (note), ExternalCancelRequest
+(reason).
+Router-inner helpers:
+  - `_external_suregift_config()` — never exposes secrets.
+  - `_external_commission(amount)` — commission = amount ×
+    `voucher_commission_percent` (from get_marketplace_settings); returns
+    {commission_percent, commission, payable}.
+  - `_external_request_row(id)` (joins members for member_name/member_code),
+    `_external_latest_voucher(id)`, `_norm_external_voucher(r, include_secrets)`
+    and `_norm_external_request(r, include_voucher, include_secrets)` — stable
+    response shapes; voucher_code/voucher_pin are salted behind
+    `include_secrets` so they only reach the owning member or an admin (§21).
+  - `_external_record_status(...)` — appends to the status history.
+New Stage 7 endpoints (all under /api/marketplace, bearer auth, audited; admin
+endpoints gated by `_require_admin`):
+  Member (scope: the signed-in member):
+  - GET  /external/config — SureGift adapter status (no secrets).
+  - POST /external/requests — submit a request (201); computes the commission
+    from settings; notifies admins; audits. NO voucher is generated.
+  - GET  /external/requests — the member's requests (`?status=` CSV), each with
+    its latest voucher (secrets included for the owner).
+  - GET  /external/requests/{id} — request + timeline + voucher (owner OR admin
+    only; otherwise 404 to avoid leaking existence).
+  - POST /external/requests/{id}/cancel — member cancels their own request while
+    cancellable (REQUEST_SUBMITTED/UNDER_REVIEW/APPROVED/AWAITING_PAYMENT).
+  Admin oversight & voucher process (§20) — admin-gated:
+  - GET  /admin/external/requests — monitor all requests (`?status=`); response
+    includes the SureGift config.
+  - POST /admin/external/requests/{id}/review — → UNDER_REVIEW.
+  - POST /admin/external/requests/{id}/approve — approved amount defaults to the
+    requested amount; recomputes commission from the current settings; →
+    AWAITING_PAYMENT; notifies the member.
+  - POST /admin/external/requests/{id}/reject — requires a note; → REJECTED;
+    notifies the member.
+  - POST /admin/external/requests/{id}/confirm-payment — records payment PAID and
+    → PROCESSING_WITH_SUREGIFT. No voucher is generated here.
+  - POST /admin/external/requests/{id}/generate-voucher — the ONLY place a
+    voucher is requested. Requires status PROCESSING_WITH_SUREGIFT/APPROVED/
+    AWAITING_PAYMENT AND payment_status PAID. Uses idempotency key
+    `MP-EXT-REQ-{id}`. If the adapter does not return SUCCESS + a voucher, the
+    request is left UNCHANGED, a history note + a
+    MARKETPLACE_EXTERNAL_VOUCHER_ATTEMPT audit are recorded, and the response
+    returns {status, voucher_generated:false, config, request, message} — no
+    voucher row is ever written (§30.14). Only a provider-confirmed success
+    INSERTs the voucher (ON CONFLICT (idempotency_key) DO NOTHING, status
+    GENERATED) and moves the request to VOUCHER_GENERATED.
+  - POST /admin/external/requests/{id}/deliver-voucher — marks the voucher
+    DELIVERED and the request VOUCHER_DELIVERED; notifies the member.
+  - POST /admin/external/requests/{id}/reconcile — asks the adapter for the
+    provider status and reports it honestly (never fabricates a status).
+  - POST /admin/external/requests/{id}/fail — → FAILED with a reason; notifies
+    the member; no voucher.
+  - POST /admin/external/requests/{id}/refund — records a refund (status
+    REFUNDED + payment REFUNDED) for a PAID request; records only — does not
+    move funds.
+Response shapes (confirmed against the routes): GET /external/requests →
+{requests[], count}; GET /external/requests/{id} → {request, history[]};
+POST /external/requests/{id}/cancel → {status, request_status, message};
+GET /admin/external/requests → {requests[], count, suregift}; generate-voucher →
+{status, voucher_generated, config?, voucher?, request, message}.
+
+FRONTEND CHANGES
+----------------
+`index.html`
+  - Cache-buster bumped to `app.js?v=20261127-marketplace-stage7-v18`.
+  - The static "⏳ Not yet enabled" placeholder in `#mp-panel-external` was
+    replaced with the full External Market section: a dynamic SureGift status
+    banner (`#mp-ext-config-banner`), an intro + "New Purchase Request" button,
+    and four sub-tabs — How It Works (`#mp-ext-tab-info`), New Purchase Request
+    (`#mp-ext-tab-new`, fields `#mp-ext-amount`, `#mp-ext-currency`,
+    `#mp-ext-product`, `#mp-ext-merchant`, `#mp-ext-quantity`, `#mp-ext-purpose`,
+    `#mp-ext-description`, `#mp-ext-additional`, error `#mp-ext-form-error`,
+    submit `#mp-ext-submit`), My External Purchases (`#mp-ext-my-filter` +
+    `#mp-ext-mine-list`) and the admin-only External Requests view
+    (`#mp-ext-admin-filter` + `#mp-ext-admin-list`). Sub-tab buttons:
+    `#mp-ext-tab-btn-{info|new|mine|admin}`.
+`app.js`
+  - `switchMarketplaceSection('external')` now calls `loadExternalMarket()`
+    (the section already auto-loads on landing via `loadMarketplaceLanding`).
+  - New Stage 7 UI block (~15 functions, all registered on `window`):
+    `switchExternalTab`, `loadExternalMarket`, `_mpExtRenderConfigBanner`,
+    `submitExternalRequest`, `loadMyExternalRequests`, `_mpExtRequestCard`,
+    `_mpExtAdminActions`, `loadExternalAdminRequests`, `cancelExternalRequest`,
+    `mpExternalAction`, and the shared `_mpExtCall`; plus status/payment badges
+    (`_mpExtStatusBadge`/`_mpExtPaymentBadge`), a currency-aware money helper
+    (`_mpExtMoney`) and label maps mirroring the backend vocabulary.
+  - The voucher card reveals Code/PIN only when the backend returns them
+    (owner context); the admin list does not include secrets. Admin action
+    buttons are rendered conditionally by status/payment state
+    (review/approve/reject/confirm-payment/generate-voucher/deliver-voucher/
+    reconcile/fail/refund). Voucher generation and reconciliation surface the
+    adapter's honest non-SUCCESS result as a warning toast (never a fake
+    success).
+
+VERIFICATION
+------------
+- `python -m py_compile` OK for marketplace_api.py, suregift_service.py and the
+  Stage 7 migration.
+- Router builds; 64 routes total (49 + 15 Stage 7). All 15 Stage 7 paths present
+  (14 unique paths; `/external/requests` is GET+POST), confirmed by a temporary
+  route-count probe.
+- Migration applied to the local sandbox; 18/18 statements OK; the three new
+  tables verified present.
+- `app.js` Stage 7 block validated by a real JS parser (esprima): SYNTAX OK
+  (20,976 chars, ~10 function definitions); no ES2020 `?.`/`??` tokens. The
+  whole-file parse remains blocked only by pre-existing `?.` in unrelated code.
+- No production data touched; all checks ran against the LOCAL SANDBOX only.
+
+SAFEGUARDS OBSERVED
+-------------------
+- No production data touched; the migration and all checks ran against the
+  LOCAL SANDBOX only (host asserted 127.0.0.1/localhost/::1).
+- All schema changes are ADDITIVE; no existing marketplace, loan, product,
+  financial posting or ledger row was altered, deleted or truncated.
+- SureGift integration NEVER fabricates success: without the official
+  documentation/credentials the adapter reports NOT_CONFIGURED and generation
+  leaves the request pending with NO voucher row written (§30.14). No endpoints
+  or credentials were invented.
+- No live external calls are made while the transport is disabled.
+- Voucher secrets (code/PIN) are salted behind `include_secrets` and returned
+  only to the owning member or an authorised administrator (§21).
+- Money is stored/computed as NUMERIC(15,2) — never floating point; commission is
+  read from the Marketplace Settings (`voucher_commission_percent`).
+- Migration fully reversible (`--down` reverses 6 statements in dependency order).
+- No funds are moved by the voucher lifecycle itself (payment confirmation and
+  refunds are recorded, not posted to the GL here).
+- Stage 7 documents are LIMITED to the sandbox; no Stage 8 objects were created.
+
+NEXT STAGES (NOT YET IMPLEMENTED)
+---------------------------------
+Stage 8 (Administration, Testing and Reporting) was delivered in SECTION 28
+below.
+================================================================================
+
+
+SECTION 28: CO-CARE MARKETPLACE — STAGE 8 (ADMINISTRATION, TESTING & REPORTING)
+================================================================================
+Scope reference: "# PROJECT WEALTHBRIDGE MARKETPLACE.txt" §16 (administration —
+listing moderation and category management), §22 (RBAC), §27 (admin navigation),
+§29 (Stage 8), §31 (deliverables), §32 (acceptance Scenario 8).
+Objective: complete the administrative dashboard with the oversight surfaces the
+earlier stages lacked — listing moderation, store & product category management,
+analytics/reporting and a read-only financial reconciliation — plus automated
+authorisation/reconciliation tests. Stage 8 is a PURE oversight, analytics and
+testing layer over the Stage 1–7 schema: it introduces NO new tables and NO
+migration.
+
+OWNER DECISIONS (RECORDED)
+--------------------------
+- No new tables and no migration for Stage 8 — it reads and moderates existing
+  Stage 1–7 data, so the entire stage is non-destructive by construction.
+- Reports are strictly READ-ONLY: no analytics/reconciliation endpoint ever
+  writes or alters a financial record.
+- Reconciliation compares `marketplace_settlements` against the already-posted
+  General Ledger journal entries (`source_module='MARKETPLACE_SETTLEMENT'`) —
+  it never creates a parallel ledger or posts anything.
+- Listing approval is opt-in via a Marketplace Setting
+  (`listing_approval_required`, default FALSE). When disabled, publishing behaves
+  exactly as before (PUBLISHED) — full backward compatibility; when enabled,
+  member publishes route through PENDING_APPROVAL for admin review.
+
+BACKEND CHANGES — `marketplace_api.py`
+--------------------------------------
+- Two new Marketplace Settings (in `DEFAULT_MARKETPLACE_SETTINGS` +
+  `MARKETPLACE_SETTING_SPECS`, categories `LISTINGS` and `ELIGIBILITY`):
+    * `listing_approval_required`  (bool, default False) — route publishes to
+      PENDING_APPROVAL.
+    * `purchase_eligibility_enabled` (bool, default False) — recorded for the
+      eligibility configuration surface (no behavioural change yet).
+- New constants: `LISTING_STATUSES = ("DRAFT","PENDING_APPROVAL","PUBLISHED",
+  "UNPUBLISHED","ARCHIVED")` and `LISTING_STATUS_LABELS`.
+- `publish_product` now honours `listing_approval_required`: when enabled the
+  listing becomes PENDING_APPROVAL and administrators are notified; otherwise it
+  publishes as before.
+- New Pydantic models: `CategoryUpsertRequest` (name 2–100, optional
+  description/listing_type/parent_id/sort_order/is_active) and
+  `ListingModerationRequest` (optional note ≤1000).
+- 16 new routes (total 64 → 80), every one admin-gated server-side via
+  `_require_admin` (which delegates to `_is_marketplace_admin` — SUPER_ADMIN /
+  PRESIDENT / GENERAL_SECRETARY, or `is_admin_only` / `is_executive` /
+  `is_super_admin` / `manage_marketplace`), and every mutation audited via
+  `_audit` + `system_notifications`:
+    * Listing moderation (4): `GET  /admin/listings` (filters: status CSV,
+      store_id, category_id, q), `POST /admin/listings/{id}/approve` (→PUBLISHED),
+      `.../reject` (→UNPUBLISHED), `.../remove` (→ARCHIVED).
+    * Category management (7): `GET /admin/categories` (store + product,
+      including inactive, with usage counts);
+      `POST|PUT|POST(toggle) /admin/store-categories[...]`;
+      `POST|PUT|POST(toggle) /admin/product-categories[...]` (auto-unique slug,
+      parent validation, duplicate-name guard).
+    * Analytics & reports (5): `GET /admin/reports/summary` (stores, listings,
+      orders+GMV, financing, deliveries, settlements, disputes, external),
+      `GET /admin/reports/transactions` (days 1–3650, type
+      ALL|ORDERS|FINANCING|SETTLEMENTS|EXTERNAL),
+      `GET /admin/reports/seller-performance`,
+      `GET /admin/reports/product-performance`,
+      `GET /admin/reports/reconciliation`.
+- Reconciliation payload: `settlements`, `settled`, `ledger` (entries,
+  total_debit, total_credit, difference) and `exceptions`
+  (`unbalanced_journal_entries`, `settled_without_journal`, `amount_mismatches`)
+  plus a boolean `reconciled`. READ-ONLY.
+
+FRONTEND CHANGES
+----------------
+`index.html`
+  - Cache-buster bumped to `app.js?v=20261127-marketplace-stage8-v19`.
+  - Two new admin-only tab buttons after Settings: `#mp-tab-btn-listings`
+    ("📋 Listings & Categories") and `#mp-tab-btn-reports` ("📊 Reports").
+  - Two new panels inside `#mp-panel-internal`:
+    * `#mp-tab-listings` — Listing Moderation (`#mp-admin-listings-q`,
+      `#mp-admin-listings-filter`, `#mp-admin-listings`), Product Categories &
+      Subcategories (`#mp-cat-new-name`, `#mp-cat-new-parent`, `#mp-cat-new-type`,
+      `#mp-admin-product-categories`) and Store Categories
+      (`#mp-scat-new-name`, `#mp-scat-new-desc`, `#mp-admin-store-categories`).
+    * `#mp-tab-reports` — Summary (`#mp-report-summary`), Reconciliation
+      (`#mp-report-reconciliation`), Seller Performance (`#mp-report-sellers`),
+      Product Performance (`#mp-report-products`) and Transaction Report
+      (`#mp-report-txn-type`, `#mp-report-txn-days`, `#mp-report-transactions`).
+`app.js`
+  - `_MP_SETTING_CATEGORY_LABELS` extended with `LISTINGS` and `ELIGIBILITY`.
+  - `_applyMarketplaceTabStyles` / `switchMarketplaceTab` now include the
+    `listings` and `reports` tabs (admin-only, auto-hidden for non-admins) and
+    dispatch `loadMarketplaceAdminListings()` / `loadMarketplaceReports()`.
+  - New Stage 8 UI block (~25 functions, all registered on `window`):
+    listing moderation (`loadMarketplaceAdminListings`,
+    `_mpRenderAdminListings`, `mpApproveListing`/`mpRejectListing`/
+    `mpRemoveListing` via `_mpModerateListing`); categories
+    (`loadMarketplaceAdminCategories`, `mpCreateProductCategory`/
+    `mpToggleProductCategory`, `mpCreateStoreCategory`/`mpToggleStoreCategory`,
+    `_mpRenderProductCategories`, `_mpRenderStoreCategories`); reports
+    (`loadMarketplaceReports`, `loadMarketplaceReportTransactions` and renderers
+    `_mpRenderReportSummary`/`Reconciliation`/`Sellers`/`Products`/
+    `Transactions`), plus helpers `_mpListingStatusBadge`, `_mpStatCard`,
+    `_mpStatusBreakdown`, `_mpFetchJson`. Reconciliation renders an explicit
+    green "Reconciled" / amber "Exceptions detected" banner.
+
+TESTS ADDED
+-----------
+- `tests/test_marketplace_stage8.py` (unittest + FastAPI TestClient) — 7 tests:
+  1. all 16 Stage 8 routes are registered;
+  2. every Stage 8 GET admin endpoint returns 403 for a regular member;
+  3. the report summary admits an administrator (200 + all sections);
+  4. listing moderation (approve/reject/remove) is 403 for a non-admin;
+  5. product-category name is validated (422 on < 2 chars);
+  6. reconciliation returns the documented shape, `reconciled` is boolean and
+     two consecutive calls return identical payloads (read-only proof);
+  7. the transaction report rejects an unknown type (400).
+  Authorisation is exercised by overriding the app's auth dependency
+  (`app.dependency_overrides[get_current_user]`) so no live login is required.
+
+VERIFICATION
+------------
+- `python -m py_compile` OK for `marketplace_api.py` and `wbmf_api.py`.
+- Router builds; 80 routes total (64 + 16 Stage 8); all 16 Stage 8 paths present
+  (confirmed by the earlier route-count probe and re-confirmed by test 1).
+- `app.js` validated by a real JS parser (esprima): the whole file parses once
+  the pre-existing ES2020 `?.` tokens in unrelated code are neutralised
+  (ESPRIMA_NEUTRALIZED_OK); no new syntax issues introduced.
+- DOM integrity: every `mp-*` element ID referenced by `getElementById` in the
+  Stage 8 block exists in `index.html`; the only unmatched IDs are pre-existing
+  dynamically-built purchase/listing modal controls (`mp-purchase-*`,
+  `mp-listing-*`) unrelated to Stage 8.
+- `tests/test_marketplace_stage8.py`: 7/7 PASS against the LOCAL SANDBOX
+  PostgreSQL (`wealthbridge_sandbox`) — including live reconciliation (200 OK)
+  and the read-only equality check.
+- Temporary verification scripts and outputs were deleted after use.
+
+SAFEGUARDS OBSERVED
+-------------------
+- No production data touched; all checks ran against the LOCAL SANDBOX only.
+- Stage 8 is ADDITIVE over the existing schema: NO new tables, NO migration, and
+  no existing order, listing, settlement, journal or ledger row is altered
+  except through explicit, audited admin moderation actions.
+- Reports and reconciliation are strictly READ-ONLY — they never post, mutate or
+  delete a financial record; reconciliation reuses the existing GL rather than
+  creating a parallel ledger.
+- Every Stage 8 endpoint is admin-gated server-side (`_require_admin` → 403) and
+  audited; the admin tabs are also hidden client-side, but the server is the
+  authority.
+- Listing approval is opt-in (default OFF) so existing publishing behaviour is
+  unchanged unless an administrator enables `listing_approval_required`.
+- Money remains NUMERIC(15,2) — never floating point.
+- No fabricated data: empty tables yield empty reports; nothing is invented.
+
+NEXT STAGES (NOT YET IMPLEMENTED)
+---------------------------------
+All eight marketplace stages (Stage 1 foundation → Stage 8 administration,
+testing and reporting) are now delivered. Remaining work is OPERATIONAL, not
+further development: apply the reversible migrations to Supabase, supply real
+SureGift credentials to activate the External Market transport, and run the
+Scenario 8 acceptance walk-through against the sandbox.
+================================================================================
+

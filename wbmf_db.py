@@ -1989,6 +1989,22 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+    def _generate_next_member_code(self, cursor) -> str:
+        """Generates the next strictly linear WMC-YYYY-XXX member code independent of id gaps."""
+        year = datetime.now().year
+        prefix = f"WMC-{year}-"
+        cursor.execute("SELECT member_code FROM members WHERE member_code LIKE %s;", (f"{prefix}%",))
+        max_num = 0
+        for r in (cursor.fetchall() or []):
+            code = str(r.get("member_code") or "")
+            try:
+                num = int(code.split("-")[-1])
+                if num > max_num:
+                    max_num = num
+            except Exception:
+                pass
+        return f"{prefix}{max_num + 1:03d}"
+
     def admin_add_member(self, member_data: Dict[str, Any], created_by: Any = None) -> Dict[str, Any]:
         """Enrolls a new member into the society, assigns sequential member code, and initializes accounts."""
         conn = self.get_connection()
@@ -2016,17 +2032,8 @@ class WealthbridgeDB:
             if cursor.fetchone():
                 raise ValueError(f"A member with phone number '{phone}' is already registered.")
 
-            # Generate next sequential member code: WMC-2026-xxx
-            cursor.execute("SELECT member_code FROM members WHERE member_code LIKE 'WMC-2026-%' ORDER BY id DESC LIMIT 1;")
-            last_row = cursor.fetchone()
-            next_num = 1
-            if last_row and last_row.get("member_code"):
-                try:
-                    parts = last_row["member_code"].split("-")
-                    next_num = int(parts[-1]) + 1
-                except Exception:
-                    next_num = 1
-            member_code = f"WMC-2026-{next_num:03d}"
+            # Generate next sequential member code: WMC-YYYY-xxx
+            member_code = self._generate_next_member_code(cursor)
 
             # Calculate KYC percentage
             kyc_pct = 20
@@ -2440,11 +2447,8 @@ class WealthbridgeDB:
                     f"member {existing_phone['first_name']} {existing_phone['last_name']} ({existing_phone['member_code']})."
                 )
 
-            # 4. Generate Next Sequential Member Code (e.g. WMC-2026-009)
-            cursor.execute("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM members;")
-            row = cursor.fetchone()
-            next_num = row["next_id"] if row else 1
-            generated_code = f"WMC-2026-{next_num:03d}"
+            # 4. Generate Next Sequential Member Code (strictly linear, independent of id gaps)
+            generated_code = self._generate_next_member_code(cursor)
 
             # Password setup - default to 'Wealthbridge@2026' if not provided
             plain_pass = str(member_data.get("password") or "").strip() or "Wealthbridge@2026"
@@ -11009,7 +11013,7 @@ class WealthbridgeDB:
                 """)
                 sm_row = cur.fetchone()
                 sm_def = (sm_row.get("def") if isinstance(sm_row, dict) else sm_row[0]) if sm_row else ""
-                if sm_def and "ADMINISTRATIVE_GL" not in sm_def:
+                if sm_def and ("ADMINISTRATIVE_GL" not in sm_def or "MARKETPLACE_SETTLEMENT" not in sm_def):
                     cur.execute("ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_module_check;")
                     cur.execute("""
                         ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_module_check
@@ -11019,7 +11023,7 @@ class WealthbridgeDB:
                             'WELFARE_PAYOUT'::text, 'DIVIDEND_DISTRIBUTION'::text,
                             'MANUAL_JOURNAL'::text, 'LOAN_FORECLOSURE'::text,
                             'MEMBER_ONBOARDING'::text, 'ADMINISTRATIVE_GL'::text,
-                            'INTERNAL_TRANSFER'::text
+                            'INTERNAL_TRANSFER'::text, 'MARKETPLACE_SETTLEMENT'::text
                         ]));
                     """)
 
@@ -11034,6 +11038,8 @@ class WealthbridgeDB:
                     ("5080", "Stationery and Printing", "EXPENSE", "Office stationery, passbooks, forms, and printing costs"),
                     ("5090", "Communication Expenses", "EXPENSE", "Airtime, internet, postage, and member communication costs"),
                     ("5100", "Office Expenses", "EXPENSE", "General secretariat and office upkeep expenses"),
+                    ("1050", "Marketplace Clearing Account", "ASSET", "Funds held in the cooperative marketplace pool pending seller settlement"),
+                    ("4090", "Marketplace Commission Income", "INCOME", "Cooperative commission earned on marketplace sales at settlement"),
                 ]
                 for code, name, atype, desc in admin_accounts:
                     cur.execute("""
@@ -16264,6 +16270,8 @@ class WealthbridgeDB:
                 idem_suffix = f" [IDEM:{idempotency_key}]" if idempotency_key else ""
 
                 disbursed_loan_id = None
+                is_marketplace_loan = False
+                marketplace_loan_ref = None
                 extra_disb_je_lines = []
                 posted_form_fee_gl = False
                 if d_cat == "LOAN_DISBURSEMENT":
@@ -16297,6 +16305,8 @@ class WealthbridgeDB:
                             "Please approve a loan in the Loans module before disbursing."
                         )
                     disbursed_loan_id = ln["id"]
+                    is_marketplace_loan = (str(ln.get("loan_category") or "").upper() == "MARKETPLACE_PURCHASE")
+                    marketplace_loan_ref = ln.get("loan_reference")
                     approved_principal = float(ln["principal_amount"] or 0.0)
                     if amt > approved_principal + 0.01:
                         raise ValueError(
@@ -16440,9 +16450,15 @@ class WealthbridgeDB:
                     payment_method, clean_ref, txn_narration, clean_date
                 ))
 
+                credit_gl_for_debit = "1050" if is_marketplace_loan else source_acc_code
+                credit_memo_for_debit = (
+                    f"Marketplace Clearing funded ({marketplace_loan_ref or clean_ref})"
+                    if is_marketplace_loan
+                    else f"Outflow via {clean_source} ({clean_ref})"
+                )
                 je_lines = [
                     {"account_code": debit_gl_code, "line_type": "DEBIT", "amount": amt_dec, "memo": debit_memo},
-                    {"account_code": source_acc_code, "line_type": "CREDIT", "amount": amt_dec, "memo": f"Outflow via {clean_source} ({clean_ref})"}
+                    {"account_code": credit_gl_for_debit, "line_type": "CREDIT", "amount": amt_dec, "memo": credit_memo_for_debit}
                 ] + extra_disb_je_lines
 
                 if apply_bank_charges and not is_internal_channel:
@@ -16531,6 +16547,12 @@ class WealthbridgeDB:
 
             if conn is not None:
                 conn.commit()
+                if transaction_type == "DEBIT" and str(debit_category or "").upper() == "LOAN_DISBURSEMENT" and disbursed_loan_id:
+                    try:
+                        from marketplace_api import sync_marketplace_financing_for_loan
+                        sync_marketplace_financing_for_loan(self, disbursed_loan_id)
+                    except Exception:
+                        pass
 
             self.log_audit_event(
                 user_id=officer_id_clean,

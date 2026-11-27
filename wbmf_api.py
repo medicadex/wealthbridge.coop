@@ -3415,6 +3415,15 @@ def review_loan_application(
             comments=payload.comments,
             is_president_override=bool(payload.is_president_override)
         )
+        # Marketplace purchase-financing sync (Stage 5, spec §11): when the
+        # reviewed loan is a MARKETPLACE_PURCHASE, propagate the decision back
+        # into the linked marketplace request and purchase. Best-effort and
+        # fully isolated from the loan approval result.
+        try:
+            from marketplace_api import sync_marketplace_financing_for_loan
+            sync_marketplace_financing_for_loan(db, loan_id)
+        except Exception as sync_err:
+            logger.warning(f"[MARKETPLACE] financing sync skipped for loan {loan_id}: {sync_err}")
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -5363,6 +5372,13 @@ def admin_link_member_on_behalf(target_id: int, payload: LinkMemberRequest, user
         cur.close()
         conn.close()
 
+
+# --- CO-CARE Marketplace (Stage 1 Foundation) ---
+# Mounted before the catch-all static mount so /api/marketplace/* routes resolve.
+# Reuses the shared DB engine and the existing bearer-token auth dependency.
+from marketplace_api import build_marketplace_router
+
+app.include_router(build_marketplace_router(db, get_current_user))
 
 app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="static")
 app.mount("/", StaticFiles(directory=os.path.dirname(__file__), html=True), name="web")

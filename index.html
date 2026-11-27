@@ -2072,6 +2072,14 @@
               </div>
             </a>
 
+            <a href="#/marketplace" id="sidebar-link-marketplace" class="sidebar-nav-item flex items-center justify-between px-3.5 py-3 rounded-xl transition text-slate-300 hover:text-white hover:bg-white/5">
+              <div class="flex items-center gap-3">
+                <span class="text-base">🛒</span>
+                <span>CO-CARE Marketplace</span>
+              </div>
+              <span class="px-2 py-0.5 rounded text-[10px] font-black bg-indigo-500/20 text-indigo-300">NEW</span>
+            </a>
+
             <a href="#/health" id="sidebar-link-health" class="sidebar-nav-item flex items-center justify-between px-3.5 py-3 rounded-xl transition text-slate-300 hover:text-white hover:bg-white/5">
               <div class="flex items-center gap-3">
                 <span class="text-base">🩺</span>
@@ -3574,6 +3582,625 @@
           <!-- =================================================================
                PAGE 7: EXECUTIVE GOVERNANCE
                ================================================================= -->
+          <!-- =====================================================================
+               CO-CARE MARKETPLACE (Stage 1 — Foundation)
+               Internal Market + External Market landing, navigation and context
+               ===================================================================== -->
+          <div id="page-marketplace" class="workspace-page hidden space-y-6" hidden>
+
+            <!-- Marketplace Hero -->
+            <div class="rounded-3xl bg-gradient-to-r from-wmcNavy-950 via-slate-900 to-wmcNavy-950 text-white p-6 sm:p-8 shadow-2xl border border-slate-800 relative overflow-hidden">
+              <div class="absolute -top-16 -right-10 w-56 h-56 rounded-full bg-indigo-500/10 blur-2xl pointer-events-none"></div>
+              <div class="relative flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+                <div class="space-y-2">
+                  <span class="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-indigo-300 bg-indigo-500/10 px-2.5 py-1 rounded-full border border-indigo-400/30">
+                    🛒 CO-CARE Marketplace
+                  </span>
+                  <h2 class="text-xl sm:text-2xl font-black tracking-tight">Cooperative Trade &amp; Commerce Exchange</h2>
+                  <p class="text-xs sm:text-sm text-slate-300 max-w-2xl">
+                    Buy and sell goods, foodstuff, assets and services member-to-member in the
+                    <span class="text-white font-bold">Internal Market</span>, or request
+                    cooperative-facilitated external voucher purchases in the
+                    <span class="text-white font-bold">External Market</span>.
+                  </p>
+                </div>
+                <div class="flex flex-col sm:flex-row lg:flex-col gap-2 shrink-0">
+                  <button type="button" onclick="openMarketplaceNewWindow()" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 text-wmcNavy-950 font-black text-xs shadow-lg hover:brightness-105 active:scale-95 transition flex items-center justify-center gap-2">
+                    <span>↗</span><span>Open in New Window</span>
+                  </button>
+                  <button type="button" onclick="openMarketplaceHotkeyModal()" class="px-4 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white font-bold text-xs hover:bg-white/20 active:scale-95 transition flex items-center justify-center gap-2">
+                    <span>⌨️</span><span>Shortcut: <span id="marketplace-hotkey-hint" class="font-mono">Ctrl+Shift+M</span></span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Live marketplace stats -->
+              <div class="relative grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6">
+                <div class="rounded-2xl bg-white/5 border border-white/10 p-3">
+                  <span class="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">Active Stores</span>
+                  <span id="mp-stat-stores" class="text-lg font-black text-white">–</span>
+                </div>
+                <div class="rounded-2xl bg-white/5 border border-white/10 p-3">
+                  <span class="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">Listings</span>
+                  <span id="mp-stat-products" class="text-lg font-black text-white">–</span>
+                </div>
+                <div class="rounded-2xl bg-white/5 border border-white/10 p-3">
+                  <span class="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">Categories</span>
+                  <span id="mp-stat-categories" class="text-lg font-black text-white">–</span>
+                </div>
+                <div class="rounded-2xl bg-white/5 border border-white/10 p-3">
+                  <span class="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">Your Store</span>
+                  <span id="mp-stat-mystore" class="text-lg font-black text-white">–</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Section Switch: Internal vs External Market -->
+            <div class="grid grid-cols-2 gap-3">
+              <button type="button" id="mp-section-btn-internal" onclick="switchMarketplaceSection('internal')" class="text-left p-4 rounded-2xl border-2 border-indigo-500 bg-indigo-50/60 shadow-sm transition active:scale-[0.99]">
+                <span class="text-2xl block">🏪</span>
+                <span class="block font-black text-sm text-wmcNavy-950 mt-1">Internal Market</span>
+                <span class="block text-[11px] text-slate-500">Member-to-member goods &amp; services</span>
+              </button>
+              <button type="button" id="mp-section-btn-external" onclick="switchMarketplaceSection('external')" class="text-left p-4 rounded-2xl border-2 border-slate-200 bg-white shadow-sm transition hover:border-slate-300 active:scale-[0.99]">
+                <span class="text-2xl block">🎟️</span>
+                <span class="block font-black text-sm text-wmcNavy-950 mt-1">External Market</span>
+                <span class="block text-[11px] text-slate-500">Cooperative-external vouchers</span>
+              </button>
+            </div>
+
+            <!-- INTERNAL MARKET PANEL -->
+            <div id="mp-panel-internal" class="space-y-5">
+              <div class="flex flex-wrap gap-2" id="mp-internal-tabs">
+                <button type="button" id="mp-tab-btn-browse" onclick="switchMarketplaceTab('browse')" class="mp-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition">🛍️ Browse Products</button>
+                <button type="button" id="mp-tab-btn-stores" onclick="switchMarketplaceTab('stores')" class="mp-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition">🏬 Browse Stores</button>
+                <button type="button" id="mp-tab-btn-mystore" onclick="switchMarketplaceTab('mystore')" class="mp-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition">🏪 My Store</button>
+                <button type="button" id="mp-tab-btn-purchases" onclick="switchMarketplaceTab('purchases')" class="mp-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition">🧾 My Purchases</button>
+                <button type="button" id="mp-tab-btn-seller" onclick="switchMarketplaceTab('seller')" class="mp-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition">📈 Seller Dashboard</button>
+                <button type="button" id="mp-tab-btn-orders" onclick="switchMarketplaceTab('orders')" class="mp-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition">📦 Orders</button>
+                <button type="button" id="mp-tab-btn-admin" onclick="switchMarketplaceTab('admin')" class="hidden px-3.5 py-2 rounded-xl text-xs font-bold transition">🛡️ Store Approvals</button>
+                <button type="button" id="mp-tab-btn-settings" onclick="switchMarketplaceTab('settings')" class="hidden px-3.5 py-2 rounded-xl text-xs font-bold transition">⚙️ Marketplace Settings</button>
+                <button type="button" id="mp-tab-btn-listings" onclick="switchMarketplaceTab('listings')" class="hidden px-3.5 py-2 rounded-xl text-xs font-bold transition">📋 Listings &amp; Categories</button>
+                <button type="button" id="mp-tab-btn-reports" onclick="switchMarketplaceTab('reports')" class="hidden px-3.5 py-2 rounded-xl text-xs font-bold transition">📊 Reports</button>
+              </div>
+
+              <!-- Tab: Browse Products (product-first catalogue — spec §7) -->
+              <div id="mp-tab-browse" class="space-y-5">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+                  <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">🛍️ Product &amp; Service Catalogue</h3>
+                      <p class="text-xs text-slate-500">Browse published listings from cooperative member stores.</p>
+                    </div>
+                    <input id="mp-catalogue-search" type="text" placeholder="Search products &amp; services…" oninput="_mpDebouncedLoadCatalogue()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs w-full lg:w-72 focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                  </div>
+                  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                    <select id="mp-catalogue-category" onchange="loadMarketplaceCatalogue()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">All categories</option>
+                    </select>
+                    <select id="mp-catalogue-type" onchange="loadMarketplaceCatalogue()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">All listing types</option>
+                      <option value="physical_goods">Physical Goods</option>
+                      <option value="foodstuff">Foodstuff</option>
+                      <option value="household_essentials">Household Essentials</option>
+                      <option value="productive_assets">Productive Assets</option>
+                      <option value="electronics">Electronics</option>
+                      <option value="service">Services</option>
+                    </select>
+                    <select id="mp-catalogue-condition" onchange="loadMarketplaceCatalogue()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">Any condition</option>
+                      <option value="new">New</option>
+                      <option value="fairly_used">Fairly Used</option>
+                      <option value="refurbished">Refurbished</option>
+                    </select>
+                    <select id="mp-catalogue-sort" onchange="loadMarketplaceCatalogue()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="newest">Newest first</option>
+                      <option value="price_asc">Price: Low to High</option>
+                      <option value="price_desc">Price: High to Low</option>
+                    </select>
+                    <input id="mp-catalogue-min" type="number" min="0" placeholder="Min ₦" onchange="loadMarketplaceCatalogue()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                    <input id="mp-catalogue-max" type="number" min="0" placeholder="Max ₦" onchange="loadMarketplaceCatalogue()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                  </div>
+                  <label class="flex items-center gap-2 mt-3 text-[11px] text-slate-500">
+                    <input id="mp-catalogue-available" type="checkbox" onchange="loadMarketplaceCatalogue()" class="rounded border-slate-300">
+                    Show only in-stock listings
+                  </label>
+                </div>
+                <div id="mp-catalogue-grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3"></div>
+              </div>
+
+              <!-- Tab: Browse Stores (Store Directory) -->
+              <div id="mp-tab-stores" class="hidden">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">🏬 Store Directory</h3>
+                      <p class="text-xs text-slate-500">Browse cooperative member stores and their listings.</p>
+                    </div>
+                    <div class="flex flex-col sm:flex-row gap-2">
+                      <input id="mp-stores-search" type="text" placeholder="Search stores…" oninput="_mpDebouncedLoadStores()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs w-full sm:w-52 focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <select id="mp-stores-category" onchange="loadMarketplaceStores()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                        <option value="">All categories</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div id="mp-stores-directory" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+                </div>
+              </div>
+
+              <!-- Tab: My Store -->
+              <div id="mp-tab-mystore" class="hidden">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <h3 class="font-black text-sm text-wmcNavy-950 mb-3">🏪 My Store</h3>
+                  <div id="mp-mystore-status" class="text-xs text-slate-500">Loading store status…</div>
+                  <div id="mp-mystore-form" class="hidden mt-5"></div>
+                </div>
+              </div>
+
+              <!-- Tab: My Purchases (Stage 4 — spec §12) -->
+              <div id="mp-tab-purchases" class="hidden">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">🧾 My Purchases</h3>
+                      <p class="text-xs text-slate-500">Track every marketplace order, deposit, financing request and delivery.</p>
+                    </div>
+                    <select id="mp-purchases-status" onchange="loadMyPurchases()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">All purchases</option>
+                      <option value="AWAITING_PAYMENT">Awaiting payment</option>
+                      <option value="FINANCING_PENDING">Financing pending</option>
+                      <option value="APPROVED">Approved</option>
+                      <option value="PROCESSING">Processing</option>
+                      <option value="AWAITING_DELIVERY">Awaiting delivery</option>
+                      <option value="DELIVERED">Delivered</option>
+                      <option value="COMPLETED">Completed</option>
+                      <option value="CANCELLED">Cancelled</option>
+                      <option value="DISPUTED">Disputed</option>
+                    </select>
+                  </div>
+                  <div id="mp-purchases-list" class="space-y-3">
+                    <p class="text-xs text-slate-400 py-6 text-center">You have no marketplace purchases yet.</p>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tab: Seller Dashboard (listing management — spec §6) -->
+              <div id="mp-tab-seller" class="hidden space-y-5">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">📈 Seller Dashboard</h3>
+                      <p class="text-xs text-slate-500">Create and manage your product and service listings.</p>
+                    </div>
+                    <button type="button" onclick="newMarketplaceListing()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-white font-black text-xs shadow-md hover:brightness-105 transition">＋ New Listing</button>
+                  </div>
+                  <div id="mp-seller-summary" class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4"></div>
+                  <div id="mp-seller-listings" class="space-y-3"></div>
+                </div>
+                <div id="mp-listing-editor" class="hidden"></div>
+
+                <!-- Orders received & fulfilment (Stage 6 — spec §13/§14) -->
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">📦 Orders Received</h3>
+                      <p class="text-xs text-slate-500">Accept, confirm availability, provide delivery details and attach evidence.</p>
+                    </div>
+                    <select id="mp-seller-orders-filter" onchange="loadSellerOrders()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">All orders</option>
+                      <option value="APPROVED">Approved (to accept)</option>
+                      <option value="AWAITING_DELIVERY">Awaiting delivery</option>
+                      <option value="DELIVERED">Delivered</option>
+                      <option value="COMPLETED">Completed</option>
+                      <option value="CANCELLED">Cancelled</option>
+                      <option value="DISPUTED">Disputed</option>
+                    </select>
+                  </div>
+                  <div id="mp-seller-orders-summary" class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4"></div>
+                  <div id="mp-seller-orders-list" class="space-y-3">
+                    <p class="text-xs text-slate-400 py-6 text-center">Loading orders…</p>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tab: Orders -->
+              <div id="mp-tab-orders" class="hidden">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <h3 class="font-black text-sm text-wmcNavy-950 mb-2">📦 Orders</h3>
+                  <p class="text-xs text-slate-500">Orders received, awaiting fulfilment and completed sales.</p>
+                  <p class="text-xs text-slate-400 py-6 text-center">No orders to display yet.</p>
+                </div>
+              </div>
+
+              <!-- Tab: Store Approvals (Administrators) -->
+              <div id="mp-tab-admin" class="hidden">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">🛡️ Store Approvals</h3>
+                      <p class="text-xs text-slate-500">Approve, reject, suspend or reactivate member stores.</p>
+                    </div>
+                    <select id="mp-admin-status-filter" onchange="loadMarketplaceAdminStores()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">All statuses</option>
+                      <option value="PENDING_APPROVAL" selected>Pending approval</option>
+                      <option value="APPROVED">Active</option>
+                      <option value="SUSPENDED">Suspended</option>
+                      <option value="REJECTED">Rejected</option>
+                      <option value="CLOSED">Closed</option>
+                    </select>
+                  </div>
+                  <div id="mp-admin-stores" class="space-y-3"></div>
+                </div>
+              </div>
+
+              <!-- Tab: Marketplace Settings (Administrators — Stage 5) -->
+              <div id="mp-tab-settings" class="hidden space-y-5">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">⚙️ Marketplace Settings</h3>
+                      <p class="text-xs text-slate-500">Charges, commissions, buyer financing profit and the marketplace financing mode.</p>
+                    </div>
+                    <button type="button" id="mp-settings-save" onclick="saveMarketplaceSettings()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-white font-black text-xs shadow-md hover:brightness-105 transition">Save Settings</button>
+                  </div>
+                  <div id="mp-settings-form" class="space-y-4">
+                    <p class="text-xs text-slate-400 py-6 text-center">Loading settings…</p>
+                  </div>
+                </div>
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">💳 Purchase Financing Requests</h3>
+                      <p class="text-xs text-slate-500">Track marketplace purchase financing and its linked loan-platform record.</p>
+                    </div>
+                    <select id="mp-admin-financing-filter" onchange="loadMarketplaceAdminFinancing()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">All statuses</option>
+                      <option value="UNDER_REVIEW">Under review</option>
+                      <option value="PENDING_INFO">Pending info</option>
+                      <option value="APPROVED">Approved</option>
+                      <option value="DISBURSED">Disbursed</option>
+                      <option value="COMPLETED">Completed</option>
+                      <option value="REJECTED">Rejected</option>
+                      <option value="CANCELLED">Cancelled</option>
+                    </select>
+                  </div>
+                  <div id="mp-admin-financing" class="space-y-3"></div>
+                </div>
+
+                <!-- Fulfilment & delivery monitoring (Stage 6 — spec §16) -->
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">🚚 Fulfilment &amp; Deliveries</h3>
+                      <p class="text-xs text-slate-500">Monitor delivery progress across all member stores.</p>
+                    </div>
+                    <select id="mp-admin-deliveries-filter" onchange="loadMarketplaceAdminDeliveries()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">All statuses</option>
+                      <option value="PREPARING">Preparing</option>
+                      <option value="SHIPPED">Shipped</option>
+                      <option value="DELIVERED">Delivered</option>
+                      <option value="CONFIRMED">Confirmed</option>
+                      <option value="CANCELLED">Cancelled</option>
+                    </select>
+                  </div>
+                  <div id="mp-admin-deliveries" class="space-y-3"></div>
+                </div>
+
+                <!-- Seller settlements (Stage 6 — spec §15/§16) -->
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">💰 Seller Settlements</h3>
+                      <p class="text-xs text-slate-500">Settle buyer-confirmed orders — posts the double-entry and credits the seller's member ledger.</p>
+                    </div>
+                    <select id="mp-admin-settlements-filter" onchange="loadMarketplaceAdminSettlements()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">All statuses</option>
+                      <option value="AWAITING_BUYER_CONFIRMATION">Awaiting buyer confirmation</option>
+                      <option value="PENDING_SETTLEMENT">Pending settlement</option>
+                      <option value="SETTLEMENT_PROCESSING">Processing</option>
+                      <option value="SETTLED">Settled</option>
+                      <option value="SETTLEMENT_FAILED">Failed</option>
+                      <option value="DISPUTED">Disputed</option>
+                      <option value="REVERSED">Reversed</option>
+                    </select>
+                  </div>
+                  <div id="mp-admin-settlements" class="space-y-3"></div>
+                </div>
+
+                <!-- Disputes (Stage 6 — spec §15/§16) -->
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">⚠️ Disputes</h3>
+                      <p class="text-xs text-slate-500">Investigate buyer/seller disputes raised before settlement.</p>
+                    </div>
+                    <select id="mp-admin-disputes-filter" onchange="loadMarketplaceAdminDisputes()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">All statuses</option>
+                      <option value="OPEN">Open</option>
+                      <option value="UNDER_REVIEW">Under review</option>
+                      <option value="RESOLVED">Resolved</option>
+                      <option value="REJECTED">Rejected</option>
+                      <option value="CANCELLED">Cancelled</option>
+                    </select>
+                  </div>
+                  <div id="mp-admin-disputes" class="space-y-3"></div>
+                </div>
+              </div>
+
+              <!-- Tab: Listings & Categories (Stage 8 — spec §16) -->
+              <div id="mp-tab-listings" class="hidden space-y-5">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">📋 Listing Moderation</h3>
+                      <p class="text-xs text-slate-500">Review, approve, reject or remove listings across all stores.</p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      <input type="text" id="mp-admin-listings-q" placeholder="Search title…" onkeyup="if(event.key==='Enter')loadMarketplaceAdminListings()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <select id="mp-admin-listings-filter" onchange="loadMarketplaceAdminListings()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                        <option value="">All statuses</option>
+                        <option value="PENDING_APPROVAL">Pending approval</option>
+                        <option value="PUBLISHED">Published</option>
+                        <option value="DRAFT">Draft</option>
+                        <option value="UNPUBLISHED">Unpublished</option>
+                        <option value="ARCHIVED">Archived</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div id="mp-admin-listings" class="space-y-3"></div>
+                </div>
+
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <h3 class="font-black text-sm text-wmcNavy-950 mb-3">🗂️ Product Categories &amp; Subcategories</h3>
+                  <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 mb-4">
+                    <input type="text" id="mp-cat-new-name" placeholder="Category name" class="px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                    <select id="mp-cat-new-parent" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">Top-level category</option>
+                    </select>
+                    <select id="mp-cat-new-type" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">Any listing type</option>
+                      <option value="physical_goods">Physical goods</option>
+                      <option value="foodstuff">Foodstuff</option>
+                      <option value="household_essentials">Household essentials</option>
+                      <option value="productive_assets">Productive assets</option>
+                      <option value="electronics">Electronics</option>
+                      <option value="service">Services</option>
+                    </select>
+                    <button type="button" onclick="mpCreateProductCategory()" class="px-4 py-2 rounded-xl bg-indigo-600 text-white font-black text-xs hover:bg-indigo-500 transition">＋ Add Category</button>
+                  </div>
+                  <div id="mp-admin-product-categories" class="space-y-2"></div>
+                </div>
+
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <h3 class="font-black text-sm text-wmcNavy-950 mb-3">🏬 Store Categories</h3>
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+                    <input type="text" id="mp-scat-new-name" placeholder="Store category name" class="px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                    <input type="text" id="mp-scat-new-desc" placeholder="Short description (optional)" class="px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                    <button type="button" onclick="mpCreateStoreCategory()" class="px-4 py-2 rounded-xl bg-indigo-600 text-white font-black text-xs hover:bg-indigo-500 transition">＋ Add Category</button>
+                  </div>
+                  <div id="mp-admin-store-categories" class="space-y-2"></div>
+                </div>
+              </div>
+
+              <!-- Tab: Reports (Stage 8 — spec §16/§27/§31) -->
+              <div id="mp-tab-reports" class="hidden space-y-5">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">📊 Marketplace Summary</h3>
+                      <p class="text-xs text-slate-500">Stores, listings, orders, financing, settlements, disputes and external requests.</p>
+                    </div>
+                    <button type="button" onclick="loadMarketplaceReports()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-black text-xs hover:bg-slate-200 transition">↻ Refresh</button>
+                  </div>
+                  <div id="mp-report-summary" class="space-y-3"></div>
+                </div>
+
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <h3 class="font-black text-sm text-wmcNavy-950 mb-3">⚖️ Financial Reconciliation</h3>
+                  <div id="mp-report-reconciliation" class="space-y-3"></div>
+                </div>
+
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <h3 class="font-black text-sm text-wmcNavy-950 mb-3">🏪 Seller Performance</h3>
+                  <div id="mp-report-sellers" class="space-y-2"></div>
+                </div>
+
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <h3 class="font-black text-sm text-wmcNavy-950 mb-3">📦 Product Performance</h3>
+                  <div id="mp-report-products" class="space-y-2"></div>
+                </div>
+
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <h3 class="font-black text-sm text-wmcNavy-950">🧮 Transaction Report</h3>
+                    <div class="flex items-center gap-2">
+                      <select id="mp-report-txn-type" onchange="loadMarketplaceReportTransactions()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                        <option value="ALL">All types</option>
+                        <option value="ORDERS">Orders</option>
+                        <option value="FINANCING">Financing</option>
+                        <option value="SETTLEMENTS">Settlements</option>
+                        <option value="EXTERNAL">External requests</option>
+                      </select>
+                      <select id="mp-report-txn-days" onchange="loadMarketplaceReportTransactions()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                        <option value="7">Last 7 days</option>
+                        <option value="30" selected>Last 30 days</option>
+                        <option value="90">Last 90 days</option>
+                        <option value="365">Last 365 days</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div id="mp-report-transactions" class="space-y-2"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- EXTERNAL MARKET PANEL (Stage 7 — spec §17–§21) -->
+            <div id="mp-panel-external" class="hidden space-y-5">
+              <!-- SureGift adapter status banner (populated by loadExternalMarket) -->
+              <div id="mp-ext-config-banner"></div>
+
+              <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                  <div class="flex items-start gap-3">
+                    <span class="text-2xl">🎟️</span>
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">External Market — SureGift Vouchers</h3>
+                      <p class="text-xs text-slate-500 mt-1 max-w-2xl">
+                        The External Market lets members request cooperative-facilitated purchases of
+                        external vouchers/gift-cards through the SureGift service, subject to cooperative
+                        approval. Members do not buy directly from Internal Market sellers here.
+                      </p>
+                    </div>
+                  </div>
+                  <button type="button" onclick="switchExternalTab('new')" class="shrink-0 px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-white font-black text-xs shadow-md hover:brightness-105 transition">＋ New Purchase Request</button>
+                </div>
+              </div>
+
+              <!-- External Market tabs -->
+              <div class="flex flex-wrap gap-2" id="mp-ext-tabs">
+                <button type="button" id="mp-ext-tab-btn-info" onclick="switchExternalTab('info')" class="mp-ext-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition">ℹ️ How It Works</button>
+                <button type="button" id="mp-ext-tab-btn-new" onclick="switchExternalTab('new')" class="mp-ext-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition">➕ New Purchase Request</button>
+                <button type="button" id="mp-ext-tab-btn-mine" onclick="switchExternalTab('mine')" class="mp-ext-tab-btn px-3.5 py-2 rounded-xl text-xs font-bold transition">🎟️ My External Purchases</button>
+                <button type="button" id="mp-ext-tab-btn-admin" onclick="switchExternalTab('admin')" class="hidden px-3.5 py-2 rounded-xl text-xs font-bold transition">🛡️ External Requests</button>
+              </div>
+
+              <!-- Tab: How It Works -->
+              <div id="mp-ext-tab-info" class="space-y-5">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <h3 class="font-black text-sm text-wmcNavy-950 mb-3">How the External Market works</h3>
+                  <ol class="space-y-2.5 text-xs text-slate-600">
+                    <li class="flex gap-2"><span class="font-black text-indigo-600">1.</span><span>Submit an external purchase request describing the voucher/gift-card you need and the amount.</span></li>
+                    <li class="flex gap-2"><span class="font-black text-indigo-600">2.</span><span>The cooperative reviews your request and may approve it for a specific amount.</span></li>
+                    <li class="flex gap-2"><span class="font-black text-indigo-600">3.</span><span>Once approved, you complete payment (including the Marketplace voucher commission) as instructed.</span></li>
+                    <li class="flex gap-2"><span class="font-black text-indigo-600">4.</span><span>After payment is verified, the cooperative requests the voucher from SureGift on your behalf.</span></li>
+                    <li class="flex gap-2"><span class="font-black text-indigo-600">5.</span><span>Your voucher code is delivered securely in <em>My External Purchases</em> for your eyes only.</span></li>
+                  </ol>
+                  <div class="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <p class="text-[11px] text-slate-500">
+                      ℹ️ A request is <strong>not</strong> a purchase. No voucher is generated until the
+                      cooperative approves your request, payment is confirmed, and SureGift successfully
+                      returns the voucher.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tab: New Purchase Request -->
+              <div id="mp-ext-tab-new" class="hidden space-y-5">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <h3 class="font-black text-sm text-wmcNavy-950 mb-1">➕ New External Purchase Request</h3>
+                  <p class="text-xs text-slate-500 mb-4">Tell us what external voucher or gift-card you would like the cooperative to facilitate.</p>
+                  <div id="mp-ext-form-error" class="hidden mb-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-700"></div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label class="block text-xs font-bold text-wmcNavy-950">Amount <span class="text-rose-500">*</span></label>
+                      <div class="flex items-center gap-2 mt-1.5">
+                        <span class="text-xs font-bold text-slate-400">₦</span>
+                        <input id="mp-ext-amount" type="number" min="0.01" step="0.01" placeholder="e.g. 50000" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      </div>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold text-wmcNavy-950">Currency</label>
+                      <select id="mp-ext-currency" class="mt-1.5 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                        <option value="NGN" selected>NGN — Nigerian Naira</option>
+                        <option value="USD">USD — US Dollar</option>
+                        <option value="GBP">GBP — Pound Sterling</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold text-wmcNavy-950">Preferred Product</label>
+                      <input id="mp-ext-product" type="text" placeholder="e.g. Amazon Gift Card" class="mt-1.5 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold text-wmcNavy-950">Preferred Merchant / Provider</label>
+                      <input id="mp-ext-merchant" type="text" placeholder="e.g. SureGift" class="mt-1.5 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold text-wmcNavy-950">Quantity</label>
+                      <input id="mp-ext-quantity" type="number" min="1" step="1" value="1" class="mt-1.5 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold text-wmcNavy-950">Purpose</label>
+                      <input id="mp-ext-purpose" type="text" placeholder="e.g. Online subscription" class="mt-1.5 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                    </div>
+                    <div class="sm:col-span-2">
+                      <label class="block text-xs font-bold text-wmcNavy-950">Product Description <span class="text-rose-500">*</span></label>
+                      <textarea id="mp-ext-description" rows="3" placeholder="Describe the voucher/gift-card you need (minimum 3 characters)." class="mt-1.5 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300"></textarea>
+                    </div>
+                    <div class="sm:col-span-2">
+                      <label class="block text-xs font-bold text-wmcNavy-950">Additional Information</label>
+                      <textarea id="mp-ext-additional" rows="2" placeholder="Anything else the cooperative should know (optional)." class="mt-1.5 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300"></textarea>
+                    </div>
+                  </div>
+                  <div class="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <p class="text-[11px] text-slate-500">The payable amount includes the Marketplace <strong>Voucher Commission</strong> configured by the administrator. The exact commission is confirmed when your request is approved.</p>
+                  </div>
+                  <div class="flex items-center gap-2 mt-5">
+                    <button type="button" id="mp-ext-submit" onclick="submitExternalRequest()" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-white font-black text-xs shadow-md hover:brightness-105 transition">Submit Request</button>
+                    <button type="button" onclick="switchExternalTab('mine')" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition">Cancel</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tab: My External Purchases -->
+              <div id="mp-ext-tab-mine" class="hidden space-y-5">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">🎟️ My External Purchases</h3>
+                      <p class="text-xs text-slate-500">Track your external voucher requests, payments and delivered vouchers.</p>
+                    </div>
+                    <select id="mp-ext-my-filter" onchange="loadMyExternalRequests()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">All requests</option>
+                      <option value="REQUEST_SUBMITTED">Submitted</option>
+                      <option value="UNDER_REVIEW">Under review</option>
+                      <option value="AWAITING_PAYMENT">Awaiting payment</option>
+                      <option value="PROCESSING_WITH_SUREGIFT">Processing</option>
+                      <option value="VOUCHER_GENERATED">Voucher generated</option>
+                      <option value="VOUCHER_DELIVERED">Delivered</option>
+                      <option value="REJECTED">Rejected</option>
+                      <option value="FAILED">Failed</option>
+                      <option value="CANCELLED">Cancelled</option>
+                      <option value="REFUNDED">Refunded</option>
+                    </select>
+                  </div>
+                  <div id="mp-ext-mine-list" class="space-y-3">
+                    <p class="text-xs text-slate-400 py-6 text-center">You have no external purchase requests yet.</p>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tab: External Requests (Administrators) -->
+              <div id="mp-ext-tab-admin" class="hidden space-y-5">
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                    <div>
+                      <h3 class="font-black text-sm text-wmcNavy-950">🛡️ External Requests</h3>
+                      <p class="text-xs text-slate-500">Review, approve, confirm payment, request vouchers from SureGift and reconcile.</p>
+                    </div>
+                    <select id="mp-ext-admin-filter" onchange="loadExternalAdminRequests()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+                      <option value="">All statuses</option>
+                      <option value="REQUEST_SUBMITTED">Submitted</option>
+                      <option value="UNDER_REVIEW">Under review</option>
+                      <option value="AWAITING_PAYMENT">Awaiting payment</option>
+                      <option value="PROCESSING_WITH_SUREGIFT">Processing with SureGift</option>
+                      <option value="VOUCHER_GENERATED">Voucher generated</option>
+                      <option value="VOUCHER_DELIVERED">Delivered</option>
+                      <option value="REJECTED">Rejected</option>
+                      <option value="FAILED">Failed</option>
+                      <option value="CANCELLED">Cancelled</option>
+                      <option value="REFUNDED">Refunded</option>
+                    </select>
+                  </div>
+                  <div id="mp-ext-admin-list" class="space-y-3">
+                    <p class="text-xs text-slate-400 py-6 text-center">Loading external requests…</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
           <div id="page-executive" class="workspace-page hidden space-y-8">
             <div id="portal-executive-section" class="space-y-8">
         
@@ -8629,6 +9256,167 @@
     </div>
 
     <!-- =====================================================================
+         MARKETPLACE KEYBOARD SHORTCUT CONFIGURATION MODAL
+         ===================================================================== -->
+    <div id="modal-marketplace-hotkey" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
+      <div class="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden space-y-5 p-6 animate-scale-up">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-200">
+          <div class="flex items-center gap-2.5">
+            <span class="text-xl">⌨️</span>
+            <div>
+              <h3 class="font-black text-base text-wmcNavy-950">Marketplace Shortcut</h3>
+              <p class="text-[11px] text-slate-400">Open the CO-CARE Marketplace from anywhere</p>
+            </div>
+          </div>
+          <button type="button" onclick="closeMarketplaceHotkeyModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-sm transition">
+            ✕
+          </button>
+        </div>
+
+        <div class="text-xs text-slate-600 space-y-3">
+          <p>Your current shortcut is shown below. Click the field and press your desired key combination (must include Ctrl, Alt or ⌘).</p>
+          <button type="button" id="marketplace-hotkey-input" onclick="captureMarketplaceHotkey()" class="w-full py-3 rounded-xl border-2 border-dashed border-indigo-300 bg-indigo-50/60 font-mono font-black text-sm text-wmcNavy-950 tracking-wide">
+            Ctrl+Shift+M
+          </button>
+          <p class="text-[11px] text-slate-400">Press <span class="font-mono font-bold">Esc</span> while capturing to cancel.</p>
+        </div>
+
+        <div class="flex items-center gap-2 pt-2">
+          <button type="button" onclick="saveMarketplaceHotkey()" class="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-xs shadow-md transition">
+            Save Shortcut
+          </button>
+          <button type="button" onclick="resetMarketplaceHotkey()" class="py-2.5 px-4 rounded-xl border border-slate-300 text-slate-600 font-bold text-xs hover:bg-slate-100 transition">
+            Reset
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Marketplace store detail modal (Stage 2) -->
+    <div id="modal-mp-store" onclick="if(event.target === this) closeMpStoreModal()" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
+      <div class="bg-white rounded-3xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[88vh] overflow-y-auto animate-scale-up">
+        <div class="flex items-center justify-between p-5 border-b border-slate-200 sticky top-0 bg-white z-10">
+          <h3 class="font-black text-sm text-wmcNavy-950">🏬 Store Details</h3>
+          <button type="button" onclick="closeMpStoreModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-sm transition">✕</button>
+        </div>
+        <div id="mp-store-modal-body" class="p-5"></div>
+      </div>
+    </div>
+
+    <!-- Marketplace product detail modal (Stage 3) -->
+    <div id="modal-mp-product" onclick="if(event.target === this) closeMpProductModal()" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
+      <div class="bg-white rounded-3xl max-w-3xl w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] overflow-y-auto animate-scale-up">
+        <div class="flex items-center justify-between p-5 border-b border-slate-200 sticky top-0 bg-white z-10">
+          <h3 class="font-black text-sm text-wmcNavy-950">🛍️ Product Details</h3>
+          <button type="button" onclick="closeMpProductModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-sm transition">✕</button>
+        </div>
+        <div id="mp-product-modal-body" class="p-5"></div>
+      </div>
+    </div>
+
+    <!-- Marketplace purchase checkout modal (Stage 4) -->
+    <div id="modal-mp-purchase" onclick="if(event.target === this) closeMpPurchaseModal()" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
+      <div class="bg-white rounded-3xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] overflow-y-auto animate-scale-up">
+        <div class="flex items-center justify-between p-5 border-b border-slate-200 sticky top-0 bg-white z-10">
+          <h3 class="font-black text-sm text-wmcNavy-950">🛒 Complete Your Purchase</h3>
+          <button type="button" onclick="closeMpPurchaseModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-sm transition">✕</button>
+        </div>
+        <div id="mp-purchase-modal-body" class="p-5"></div>
+      </div>
+    </div>
+
+    <!-- Marketplace order detail modal (Stage 4) -->
+    <div id="modal-mp-order" onclick="if(event.target === this) closeMpOrderModal()" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
+      <div class="bg-white rounded-3xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] overflow-y-auto animate-scale-up">
+        <div class="flex items-center justify-between p-5 border-b border-slate-200 sticky top-0 bg-white z-10">
+          <h3 class="font-black text-sm text-wmcNavy-950">🧾 Purchase Details</h3>
+          <button type="button" onclick="closeMpOrderModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-sm transition">✕</button>
+        </div>
+        <div id="mp-order-modal-body" class="p-5"></div>
+      </div>
+    </div>
+
+    <!-- Marketplace seller delivery modal (Stage 6) -->
+    <div id="modal-mp-delivery" onclick="if(event.target === this) closeMpDeliveryModal()" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
+      <div class="bg-white rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] overflow-y-auto animate-scale-up">
+        <div class="flex items-center justify-between p-5 border-b border-slate-200 sticky top-0 bg-white z-10">
+          <h3 class="font-black text-sm text-wmcNavy-950">🚚 Delivery Details <span id="mp-delivery-order-ref" class="text-[11px] font-mono font-bold text-slate-400"></span></h3>
+          <button type="button" onclick="closeMpDeliveryModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-sm transition">✕</button>
+        </div>
+        <div class="p-5 space-y-3">
+          <div>
+            <label class="text-[10px] font-black uppercase tracking-wider text-slate-400">Delivery status</label>
+            <select id="mp-delivery-status" class="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+              <option value="PREPARING">Preparing</option>
+              <option value="SHIPPED">Shipped</option>
+              <option value="DELIVERED">Delivered</option>
+            </select>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="text-[10px] font-black uppercase tracking-wider text-slate-400">Carrier</label>
+              <input id="mp-delivery-carrier" type="text" maxlength="120" class="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300" placeholder="e.g. Dispatch rider, GIG">
+            </div>
+            <div>
+              <label class="text-[10px] font-black uppercase tracking-wider text-slate-400">Tracking number</label>
+              <input id="mp-delivery-tracking" type="text" maxlength="120" class="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+            </div>
+          </div>
+          <div>
+            <label class="text-[10px] font-black uppercase tracking-wider text-slate-400">Delivery address</label>
+            <input id="mp-delivery-address" type="text" maxlength="255" class="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300">
+          </div>
+          <div>
+            <label class="text-[10px] font-black uppercase tracking-wider text-slate-400">Delivery note</label>
+            <textarea id="mp-delivery-note" rows="2" maxlength="1000" class="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300"></textarea>
+          </div>
+          <div>
+            <label class="text-[10px] font-black uppercase tracking-wider text-slate-400">Delivery evidence (photo/receipt)</label>
+            <input id="mp-delivery-file" type="file" accept="image/*,.pdf" class="mt-1 w-full text-xs text-slate-500 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100">
+          </div>
+          <div class="flex gap-2 pt-1">
+            <button type="button" id="mp-delivery-submit" onclick="submitMpDelivery()" class="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-white font-black text-xs shadow-md hover:brightness-105 transition">Save delivery</button>
+            <button type="button" onclick="closeMpDeliveryModal()" class="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-bold text-xs hover:bg-slate-50 transition">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Marketplace dispute modal (Stage 6) -->
+    <div id="modal-mp-dispute" onclick="if(event.target === this) closeMpDisputeModal()" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
+      <div class="bg-white rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] overflow-y-auto animate-scale-up">
+        <div class="flex items-center justify-between p-5 border-b border-slate-200 sticky top-0 bg-white z-10">
+          <h3 class="font-black text-sm text-wmcNavy-950">⚠️ Raise a Dispute <span id="mp-dispute-order-ref" class="text-[11px] font-mono font-bold text-slate-400"></span></h3>
+          <button type="button" onclick="closeMpDisputeModal()" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold text-sm transition">✕</button>
+        </div>
+        <div class="p-5 space-y-3">
+          <div>
+            <label class="text-[10px] font-black uppercase tracking-wider text-slate-400">Reason</label>
+            <select id="mp-dispute-category" class="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300">
+              <option value="NOT_RECEIVED">Not received</option>
+              <option value="INCOMPLETE_DELIVERY">Incomplete delivery</option>
+              <option value="DEFECTIVE">Defective item</option>
+              <option value="WRONG_ITEM">Wrong item</option>
+              <option value="OTHER">Other</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-[10px] font-black uppercase tracking-wider text-slate-400">Describe the issue *</label>
+            <textarea id="mp-dispute-description" rows="3" maxlength="2000" class="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300" placeholder="Explain what happened…"></textarea>
+          </div>
+          <div>
+            <label class="text-[10px] font-black uppercase tracking-wider text-slate-400">Supporting evidence (optional)</label>
+            <input id="mp-dispute-file" type="file" accept="image/*,.pdf" class="mt-1 w-full text-xs text-slate-500 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100">
+          </div>
+          <div class="flex gap-2 pt-1">
+            <button type="button" id="mp-dispute-submit" onclick="submitMpDispute()" class="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs shadow-md transition">Submit dispute</button>
+            <button type="button" onclick="closeMpDisputeModal()" class="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-bold text-xs hover:bg-slate-50 transition">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- =====================================================================
          ADMIN MEMBER FINANCIAL HEALTH DIAGNOSTIC MODAL
          ===================================================================== -->
     <div id="modal-admin-financial-health" onclick="if(event.target === this) closeAdminFinancialHealthModal()" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
@@ -9306,6 +10094,14 @@
           <div class="flex-1">
             <span class="block text-white font-bold">0% Loans &amp; Welfare</span>
             <span class="text-[10px] text-slate-400 block">Apply, Track, Appeal Loans</span>
+          </div>
+        </button>
+
+        <button type="button" onclick="closeMobileDrawer(); navigateTo('marketplace')" class="w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-slate-300 hover:text-white hover:bg-white/5 text-left transition font-semibold">
+          <span class="text-lg">🛒</span>
+          <div class="flex-1">
+            <span class="block text-white font-bold">CO-CARE Marketplace</span>
+            <span class="text-[10px] text-slate-400 block">Trade, Shop &amp; Cooperative Financing</span>
           </div>
         </button>
 
@@ -10195,7 +10991,7 @@
   </div>
 
 
-  <script src="app.js?v=20261126-shares500-v12"></script>
+  <script src="app.js?v=20261127-marketplace-stage8-v20"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER
