@@ -651,11 +651,13 @@ def create_linked_marketplace_loan(
     if principal <= 0:
         raise ValueError("The cooperative financing amount must be greater than zero.")
 
-    # Marketplace-admin-controlled profit — the buyer's repayment profit is
-    # governed here rather than by the product's own admin fee.
+    # Marketplace-admin-controlled profit + product form_fee (if configured).
     profit_pct = Decimal(str(settings.get("buyer_financing_profit_percent") or 0))
     profit_fee = _money(principal * profit_pct / Decimal("100"))
-    total_payable = _money(principal + profit_fee)
+    raw_form = product.get("form_fee")
+    form_fee = _money(raw_form) if raw_form is not None else Decimal("0.00")
+    admin_fee = _money(form_fee + profit_fee)
+    total_payable = _money(principal + admin_fee)
 
     raw_tenure = tenure_months if (tenure_months is not None and int(tenure_months) > 0) else (settings.get("default_financing_tenure_months") or 6)
     tenure = int(raw_tenure)
@@ -706,7 +708,7 @@ def create_linked_marketplace_loan(
         """,
         (
             ref, member_id, product.get("id"), principal,
-            profit_fee, total_payable, tenure,
+            admin_fee, total_payable, tenure,
             monthly_inst, total_payable,
             narration, order_id, financing_id,
         ),

@@ -16553,6 +16553,20 @@ class WealthbridgeDB:
                         sync_marketplace_financing_for_loan(self, disbursed_loan_id)
                     except Exception:
                         pass
+                if transaction_type == "CREDIT" and alloc_cleaned.get("loan_repayment", 0.0) > 0:
+                    try:
+                        from marketplace_api import sync_marketplace_financing_for_loan
+                        c_sync = self.get_connection()
+                        cur_sync = c_sync.cursor(dictionary=True)
+                        cur_sync.execute("""
+                            SELECT id FROM loans
+                            WHERE member_id = %s AND loan_category = 'MARKETPLACE_PURCHASE' AND status = 'COMPLETED';
+                        """, (member_id,))
+                        for lr_s in (cur_sync.fetchall() or []):
+                            sync_marketplace_financing_for_loan(self, lr_s["id"])
+                        c_sync.close()
+                    except Exception:
+                        pass
 
             self.log_audit_event(
                 user_id=officer_id_clean,
