@@ -12583,11 +12583,32 @@ async function handleManualBankPaymentSubmit(e) {
   e.preventDefault();
   if (!currentUser || !currentUser.id) return;
 
-  const amount = parseFloat(document.getElementById("manual-pay-amount").value);
-  const bankRef = document.getElementById("manual-pay-bank-ref").value.trim();
-  const paymentDate = document.getElementById("manual-pay-date").value;
-  const tellerNarration = document.getElementById("manual-pay-narration").value.trim();
-  const fileInput = document.getElementById("manual-pay-receipt-file");
+  const amountEl = document.getElementById("manual-pmt-amount") || document.getElementById("manual-pay-amount");
+  const refEl = document.getElementById("manual-pmt-ref") || document.getElementById("manual-pay-bank-ref");
+  const dateEl = document.getElementById("manual-pmt-date") || document.getElementById("manual-pay-date");
+  const narrEl = document.getElementById("manual-pmt-narration") || document.getElementById("manual-pay-narration");
+  const fileInput = document.getElementById("manual-pmt-receipt") || document.getElementById("manual-pay-receipt-file");
+  const submitBtn = document.getElementById("btn-submit-manual-pmt");
+
+  const amount = parseFloat(amountEl ? amountEl.value : "0");
+  const bankRef = refEl ? refEl.value.trim() : "";
+  const paymentDate = dateEl ? dateEl.value : "";
+  const tellerNarration = narrEl ? narrEl.value.trim() : "";
+
+  if (!amount || amount <= 0) {
+    alert("Please enter a valid payment amount.");
+    return;
+  }
+  if (!bankRef || bankRef.length < 3) {
+    alert("Please enter a valid bank reference or teller number.");
+    return;
+  }
+
+  const origBtnHtml = submitBtn ? submitBtn.innerHTML : "";
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = "<span>⏳</span><span>Logging Payment...</span>";
+  }
 
   let receiptUrl = "";
 
@@ -12608,6 +12629,7 @@ async function handleManualBankPaymentSubmit(e) {
       receiptUrl = upData.file_url;
     } catch (err) {
       alert("Could not upload teller receipt: " + err.message);
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.innerHTML = origBtnHtml; }
       return;
     }
   }
@@ -12629,12 +12651,15 @@ async function handleManualBankPaymentSubmit(e) {
     if (res.ok) {
       alert(`✅ Transfer Logged Successfully!\nReference: ${data.payment_reference}\nTreasury Officers (FinSec, Treasurer) have received notification for automatic verification.`);
       closeLogManualBankPaymentModal();
-      document.getElementById("form-log-manual-payment").reset();
+      const formEl = document.getElementById("form-log-bank-payment") || document.getElementById("form-log-manual-payment");
+      if (formEl) formEl.reset();
     } else {
       alert("Error logging payment: " + (data.detail || "Failed"));
     }
   } catch (err) {
     alert("Connection error while logging transfer.");
+  } finally {
+    if (submitBtn) { submitBtn.disabled = false; submitBtn.innerHTML = origBtnHtml; }
   }
 }
 window.handleManualBankPaymentSubmit = handleManualBankPaymentSubmit;
