@@ -4685,14 +4685,38 @@ class WealthbridgeDB:
             existing = cursor.fetchone()
             if existing:
                 cur_adv_reg = float(existing.get("amount_registration_fee") or 0.0)
+                needs_update = False
+                new_reg_fee = cur_adv_reg
                 if not member.get("registration_fee_paid", False) and cur_adv_reg == 0.0 and existing.get("status") != "FULLY_SETTLED":
+                    new_reg_fee = statutory_reg_fee
+                    needs_update = True
+
+                # Dynamically refresh prior-period unpaid arrears if this period is not yet settled
+                cur_arrears = float(existing.get("amount_arrears") or 0.0)
+                new_arrears = cur_arrears
+                if existing.get("status") != "FULLY_SETTLED":
+                    cursor.execute("""
+                        SELECT COALESCE(SUM(outstanding_balance), 0) AS total_arrears
+                        FROM payment_advices
+                        WHERE member_id = %s AND billing_period < %s AND status != 'FULLY_SETTLED';
+                    """, (member_id, period))
+                    arr_row = cursor.fetchone()
+                    calc_arrears = round(float(arr_row["total_arrears"]) if arr_row and arr_row.get("total_arrears") else 0.0, 2)
+                    if abs(calc_arrears - cur_arrears) > 0.01:
+                        new_arrears = calc_arrears
+                        needs_update = True
+
+                if needs_update:
+                    delta = (new_reg_fee - cur_adv_reg) + (new_arrears - cur_arrears)
                     cursor.execute("""
                         UPDATE payment_advices
                         SET amount_registration_fee = %s,
+                            amount_arrears = %s,
                             total_expected_amount = total_expected_amount + %s,
-                            outstanding_balance = outstanding_balance + %s
+                            outstanding_balance = GREATEST(0.00, outstanding_balance + %s),
+                            updated_at = NOW()
                         WHERE id = %s;
-                    """, (Decimal(str(statutory_reg_fee)), Decimal(str(statutory_reg_fee)), Decimal(str(statutory_reg_fee)), existing["id"]))
+                    """, (Decimal(str(new_reg_fee)), Decimal(str(new_arrears)), Decimal(str(delta)), Decimal(str(delta)), existing["id"]))
                     conn.commit()
                     cursor.execute("SELECT * FROM payment_advices WHERE id = %s;", (existing["id"],))
                     existing = cursor.fetchone()
@@ -4988,17 +5012,20 @@ class WealthbridgeDB:
                 LEFT JOIN member_administrative_accounts maa ON al.id = maa.ledger_id AND maa.member_id = %s
                 WHERE al.status = 'ACTIVE' AND al.is_mandatory = TRUE;
             """, (adv["member_id"],))
+            rem_period_levy_paid = float(adv.get("paid_admin_levy", 0.0) or 0.0)
             for lvy in cur.fetchall():
                 b_amt = float(lvy["billing_amount"])
                 t_amt = float(lvy["target_amount"] or 0.0)
                 p_amt = float(lvy["total_paid"])
                 due_val = min(b_amt, max(0.0, t_amt - p_amt)) if t_amt > 0 else b_amt
+                period_paid_for_item = min(due_val, rem_period_levy_paid) if rem_period_levy_paid > 0 else 0.0
+                rem_period_levy_paid = max(0.0, rem_period_levy_paid - period_paid_for_item)
                 active_dues_list.append({
                     "id": lvy["id"],
                     "code": lvy["ledger_code"],
                     "title": lvy["title"],
                     "amount": due_val,
-                    "total_paid": p_amt
+                    "total_paid": round(period_paid_for_item, 2)
                 })
             cur.close()
             conn.close()
