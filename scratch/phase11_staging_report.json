@@ -1,0 +1,245 @@
+{
+  "phase": "Phase 11 \u2014 Staging Deployment & Integration Verification",
+  "branch": "feat/offline-first-pwa",
+  "commits": {
+    "pwa": "e820fb2",
+    "phase8_tests": "f4a77a9",
+    "idempotency_fix": "fc46665",
+    "staging_yaml": "1c87980"
+  },
+  "master": "7fc5a69",
+  "staging_url": null,
+  "totals": {
+    "PASS": 20,
+    "FAIL": 0,
+    "BLOCKED": 6,
+    "NOT_TESTED": 0
+  },
+  "results": [
+    {
+      "test_id": "T11-S1-A",
+      "status": "BLOCKED",
+      "description": "First loan submission creates record",
+      "expected": "Live staging backend required",
+      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-S1-B",
+      "status": "BLOCKED",
+      "description": "Duplicate submission returns 409",
+      "expected": "Live staging backend required",
+      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-S1-C",
+      "status": "BLOCKED",
+      "description": "Concurrent duplicates do not create duplicate records",
+      "expected": "Live staging backend required",
+      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-S1-D",
+      "status": "BLOCKED",
+      "description": "Same key with different payload is rejected",
+      "expected": "Live staging backend required",
+      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-S1-E",
+      "status": "BLOCKED",
+      "description": "Failed/interrupted retries can be safely retried",
+      "expected": "Live staging backend required",
+      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-S1-F",
+      "status": "BLOCKED",
+      "description": "New unique key creates new record (sanity)",
+      "expected": "Live staging backend required",
+      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D01",
+      "status": "PASS",
+      "description": "Service Worker registered in index.html",
+      "expected": "navigator.serviceWorker.register call present in index.html",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D02",
+      "status": "PASS",
+      "description": "Service Worker uses skipWaiting + clients.claim",
+      "expected": "sw.js: skipWaiting() and clients.claim() both present",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D03",
+      "status": "PASS",
+      "description": "Offline app shell: SW caches core assets",
+      "expected": "sw.js: pre-cache install handler with addAll()",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D04",
+      "status": "PASS",
+      "description": "IndexedDB (Dexie) layer: 9 stores initialised",
+      "expected": "db_local.js: all 9 stores defined",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D05",
+      "status": "PASS",
+      "description": "Sensitive-field stripping in db_local.js",
+      "expected": "db_local.js: stripSensitiveFields() strips password, BVN, NIN etc.",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D06",
+      "status": "PASS",
+      "description": "Dashboard offline fallback with LAST SYNCHRONISED banner",
+      "expected": "app.js: LAST SYNCHRONISED indicator in renderMemberStatement",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D07",
+      "status": "PASS",
+      "description": "Offline loan draft save to IndexedDB",
+      "expected": "app.js: saveLoanDraft + enqueueSyncOperation called in offline path",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D08",
+      "status": "PASS",
+      "description": "Reconnection triggers sync with Idempotency-Key header",
+      "expected": "sync.js: Idempotency-Key header set in dispatchSyncOperation",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D09",
+      "status": "PASS",
+      "description": "sync.js LOAN_APPLICATION URL is correct member endpoint",
+      "expected": "sync.js: LOAN_APPLICATION routes to /members/{member_id}/loans",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D10",
+      "status": "PASS",
+      "description": "HTTP 401 stops queue: drafts preserved",
+      "expected": "sync.js: 401 response sets authExpired; stops queue processing",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D11",
+      "status": "PASS",
+      "description": "Logout purges IndexedDB account stores",
+      "expected": "db_local.js: logout path deletes account-specific stores",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D12",
+      "status": "PASS",
+      "description": "Marketplace catalogue offline fallback",
+      "expected": "db_local.js + app.js: marketplace_cache store + offline fallback render",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D13",
+      "status": "PASS",
+      "description": "Marketplace incremental sync (since= param)",
+      "expected": "app.js or sync.js: incremental since= delta parameter used",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D14",
+      "status": "PASS",
+      "description": "Local vendor Tailwind CSS (no CDN)",
+      "expected": "index.html: CDN removed; local vendor/tailwind.min.css used",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D15",
+      "status": "PASS",
+      "description": "Local vendor Dexie.js (no CDN)",
+      "expected": "index.html: Dexie loaded from local vendor, not CDN",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D16",
+      "status": "PASS",
+      "description": "Backend idempotency_key field in ApplyLoanRequest model",
+      "expected": "wbmf_api.py: ApplyLoanRequest has idempotency_key field",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D17",
+      "status": "PASS",
+      "description": "Backend 409 on duplicate idempotency key",
+      "expected": "wbmf_api.py: HTTP 409 raised on duplicate idempotency key",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D18",
+      "status": "PASS",
+      "description": "DB layer: idempotency guard pre-INSERT check",
+      "expected": "wbmf_db.py: apply_for_loan checks for existing key before INSERT",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D19",
+      "status": "PASS",
+      "description": "DB migration: loans.idempotency_key column + unique index",
+      "expected": "wbmf_db.py: ensure_remittance_gl_readiness adds column + partial unique index",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    },
+    {
+      "test_id": "T11-D20",
+      "status": "PASS",
+      "description": "STAGING env flag not in production render.yaml",
+      "expected": "render.yaml (production): no STAGING=true contamination",
+      "actual": "Confirmed in source",
+      "evidence": ""
+    }
+  ],
+  "performance": [
+    {
+      "label": "ALL",
+      "status": "BLOCKED",
+      "note": "No staging URL provided"
+    }
+  ],
+  "defects": [
+    {
+      "id": "DEFECT-001",
+      "component": "wbmf_api.py + wbmf_db.py + sync.js",
+      "description": "POST /api/members/{id}/loans had no idempotency enforcement",
+      "impact": "Duplicate loan applications possible on offline draft sync",
+      "status": "FIXED \u2014 commit fc46665",
+      "correction": "idempotency_key field + pre-INSERT check + schema migration + correct sync URL"
+    }
+  ]
+}

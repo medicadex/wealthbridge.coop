@@ -291,6 +291,23 @@
         if (LDB) LDB.upsertTransactions(memberId, txns).catch(() => {});
       }
     } catch (_) {}
+
+    // Incremental marketplace catalogue delta pull using ?since=
+    try {
+      const LDB = global.WealthbridgeLocalDB;
+      const lastMpSync = LDB && typeof LDB.getLastMarketplaceSync === 'function'
+        ? await LDB.getLastMarketplaceSync()
+        : null;
+      const mpUrl = lastMpSync
+        ? `${global.API_BASE_URL}/marketplace/catalogue?since=${encodeURIComponent(lastMpSync)}`
+        : `${global.API_BASE_URL}/marketplace/catalogue`;
+      const res = await fetch(mpUrl);
+      if (res.ok) {
+        const data = await res.json();
+        const products = data.products || [];
+        if (LDB) await LDB.saveMarketplaceCache(products, !lastMpSync);
+      }
+    } catch (_) {}
   }
 
   // ── Init ──────────────────────────────────────────────────────────────

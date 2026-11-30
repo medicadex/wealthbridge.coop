@@ -337,6 +337,13 @@
     }, 0);
   }
 
+  async function getLastMarketplaceSync() {
+    return safeRun(async (instance) => {
+      const row = await instance.sync_metadata.get('last_marketplace_sync');
+      return row ? row.value : null;
+    }, null);
+  }
+
   async function getMarketplaceCache(filter = {}) {
     return safeRun(async (instance) => {
       let list = await instance.marketplace_cache.toArray();
@@ -511,6 +518,7 @@
     getNotifications,
     saveMarketplaceCache,
     getMarketplaceCache,
+    getLastMarketplaceSync,
     generateIdempotencyKey,
     saveLoanDraft,
     getLoanDrafts,
