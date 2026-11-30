@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>WB Phase 8 Test Harness</title></head>
+<body>
+<div id="wmc-offline-sync-banner" class="hidden"></div>
+<div id="page-dashboard" class="hidden">
+  <div id="stat-savings"></div>
+  <div id="stat-avail-savings"></div>
+  <div id="stat-shares-amount"></div>
+  <div id="stat-shares-units"></div>
+  <div id="stat-share-qual"></div>
+  <div id="stat-loan-limit"></div>
+  <div id="loans-stat-loan-limit"></div>
+  <div id="stat-welfare"></div>
+  <div id="stat-welfare-months"></div>
+  <div id="mp-catalogue-grid"></div>
+</div>
+<script src="/static/vendor/dexie.min.js"></script>
+<script src="/db_local.js"></script>
+<script>
+// ═══════════════════════════════════════════════════════════════════════
+// WEALTHBRIDGE PHASE 8 — BROWSER-SIDE TEST HARNESS
+// Tests IndexedDB operations, sensitive field stripping, isolation, etc.
+// Results are exposed via window.__TEST_RESULTS for the Python runner.
+// ═══════════════════════════════════════════════════════════════════════
+
+const RESULTS = {};
+const LDB = window.WealthbridgeLocalDB;
+
+function pass(id, detail) { RESULTS[id] = { status: 'PASS', detail }; }
+function fail(id, detail) { RESULTS[id] = { status: 'FAIL', detail }; }
+
+async function runAllTests() {
+  try { await test3_offlineLoanDraft(); } catch(e) { fail('T3', e.toString()); }
+  try { await test5_duplicatePrevention(); } catch(e) { fail('T5', e.toString()); }
+  try { await test7_manualLogoutClear(); } catch(e) { fail('T7', e.toString()); }
+  try { await test8_sessionExpiredKeepDrafts(); } catch(e) { fail('T8', e.toString()); }
+  try { await test9_accountSwitchIsolation(); } catch(e) { fail('T9', e.toString()); }
+  try { await test10_sensitiveFieldProtection(); } catch(e) { fail('T10', e.toString()); }
+
+  window.__TEST_RESULTS = RESULTS;
+  document.title = 'TESTS_DONE';
+}
+
+// ── Test 3: Offline loan draft saved to loan_drafts + sync_queue ─────
+async function test3_offlineLoanDraft() {
+  const memberId = 'TEST_MEMBER_T3';
+  await LDB.ensureActiveAccount(memberId);
+
+  const payload = {
+    principal_amount: 50000,
+    tenure_months: 6,
+    purpose_narration: 'Test loan draft',
+    product_id: 1,
+    guarantors: [{ guarantor_member_id: 999, guaranteed_amount: 50000 }],
+  };
+  const idemKey = LDB.generateIdempotencyKey('loan');
+
+  const draftId = await LDB.saveLoanDraft(memberId, {
+    ...payload, idempotency_key: idemKey, status: 'DRAFT - NOT SUBMITTED',
+  });
+  const queueId = await LDB.enqueueSyncOperation(memberId, 'LOAN_APPLICATION', payload, idemKey);
+
+  if (!draftId) return fail('T3', 'saveLoanDraft returned null');
+  if (!queueId) return fail('T3', 'enqueueSyncOperation returned null');
+
+  const drafts = await LDB.getLoanDrafts(memberId);
+  const found = drafts.find(d => d.idempotency_key === idemKey);
+  if (!found) return fail('T3', 'Draft not found in loan_drafts');
+  if (found.status !== 'DRAFT - NOT SUBMITTED') return fail('T3', 'Draft status wrong: ' + found.status);
+
+  const pending = await LDB.getPendingSyncOperations(memberId);
+  const qItem = pending.find(p => p.idempotency_key === idemKey);
+  if (!qItem) return fail('T3', 'Queue item not found in sync_queue');
+  if (qItem.operation_type !== 'LOAN_APPLICATION') return fail('T3', 'Wrong operation_type: ' + qItem.operation_type);
+  if (qItem.status !== 'PENDING') return fail('T3', 'Queue status not PENDING: ' + qItem.status);
+
+  // Cleanup
+  await LDB.deleteLoanDraft(draftId);
+  await LDB.removeSyncQueueItem(queueId);
+  await LDB.clearMemberData(memberId);
+  pass('T3', 'Draft saved to loan_drafts (status=DRAFT - NOT SUBMITTED) and sync_queue (status=PENDING) with matching idempotency_key');
+}
+
+// ── Test 5: Duplicate idempotency key prevention (client-side) ───────
+async function test5_duplicatePrevention() {
+  const memberId = 'TEST_MEMBER_T5';
+  await LDB.ensureActiveAccount(memberId);
+
+  const idemKey = 'loan_DEDUP_TEST_' + Date.now();
+  const payload = { principal_amount: 10000, purpose_narration: 'Dedup test' };
+
+  const id1 = await LDB.enqueueSyncOperation(memberId, 'LOAN_APPLICATION', payload, idemKey);
+  const id2 = await LDB.enqueueSyncOperation(memberId, 'LOAN_APPLICATION', payload, idemKey);
+
+  if (!id1) return fail('T5', 'First enqueue returned null');
+  if (id2 !== id1) return fail('T5', 'Duplicate idempotency_key created a second queue item (id1=' + id1 + ' id2=' + id2 + '). CLIENT-SIDE DEDUP FAILED.');
+
+  const all = await LDB.getPendingSyncOperations(memberId);
+  const matches = all.filter(q => q.idempotency_key === idemKey);
+  if (matches.length !== 1) return fail('T5', 'Expected 1 queue item but found ' + matches.length);
+
+  // Cleanup
+  await LDB.removeSyncQueueItem(id1);
+  await LDB.clearMemberData(memberId);
+  pass('T5', 'Client-side: duplicate idempotency_key correctly returned existing queue ID without creating duplicate. Server-side idempotency NOT TESTED (requires backend sandbox).');
+}
+
+// ── Test 7: Manual logout clears all IDB stores ──────────────────────
+async function test7_manualLogoutClear() {
+  const memberId = 'TEST_MEMBER_T7';
+  await LDB.ensureActiveAccount(memberId);
+
+  // Populate all stores
+  await LDB.saveMemberProfile({ id: memberId, member_id: memberId, full_name: 'Test User T7', member_code: 'WMC-T7' });
+  await LDB.saveDashboardCache(memberId, { total_savings_balance_ngn: 100000 });
+  await LDB.saveSavingsCache(memberId, { balance: 50000 });
+  await LDB.upsertTransactions(memberId, [{ id: 'TX-T7-001', amount: 5000, category: 'SAVINGS', type: 'credit' }]);
+  await LDB.upsertNotifications(memberId, [{ id: 'N-T7-001', message: 'Test', is_read: false }]);
+  await LDB.saveLoanDraft(memberId, { principal_amount: 10000, idempotency_key: 'draft_t7' });
+  await LDB.enqueueSyncOperation(memberId, 'LOAN_APPLICATION', { amount: 10000 }, 'queue_t7');
+
+  // Manual logout = keepDrafts: false
+  await LDB.clearAllSensitiveData({ keepDrafts: false });
+
+  const profile = await LDB.getMemberProfile(memberId);
+  const dash = await LDB.getDashboardCache(memberId);
+  const savings = await LDB.getSavingsCache(memberId);
+  const txns = await LDB.getTransactions(memberId);
+  const notifs = await LDB.getNotifications(memberId);
+  const drafts = await LDB.getLoanDrafts(memberId);
+  const queue = await LDB.getPendingSyncOperations(memberId);
+
+  const issues = [];
+  if (profile) issues.push('member_profile not cleared');
+  if (dash) issues.push('dashboard_cache not cleared');
+  if (savings) issues.push('savings_cache not cleared');
+  if (txns.items.length > 0) issues.push('transactions_cache not cleared (' + txns.items.length + ' items)');
+  if (notifs.length > 0) issues.push('notification_cache not cleared');
+  if (drafts.length > 0) issues.push('loan_drafts not cleared (' + drafts.length + ' items)');
+  if (queue.length > 0) issues.push('sync_queue not cleared (' + queue.length + ' items)');
+
+  if (issues.length > 0) return fail('T7', 'Manual logout did NOT clear: ' + issues.join('; '));
+  pass('T7', 'All IDB stores cleared on manual logout (keepDrafts=false)');
+}
+
+// ── Test 8: SESSION_EXPIRED keeps drafts, clears caches ──────────────
+async function test8_sessionExpiredKeepDrafts() {
+  const memberId = 'TEST_MEMBER_T8';
+  await LDB.ensureActiveAccount(memberId);
+
+  // Populate
+  await LDB.saveMemberProfile({ id: memberId, member_id: memberId, full_name: 'Test User T8' });
+  await LDB.saveDashboardCache(memberId, { total_savings: 200000 });
+  await LDB.saveLoanDraft(memberId, {
+    principal_amount: 30000,
+    idempotency_key: 'draft_t8_keep',
+    status: 'DRAFT - NOT SUBMITTED',
+  });
+  await LDB.enqueueSyncOperation(memberId, 'LOAN_APPLICATION', { amount: 30000 }, 'queue_t8_keep');
+
+  // SESSION_EXPIRED = keepDrafts: true
+  await LDB.clearAllSensitiveData({ keepDrafts: true });
+
+  const profile = await LDB.getMemberProfile(memberId);
+  const dash = await LDB.getDashboardCache(memberId);
+  const drafts = await LDB.getLoanDrafts(memberId);
+  const queue = await LDB.getPendingSyncOperations(memberId);
+
+  const issues = [];
+  if (profile) issues.push('member_profile should be cleared but was not');
+  if (dash) issues.push('dashboard_cache should be cleared but was not');
+  if (drafts.length === 0) issues.push('loan_drafts should be PRESERVED but was cleared');
+  if (queue.length === 0) issues.push('sync_queue should be PRESERVED but was cleared');
+
+  // Verify drafts are scoped to the correct member
+  if (drafts.length > 0) {
+    const wrongMember = drafts.find(d => d.member_id !== memberId);
+    if (wrongMember) issues.push('Draft found belonging to wrong member: ' + wrongMember.member_id);
+  }
+
+  // Cleanup
+  for (const d of drafts) await LDB.deleteLoanDraft(d.local_id);
+  for (const q of queue) await LDB.removeSyncQueueItem(q.id);
+
+  if (issues.length > 0) return fail('T8', issues.join('; '));
+  pass('T8', 'SESSION_EXPIRED cleared caches but preserved loan_drafts and sync_queue, correctly scoped to member_id=' + memberId);
+}
+
+// ── Test 9: Account switching purges previous member's data ──────────
+async function test9_accountSwitchIsolation() {
+  const memberA = 'TEST_MEMBER_A';
+  const memberB = 'TEST_MEMBER_B';
+
+  // Login as Member A
+  await LDB.ensureActiveAccount(memberA);
+  await LDB.saveMemberProfile({ id: memberA, member_id: memberA, full_name: 'Member Alpha' });
+  await LDB.saveDashboardCache(memberA, { total_savings: 50000 });
+  await LDB.upsertTransactions(memberA, [{ id: 'TX-A-001', amount: 1000 }]);
+
+  // Switch to Member B (ensureActiveAccount should purge A)
+  await LDB.ensureActiveAccount(memberB);
+
+  const profileA = await LDB.getMemberProfile(memberA);
+  const dashA = await LDB.getDashboardCache(memberA);
+  const txnA = await LDB.getTransactions(memberA);
+
+  const issues = [];
+  if (profileA) issues.push('Member A profile still present after switch');
+  if (dashA) issues.push('Member A dashboard_cache still present');
+  if (txnA.items.length > 0) issues.push('Member A transactions still present (' + txnA.items.length + ')');
+
+  // Verify Member B has clean slate
+  const profileB = await LDB.getMemberProfile(memberB);
+  if (profileB) issues.push('Member B should have no profile yet but found one');
+
+  // Cleanup
+  await LDB.clearAllSensitiveData({ keepDrafts: false });
+
+  if (issues.length > 0) return fail('T9', issues.join('; '));
+  pass('T9', 'Account switch from A to B correctly purged all of Member A cached data');
+}
+
+// ── Test 10: Sensitive fields never stored in IDB ────────────────────
+async function test10_sensitiveFieldProtection() {
+  const memberId = 'TEST_MEMBER_T10';
+  await LDB.ensureActiveAccount(memberId);
+
+  const dirtyUser = {
+    id: memberId, member_id: memberId, full_name: 'Sensitive Test',
+    member_code: 'WMC-T10', email: 'test@test.com',
+    // ── THESE MUST NEVER BE STORED ──
+    password: 'P@ssw0rd!', password_hash: '$2b$12$hash',
+    bvn: '12345678901', nin: '98765432109',
+    pin: '1234', transaction_pin: '5678',
+    token: 'eyJ_fake_token', session_token: 'sess_abc',
+    wmc_token: 'bearer_xyz', service_role_key: 'sk_live_secret',
+    secret: 'super_secret', id_number: 'ID-999',
+    bank_bvn: '11122233344', means_of_id_number: 'NIN-55566',
+  };
+
+  await LDB.saveMemberProfile(dirtyUser);
+  const stored = await LDB.getMemberProfile(memberId);
+
+  const leaked = [];
+  const sensitiveKeys = [
+    'password', 'password_hash', 'bvn', 'nin', 'pin', 'transaction_pin',
+    'token', 'session_token', 'wmc_token', 'service_role_key',
+    'secret', 'id_number', 'bank_bvn', 'means_of_id_number',
+  ];
+
+  for (const key of sensitiveKeys) {
+    if (stored && stored[key] !== undefined) {
+      leaked.push(key + '=' + JSON.stringify(stored[key]));
+    }
+  }
+
+  // Also test stripSensitiveFields directly
+  const stripped = LDB.stripSensitiveFields(dirtyUser);
+  for (const key of sensitiveKeys) {
+    if (stripped[key] !== undefined) {
+      leaked.push('stripSensitiveFields kept: ' + key);
+    }
+  }
+
+  // Verify safe fields ARE preserved
+  const safeIssues = [];
+  if (!stored || stored.full_name !== 'Sensitive Test') safeIssues.push('full_name missing');
+  if (!stored || stored.email !== 'test@test.com') safeIssues.push('email missing');
+  if (!stored || stored.member_code !== 'WMC-T10') safeIssues.push('member_code missing');
+
+  // Cleanup
+  await LDB.clearMemberData(memberId);
+
+  if (leaked.length > 0) return fail('T10', 'SECURITY DEFECT — Sensitive fields stored in IDB: ' + leaked.join('; '));
+  if (safeIssues.length > 0) return fail('T10', 'Safe fields missing: ' + safeIssues.join('; '));
+  pass('T10', 'All 14 sensitive fields stripped. Safe fields (full_name, email, member_code) preserved.');
+}
+
+// Run everything
+runAllTests().then(() => {
+  // If a callback_port was specified via query string, POST results back
+  const params = new URLSearchParams(window.location.search);
+  const cbPort = params.get('callback_port');
+  if (cbPort) {
+    fetch(`http://127.0.0.1:${cbPort}/scratch/test_results`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(RESULTS),
+    }).catch(() => {});
+  }
+});
+</script>
+</body>
+</html>
