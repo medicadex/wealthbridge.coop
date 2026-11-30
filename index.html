@@ -6,38 +6,8 @@
   <title>Wealthbridge Multipurpose Cooperative Society Limited | WMC</title>
   
   <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            wmcNavy: {
-              950: '#071224',
-              900: '#0b1a30',
-              800: '#102544',
-              700: '#1a365d',
-            },
-            wmcGold: {
-              DEFAULT: '#d97706',
-              light: '#f59e0b',
-              dark: '#b45309',
-            },
-            wmcEmerald: {
-              DEFAULT: '#10b981',
-              light: '#34d399',
-              dark: '#059669',
-            },
-            wmcPurple: {
-              DEFAULT: '#8b5cf6',
-              light: '#a78bfa',
-              dark: '#7c3aed',
-            }
-          }
-        }
-      }
-    }
-  </script>
+  <!-- Tailwind CSS (Pre-compiled Local Bundle for Offline PWA Support) -->
+  <link rel="stylesheet" href="/static/vendor/tailwind.min.css?v=20261130-pwa-01">
 
   <!-- Google Fonts & Custom CSS -->
   <link rel="stylesheet" href="styles.css?v=20261119-modal-scroll-01">
@@ -2295,6 +2265,9 @@
                PAGE 1: MEMBER DASHBOARD
                ================================================================= -->
           <div id="page-dashboard" class="workspace-page hidden space-y-8" hidden>
+
+            <!-- ── Offline / LAST SYNCHRONISED Banner ── -->
+            <div id="wmc-offline-sync-banner" class="hidden w-full text-center text-xs font-bold py-1.5 bg-amber-100 text-amber-800 border-b border-amber-300 rounded-lg"></div>
             
             <!-- Top Member Status Bar -->
             <div class="glass-panel p-6 rounded-2xl border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
@@ -10991,6 +10964,10 @@
   </div>
 
 
+  <!-- Local IndexedDB Wrapper (Dexie.js), Local DB Layer, Sync Engine & App Script -->
+  <script src="/static/vendor/dexie.min.js"></script>
+  <script src="/db_local.js?v=20261130-pwa-01"></script>
+  <script src="/sync.js?v=20261130-pwa-01"></script>
   <script src="app.js?v=20261129-manual-pmt-fix-v21"></script>
 
   <!-- =========================================================================

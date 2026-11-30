@@ -1475,6 +1475,9 @@ async function handleLoginSubmit(e) {
     currentUser = data.user;
     localStorage.setItem("wmc_user", JSON.stringify(currentUser));
     localStorage.setItem("wmc_token", data.token);
+    if (window.WealthbridgeLocalDB) {
+      window.WealthbridgeLocalDB.saveMemberProfile(currentUser).catch(() => {});
+    }
     if (window.wmcInactivityManager) {
       window.wmcInactivityManager.start();
     }
@@ -1568,6 +1571,16 @@ async function handleLogout(isManual = true, reason = "MANUAL") {
   localStorage.removeItem("wbmf_session_token");
   localStorage.removeItem("wmc_last_active_ts");
   currentUser = null;
+
+  // Clear sensitive cached data on manual/inactivity logout; preserve member-scoped
+  // drafts on SESSION_EXPIRED so re-authentication can resume syncing safely.
+  if (window.WealthbridgeLocalDB) {
+    if (reason === "SESSION_EXPIRED") {
+      window.WealthbridgeLocalDB.clearAllSensitiveData({ keepDrafts: true }).catch(() => {});
+    } else {
+      window.WealthbridgeLocalDB.clearAllSensitiveData({ keepDrafts: false }).catch(() => {});
+    }
+  }
 
   updateAuthNavUI();
   navigateTo("landing");
@@ -2039,14 +2052,34 @@ async function loadAuthenticatedMember() {
     }
   }
 
+  // ── Offline-First Statement Fetch ──────────────────────────────────────
+  const LDB = window.WealthbridgeLocalDB;
+  let statementFetchedOnline = false;
+
   try {
     const res = await fetch(`${API_BASE_URL}/members/${currentUser.id}/statement`);
     if (res.ok) {
       cachedStatement = await res.json();
       renderMemberStatement(cachedStatement);
+      statementFetchedOnline = true;
+      // Persist to IndexedDB for offline access
+      if (LDB) {
+        LDB.saveDashboardCache(currentUser.id, cachedStatement).catch(() => {});
+      }
     }
   } catch (err) {
-    console.warn("Could not fetch statement from API, using cached data:", err);
+    console.warn("Could not fetch statement from API, attempting local cache:", err);
+  }
+
+  // Fallback to IndexedDB cache if network failed
+  if (!statementFetchedOnline && LDB) {
+    try {
+      const cached = await LDB.getDashboardCache(currentUser.id);
+      if (cached && cached.data) {
+        cachedStatement = cached.data;
+        renderMemberStatement(cachedStatement, { offline: true, syncedAt: cached.updated_at });
+      }
+    } catch (_) {}
   }
 
   refreshMemberKYCAndPhoto();
@@ -2057,7 +2090,7 @@ async function loadAuthenticatedMember() {
   loadMemberCurrentPaymentAdvice(currentUser.id);
 }
 
-function renderMemberStatement(stmt) {
+function renderMemberStatement(stmt, options = {}) {
   if (!stmt) return;
 
   const totalSavings = parseFloat(stmt.total_savings_balance_ngn || 0);
@@ -2091,7 +2124,22 @@ function renderMemberStatement(stmt) {
   if (welEl) welEl.textContent = "₦" + welfarePaid.toLocaleString(undefined, { minimumFractionDigits: 2 });
   const welMoEl = document.getElementById("stat-welfare-months");
   if (welMoEl) welMoEl.textContent = `${welfareMonths} Month${welfareMonths > 1 ? "s" : ""}`;
+
+  // ── Offline / LAST SYNCHRONISED indicator ───────────────────────────
+  const syncBanner = document.getElementById("wmc-offline-sync-banner");
+  if (options.offline && options.syncedAt) {
+    const syncDate = new Date(options.syncedAt);
+    const label = `LAST SYNCHRONISED: ${syncDate.toLocaleString()}`;
+    if (syncBanner) {
+      syncBanner.textContent = `📡 ${label} — You are viewing cached data.`;
+      syncBanner.className = "w-full text-center text-xs font-bold py-1.5 bg-amber-100 text-amber-800 border-b border-amber-300";
+      syncBanner.classList.remove("hidden");
+    }
+  } else if (syncBanner) {
+    syncBanner.classList.add("hidden");
+  }
 }
+window.renderMemberStatement = renderMemberStatement;
 
 // -----------------------------------------------------------------------------
 // 5. DATA HYDRATION: EXECUTIVE GOVERNANCE CONSOLE
@@ -5379,10 +5427,38 @@ async function loadMarketplaceCatalogue() {
     const res = await fetch(`${API_BASE_URL}/marketplace/catalogue?${params.toString()}`);
     if (!res.ok) throw new Error("bad status");
     const data = await res.json();
-    _mpRenderCatalogue(data.products || []);
+    const products = data.products || [];
+    _mpRenderCatalogue(products);
+    // Cache to IndexedDB for offline browsing
+    const LDB = window.WealthbridgeLocalDB;
+    if (LDB && products.length > 0) {
+      LDB.saveMarketplaceCache(products, false).catch(() => {});
+    }
   } catch (err) {
     console.error("Catalogue load failed:", err);
-    if (grid) grid.innerHTML = `<p class="col-span-full text-xs text-rose-500 py-6 text-center">Could not load listings. Please try again.</p>`;
+    // Fallback to IndexedDB cache when offline
+    const LDB = window.WealthbridgeLocalDB;
+    if (LDB) {
+      try {
+        const q = val("mp-catalogue-search").trim();
+        const cached = await LDB.getMarketplaceCache({ search: q || undefined });
+        if (cached && cached.length > 0) {
+          _mpRenderCatalogue(cached);
+          if (grid) {
+            const banner = document.createElement("p");
+            banner.className = "col-span-full text-xs text-amber-600 font-bold py-2 text-center bg-amber-50 rounded-lg";
+            banner.textContent = "📡 Showing cached listings (offline). Prices and availability may differ.";
+            grid.insertBefore(banner, grid.firstChild);
+          }
+        } else {
+          if (grid) grid.innerHTML = `<p class="col-span-full text-xs text-rose-500 py-6 text-center">Could not load listings. Please try again when online.</p>`;
+        }
+      } catch (_) {
+        if (grid) grid.innerHTML = `<p class="col-span-full text-xs text-rose-500 py-6 text-center">Could not load listings. Please try again.</p>`;
+      }
+    } else {
+      if (grid) grid.innerHTML = `<p class="col-span-full text-xs text-rose-500 py-6 text-center">Could not load listings. Please try again.</p>`;
+    }
   }
 }
 window.loadMarketplaceCatalogue = loadMarketplaceCatalogue;
@@ -8035,6 +8111,42 @@ async function handleLoanSubmit(e) {
     return;
   }
 
+  const loanPayload = {
+    principal_amount: amount,
+    tenure_months: tenure,
+    purpose_narration: purpose,
+    product_id: productId,
+    guarantors: guarantors
+  };
+
+  // ── Offline Draft Path ──────────────────────────────────────────────
+  const LDB = window.WealthbridgeLocalDB;
+  const syncEngine = window.WealthbridgeSync;
+  const isOffline = syncEngine ? !syncEngine.isOnline() : !navigator.onLine;
+
+  if (isOffline && !window.editingLoanId) {
+    if (LDB) {
+      try {
+        const idemKey = LDB.generateIdempotencyKey('loan');
+        await LDB.saveLoanDraft(currentUser.id, {
+          ...loanPayload,
+          idempotency_key: idemKey,
+          status: 'DRAFT - NOT SUBMITTED',
+        });
+        await LDB.enqueueSyncOperation(currentUser.id, 'LOAN_APPLICATION', loanPayload, idemKey);
+        alert(`📋 Loan Application Saved as Draft\n\nYou are currently offline. Your application (₦${amount.toLocaleString()}) has been saved locally and will be automatically submitted to the Credit Committee when connectivity is restored.\n\nStatus: DRAFT - NOT SUBMITTED`);
+        closeLoanModal();
+        document.getElementById("loan-form").reset();
+      } catch (draftErr) {
+        alert("Could not save offline draft. Please try again when connected.");
+      }
+    } else {
+      alert("Offline storage is not available. Please connect to the internet and try again.");
+    }
+    return;
+  }
+
+  // ── Online Submit Path ──────────────────────────────────────────────
   try {
     const isEditing = !!window.editingLoanId;
     const url = isEditing
@@ -8043,13 +8155,7 @@ async function handleLoanSubmit(e) {
     const res = await fetch(url, {
       method: isEditing ? "PUT" : "POST",
       headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-      body: JSON.stringify({
-        principal_amount: amount,
-        tenure_months: tenure,
-        purpose_narration: purpose,
-        product_id: productId,
-        guarantors: guarantors
-      })
+      body: JSON.stringify(loanPayload)
     });
 
     const result = await res.json();
@@ -8064,7 +8170,25 @@ async function handleLoanSubmit(e) {
       alert(`Application Error: ${result.detail || "Could not lodge loan application."}`);
     }
   } catch (err) {
-    alert("Connection error while submitting loan application.");
+    // Network error while thought to be online — save as draft
+    if (LDB) {
+      try {
+        const idemKey = LDB.generateIdempotencyKey('loan');
+        await LDB.saveLoanDraft(currentUser.id, {
+          ...loanPayload,
+          idempotency_key: idemKey,
+          status: 'DRAFT - NOT SUBMITTED',
+        });
+        await LDB.enqueueSyncOperation(currentUser.id, 'LOAN_APPLICATION', loanPayload, idemKey);
+        alert(`📋 Connection lost. Your loan application (₦${amount.toLocaleString()}) has been saved as a draft and will be submitted automatically when connectivity is restored.`);
+        closeLoanModal();
+        document.getElementById("loan-form").reset();
+      } catch (_) {
+        alert("Connection error while submitting loan application.");
+      }
+    } else {
+      alert("Connection error while submitting loan application.");
+    }
   }
 }
 window.handleLoanSubmit = handleLoanSubmit;
@@ -8266,14 +8390,32 @@ async function handleContributionSubmit(e) {
 }
 
 async function refreshTransactions() {
+  const LDB = window.WealthbridgeLocalDB;
+  let fetchedOnline = false;
+
   try {
     const res = await fetch(`${API_BASE_URL}/transactions?limit=15`);
     if (res.ok) {
       const txns = await res.json();
       renderTransactionsTable(txns);
+      fetchedOnline = true;
+      // Cache to IndexedDB
+      if (LDB && currentUser) {
+        LDB.upsertTransactions(currentUser.id, txns).catch(() => {});
+      }
     }
   } catch (err) {
     console.warn("Could not load transactions from API:", err);
+  }
+
+  // Fallback to IndexedDB cache
+  if (!fetchedOnline && LDB && currentUser) {
+    try {
+      const cached = await LDB.getTransactions(currentUser.id, { offset: 0, limit: 15 });
+      if (cached && cached.items.length > 0) {
+        renderTransactionsTable(cached.items);
+      }
+    } catch (_) {}
   }
 }
 
@@ -8319,6 +8461,7 @@ function renderTransactionsTable(txns) {
     `;
   }).join("");
 }
+window.renderTransactionsTable = renderTransactionsTable;
 
 async function fetchAllMembers() {
   try {

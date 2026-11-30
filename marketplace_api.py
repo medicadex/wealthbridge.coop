@@ -1536,6 +1536,7 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         max_price: Optional[float] = None,
         available: bool = False,
         sort: str = "newest",
+        since: Optional[str] = None,
         user: Dict[str, Any] = Depends(get_current_user),
     ):
         """
@@ -1577,6 +1578,9 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
             params.append(max_price)
         if available:
             where.append("p.stock_quantity > 0")
+        if since and since.strip():
+            where.append("p.updated_at > %s")
+            params.append(since.strip())
 
         order = {
             "price_asc": "p.price ASC",

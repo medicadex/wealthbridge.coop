@@ -1,14 +1,14 @@
-// =============================================================================
-// WEALTHBRIDGE SERVICE WORKER - PWA Offline Support
-// Version: 2.0.0
-// =============================================================================
-
-const CACHE_NAME = 'wealthbridge-v4';
+const CACHE_NAME = 'wealthbridge-v5';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/app.js',
+  '/db_local.js',
+  '/sync.js',
+  '/config.js',
   '/styles.css',
+  '/static/vendor/tailwind.min.css',
+  '/static/vendor/dexie.min.js',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png',
   '/static/icons/apple-touch-icon.png',
@@ -16,69 +16,77 @@ const STATIC_ASSETS = [
   '/manifest.json',
 ];
 
-// Install: pre-cache static shell & skip waiting immediately
+// Install: pre-cache core shell & static vendor assets
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS);
-    })
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
   );
+  self.skipWaiting();
 });
 
-// Activate: purge old caches (wealthbridge-v1) and claim clients immediately
+// Activate: safely purge old app-shell caches without touching IndexedDB or localStorage
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
+    caches.keys().then((cacheNames) =>
       Promise.all(
-        keys.filter((k) => k !== CACHE_NAME).map((k) => {
-          console.log('[WB-PWA] Purging outdated cache:', k);
-          return caches.delete(k);
-        })
+        cacheNames
+          .filter((name) => name !== CACHE_NAME)
+          .map((name) => caches.delete(name))
       )
-    ).then(() => self.clients.claim())
+    )
   );
+  self.clients.claim();
 });
 
-// Fetch: network-first for both API calls and static assets with offline cache fallback
+// Fetch: Network-Only for API/uploads; Network-First + ignoreSearch cache fallback for static assets
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+
   const url = new URL(event.request.url);
 
-  // Skip non-GET and cross-origin requests
-  if (event.request.method !== 'GET' || url.origin !== self.location.origin) {
-    return;
-  }
+  // Skip cross-origin requests (e.g. external CDNs or third-party endpoints)
+  if (url.origin !== self.location.origin) return;
 
-  // API calls: network-only with offline JSON response fallback
-  if (url.pathname.startsWith('/api/')) {
+  // Never cache authentication, financial API responses, or uploaded receipts
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/uploads/')) {
     event.respondWith(
       fetch(event.request).catch(() => {
         return new Response(
-          JSON.stringify({ error: 'You are offline. Please check your internet connection.' }),
-          { status: 503, headers: { 'Content-Type': 'application/json' } }
+          JSON.stringify({
+            detail: 'You are currently offline. Please reconnect to sync with the Wealthbridge server.',
+            offline: true,
+          }),
+          {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          }
         );
       })
     );
     return;
   }
 
-  // Static assets: Network-First (fetches newest version from server, falls back to cache offline)
+  // Static assets & HTML shell: Network-First, falling back to cache (ignoring ?v= query strings)
   event.respondWith(
-    fetch(event.request).then((response) => {
-      if (response && response.status === 200 && response.type === 'basic') {
-        const responseClone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => {
-          cache.put(event.request, responseClone);
-        });
-      }
-      return response;
-    }).catch(() => {
-      return caches.match(event.request).then((cached) => {
-        if (cached) return cached;
-        if (event.request.headers.get('accept') && event.request.headers.get('accept').includes('text/html')) {
-          return caches.match('/index.html');
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.status === 200 && response.type === 'basic') {
+          const responseClone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => {
+            cache.put(event.request, responseClone);
+          });
         }
-      });
-    })
+        return response;
+      })
+      .catch(() => {
+        return caches.match(event.request, { ignoreSearch: true }).then((cached) => {
+          if (cached) return cached;
+          const accept = event.request.headers.get('accept') || '';
+          if (event.request.mode === 'navigate' || accept.includes('text/html')) {
+            return caches.match('/index.html', { ignoreSearch: true });
+          }
+          return new Response('Offline', { status: 503, statusText: 'Offline' });
+        });
+      })
   );
 });
