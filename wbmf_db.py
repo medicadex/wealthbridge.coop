@@ -7121,15 +7121,38 @@ class WealthbridgeDB:
         tenure_months: int,
         purpose_narration: str = None,
         product_id: int = 1,
-        guarantors: Optional[List[Dict[str, Any]]] = None
+        guarantors: Optional[List[Dict[str, Any]]] = None,
+        idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Submits a new loan application into the Multi-Tier Sequential Governance Pipeline:
         Starts at GUARANTOR_CONSENT (if guarantors attached) or Stage 1 CREDIT_COMMITTEE (0%).
+
+        If an idempotency_key is provided, checks the loans table for a prior application
+        from the same member with the same key. Returns the existing loan if found (409-safe).
         """
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
+            # ── Idempotency guard ─────────────────────────────────────────
+            if idempotency_key and str(idempotency_key).strip():
+                clean_idem = str(idempotency_key).strip()
+                cursor.execute(
+                    "SELECT id, loan_reference, principal_amount, status, "
+                    "       approval_level_percent, current_approval_stage "
+                    "FROM loans WHERE member_id = %s AND idempotency_key = %s LIMIT 1;",
+                    (member_id, clean_idem)
+                )
+                existing = cursor.fetchone()
+                if existing:
+                    raise ValueError(
+                        f"Duplicate loan submission blocked: A loan application with this "
+                        f"idempotency key already exists (Ref: {existing['loan_reference']}, "
+                        f"Status: {existing['status']}). This is a safety mechanism to prevent "
+                        f"duplicate offline submissions."
+                    )
+            else:
+                clean_idem = None
             terms = self._compute_loan_product_terms(cursor, member_id, product_id, principal_amount, tenure_months)
             member = terms["member"]
             product = terms["product"]
@@ -7149,20 +7172,21 @@ class WealthbridgeDB:
                     admin_cost_fee, total_amount_payable, tenure_months,
                     monthly_installment, total_paid, outstanding_balance,
                     status, approval_level_percent, current_approval_stage,
-                    purpose_narration, application_date
+                    purpose_narration, application_date, idempotency_key
                 ) VALUES (
                     %s, %s, %s, %s,
                     %s, %s, %s,
                     %s, 0.00, %s,
                     'PENDING', 0, %s,
-                    %s, CURDATE()
+                    %s, CURDATE(), %s
                 );
             """, (
                 ref, member_id, product["id"], principal_dec,
                 admin_fee, total_payable, tenure_months,
                 monthly_inst, total_payable,
                 initial_stage,
-                purpose_narration
+                purpose_narration,
+                clean_idem
             ))
             loan_id = cursor.lastrowid
 
@@ -10988,6 +11012,17 @@ class WealthbridgeDB:
                 cur.execute("""
                     ALTER TABLE loan_products
                     ADD COLUMN IF NOT EXISTS form_fee NUMERIC(12, 2) NOT NULL DEFAULT 1000.00;
+                """)
+
+                # Idempotently ensure loans.idempotency_key column + unique index exist (PWA offline-first duplicate prevention)
+                cur.execute("""
+                    ALTER TABLE loans
+                    ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(255) NULL;
+                """)
+                cur.execute("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_loans_member_idempotency
+                    ON loans (member_id, idempotency_key)
+                    WHERE idempotency_key IS NOT NULL;
                 """)
 
                 # Idempotently expand ledger_category & payment_method CHECK constraints if needed

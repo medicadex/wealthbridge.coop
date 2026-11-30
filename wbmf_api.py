@@ -678,6 +678,7 @@ class ApplyLoanRequest(BaseModel):
     purpose_narration: Optional[str] = Field(default=None, description="Substantive business/welfare purpose")
     product_id: Optional[int] = Field(default=1, description="Loan product ID")
     guarantors: Optional[List[GuarantorItem]] = Field(default_factory=list, description="List of guarantor cooperators")
+    idempotency_key: Optional[str] = Field(default=None, description="Client-generated idempotency key to prevent duplicate offline loan submissions")
 
 class ReviewLoanRequest(BaseModel):
     action: str = Field(..., description="Review action: APPROVE or DECLINE")
@@ -3327,11 +3328,16 @@ def get_guarantor_candidates(user: Dict[str, Any] = Depends(get_current_user)):
 def apply_for_loan(
     member_id: int,
     payload: ApplyLoanRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Submits a loan application into the Multi-Tier Sequential Governance Pipeline (Starts at Stage 1 / 0%)."""
     if member_id != user["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only apply for financing for your own account.")
+
+    # Extract idempotency key: prefer payload body field, fall back to HTTP header
+    idem_key = (payload.idempotency_key or request.headers.get("Idempotency-Key")) or None
+
     try:
         guarantors_data = [g.dict() if hasattr(g, 'dict') else g for g in (payload.guarantors or [])]
         loan = db.apply_for_loan(
@@ -3340,11 +3346,15 @@ def apply_for_loan(
             tenure_months=payload.tenure_months,
             purpose_narration=payload.purpose_narration,
             product_id=payload.product_id or 1,
-            guarantors=guarantors_data
+            guarantors=guarantors_data,
+            idempotency_key=idem_key,
         )
         return {"status": "success", "data": loan}
     except ValueError as ve:
-        raise HTTPException(status_code=400, detail=str(ve))
+        detail_str = str(ve)
+        if "Duplicate loan submission" in detail_str or "idempotency" in detail_str.lower():
+            raise HTTPException(status_code=409, detail=detail_str)
+        raise HTTPException(status_code=400, detail=detail_str)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

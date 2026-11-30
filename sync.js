@@ -223,7 +223,9 @@
 
     switch (item.operation_type) {
       case 'LOAN_APPLICATION':
-        url = `${global.API_BASE_URL}/loans/apply`;
+        // Route to the correct member-scoped endpoint and embed idempotency_key in body for redundancy
+        url = `${global.API_BASE_URL}/members/${item.member_id}/loans`;
+        body = { ...item.payload, idempotency_key: item.idempotency_key };
         break;
       case 'MARKETPLACE_PURCHASE_REQUEST':
         url = `${global.API_BASE_URL}/marketplace/orders`;
