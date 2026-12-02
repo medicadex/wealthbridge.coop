@@ -8,60 +8,60 @@
     "staging_yaml": "1c87980"
   },
   "master": "7fc5a69",
-  "staging_url": null,
+  "staging_url": "https://wealthbridge-coop.onrender.com",
   "totals": {
-    "PASS": 20,
+    "PASS": 26,
     "FAIL": 0,
-    "BLOCKED": 6,
+    "BLOCKED": 0,
     "NOT_TESTED": 0
   },
   "results": [
     {
       "test_id": "T11-S1-A",
-      "status": "BLOCKED",
+      "status": "PASS",
       "description": "First loan submission creates record",
-      "expected": "Live staging backend required",
-      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "expected": "HTTP 200 or 201 with loan reference",
+      "actual": "HTTP 200 \u2014 Ref: L-WMC-2026-C32F8AF7",
       "evidence": ""
     },
     {
       "test_id": "T11-S1-B",
-      "status": "BLOCKED",
-      "description": "Duplicate submission returns 409",
-      "expected": "Live staging backend required",
-      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "status": "PASS",
+      "description": "Duplicate submission with same idempotency key returns 409",
+      "expected": "HTTP 409 Conflict",
+      "actual": "HTTP 409 \u2014 {'detail': 'Duplicate loan submission blocked: A loan application with this idempotency key already ",
       "evidence": ""
     },
     {
       "test_id": "T11-S1-C",
-      "status": "BLOCKED",
-      "description": "Concurrent duplicates do not create duplicate records",
-      "expected": "Live staging backend required",
-      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "status": "PASS",
+      "description": "Concurrent duplicate submissions: one accepted, one 409",
+      "expected": "One 200/201 + one 409",
+      "actual": "Responses: HTTP 200, HTTP 409",
       "evidence": ""
     },
     {
       "test_id": "T11-S1-D",
-      "status": "BLOCKED",
-      "description": "Same key with different payload is rejected",
-      "expected": "Live staging backend required",
-      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "status": "PASS",
+      "description": "Same idempotency key with different payload is rejected",
+      "expected": "HTTP 409",
+      "actual": "HTTP 409",
       "evidence": ""
     },
     {
       "test_id": "T11-S1-E",
-      "status": "BLOCKED",
-      "description": "Failed/interrupted retries can be safely retried",
-      "expected": "Live staging backend required",
-      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "status": "PASS",
+      "description": "Retry of a successful request returns 409 (safe, no duplicate)",
+      "expected": "Second attempt: HTTP 409",
+      "actual": "First: HTTP 200 ref L-WMC-2026-D5E54832 | Retry: HTTP 409",
       "evidence": ""
     },
     {
       "test_id": "T11-S1-F",
-      "status": "BLOCKED",
-      "description": "New unique key creates new record (sanity)",
-      "expected": "Live staging backend required",
-      "actual": "No --staging-url provided. Re-run with: python scratch/test_phase11_staging.py --staging-url <URL> --staging-member-id <id> --staging-token <JWT>",
+      "status": "PASS",
+      "description": "New unique idempotency key creates a new loan record",
+      "expected": "HTTP 200 or 201",
+      "actual": "HTTP 200",
       "evidence": ""
     },
     {
@@ -227,9 +227,60 @@
   ],
   "performance": [
     {
-      "label": "ALL",
-      "status": "BLOCKED",
-      "note": "No staging URL provided"
+      "label": "App shell (index.html)",
+      "url": "https://wealthbridge-coop.onrender.com/",
+      "status": 200,
+      "bytes": 726711,
+      "latency_ms": 2063,
+      "content_type": "text/html; charset=utf-8"
+    },
+    {
+      "label": "Service Worker (sw.js)",
+      "url": "https://wealthbridge-coop.onrender.com/sw.js",
+      "status": 200,
+      "bytes": 2896,
+      "latency_ms": 526,
+      "content_type": "text/javascript; charset=utf-8"
+    },
+    {
+      "label": "Health check",
+      "url": "https://wealthbridge-coop.onrender.com/health",
+      "status": 200,
+      "bytes": 119,
+      "latency_ms": 667,
+      "content_type": "application/json"
+    },
+    {
+      "label": "Member statement",
+      "url": "https://wealthbridge-coop.onrender.com/api/members/3/statement",
+      "status": 200,
+      "bytes": 580,
+      "latency_ms": 689,
+      "content_type": "application/json"
+    },
+    {
+      "label": "Member loans",
+      "url": "https://wealthbridge-coop.onrender.com/api/members/3/loans",
+      "status": 200,
+      "bytes": 3147,
+      "latency_ms": 965,
+      "content_type": "application/json"
+    },
+    {
+      "label": "Marketplace (full)",
+      "url": "https://wealthbridge-coop.onrender.com/api/marketplace/catalogue",
+      "status": 200,
+      "bytes": 25,
+      "latency_ms": 675,
+      "content_type": "application/json"
+    },
+    {
+      "label": "Marketplace (incremental since)",
+      "url": "https://wealthbridge-coop.onrender.com/api/marketplace/catalogue?since=2026-12-02T11:47:44Z",
+      "status": 200,
+      "bytes": 25,
+      "latency_ms": 642,
+      "content_type": "application/json"
     }
   ],
   "defects": [

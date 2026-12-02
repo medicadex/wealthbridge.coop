@@ -98,10 +98,10 @@ def health_check():
     try:
         conn = db.get_connection()
         cur = conn.cursor()
-        cur.execute("SELECT COUNT(*) FROM admin_users")
+        cur.execute("SELECT COUNT(*) AS cnt FROM admin_users")
         row = cur.fetchone()
         conn.close()
-        admin_count = row[0] if row else 0
+        admin_count = (row["cnt"] if isinstance(row, dict) else row[0]) if row else 0
         return {
             "status": "ok",
             "db_connected": True,

@@ -435,8 +435,8 @@ def stage5_performance(staging_url: str, member_id: int, token: str):
         ("Health check",                    f"{base}/health",                          None),
         ("Member statement",                f"{base}/api/members/{member_id}/statement", token),
         ("Member loans",                    f"{base}/api/members/{member_id}/loans",   token),
-        ("Marketplace (full)",              f"{base}/api/marketplace/catalogue",        None),
-        ("Marketplace (incremental since)", f"{base}/api/marketplace/catalogue?since=2000-01-01T00:00:00Z", None),
+        ("Marketplace (full)",              f"{base}/api/marketplace/catalogue",        token),
+        ("Marketplace (incremental since)", f"{base}/api/marketplace/catalogue?since={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}", token),
     ]
 
     rows = []
