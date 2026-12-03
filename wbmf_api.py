@@ -40,6 +40,7 @@ from advice_pdf_service import AdvicePdfService
 from report_pdf_service import ReportPdfService
 from report_portal_service import ReportPortalService
 from id_card_pdf_service import IdCardPdfService
+import gdrive_backup
 
 app = FastAPI(
     title="Wealthbridge Cooperative API & RBAC Gateway (WMC)",
@@ -3021,6 +3022,9 @@ async def upload_file(
     with open(dest_path, "wb") as f_out:
         shutil.copyfileobj(file.file, f_out)
 
+    # Non-blocking automated backup to Google Drive (no-op if unconfigured)
+    gdrive_backup.backup_file_async(dest_path, safe_name, file.content_type)
+
     rel_url = f"/uploads/{safe_name}"
     return {
         "status": "success",
@@ -3029,6 +3033,59 @@ async def upload_file(
         "mime_type": file.content_type,
         "size": os.path.getsize(dest_path)
     }
+
+
+@app.get("/api/admin/uploads/backup-status")
+def get_uploads_backup_status(user: Dict[str, Any] = Depends(get_current_user)):
+    """Reports local uploads/ storage count and Google Drive backup configuration status."""
+    if not ({"executive_oversight", "manage_members", "verify_contributions"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    upload_dir = os.path.join(os.path.dirname(__file__), "uploads")
+    files = [
+        os.path.join(upload_dir, fn)
+        for fn in os.listdir(upload_dir)
+        if os.path.isfile(os.path.join(upload_dir, fn))
+    ] if os.path.exists(upload_dir) else []
+    total_bytes = sum(os.path.getsize(p) for p in files)
+    return {
+        "status": "success",
+        "gdrive_configured": gdrive_backup.is_configured(),
+        "folder_id_set": bool(gdrive_backup.get_folder_id()),
+        "local_file_count": len(files),
+        "total_bytes": total_bytes,
+    }
+
+
+@app.get("/api/admin/uploads/export.zip")
+def export_all_uploads_zip(user: Dict[str, Any] = Depends(get_current_user)):
+    """Downloads a ZIP archive containing all uploaded receipts and supporting documents."""
+    if not ({"executive_oversight", "manage_members"}.intersection(user.get("permissions", [])) or "SUPER_ADMIN" in user.get("roles", []) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    import zipfile
+    upload_dir = os.path.join(os.path.dirname(__file__), "uploads")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        if os.path.exists(upload_dir):
+            for fn in sorted(os.listdir(upload_dir)):
+                fp = os.path.join(upload_dir, fn)
+                if os.path.isfile(fp):
+                    zf.write(fp, arcname=fn)
+    buf.seek(0)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="wealthbridge_uploads_backup.zip"'},
+    )
+
+
+@app.post("/api/admin/uploads/backup-drive")
+def trigger_gdrive_backup(user: Dict[str, Any] = Depends(get_current_user)):
+    """Synchronizes all local uploads/ files to the configured Google Drive backup folder."""
+    if not ({"executive_oversight"}.intersection(user.get("permissions", [])) or "SUPER_ADMIN" in user.get("roles", []) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    upload_dir = os.path.join(os.path.dirname(__file__), "uploads")
+    result = gdrive_backup.sync_all_uploads(upload_dir)
+    return {"status": "success", **result}
 
 
 # --- B. APPLICANT DOSSIER DRAWER (Secretariat & Executive Inspection) ---

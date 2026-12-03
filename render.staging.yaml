@@ -72,6 +72,12 @@ services:
       - key: CONTACT_EMAIL
         value: "wealthbridge.coopsociety@gmail.com"
 
+      # ── Automated Google Drive backup (optional) ───────────────────────
+      - key: GDRIVE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: GDRIVE_FOLDER_ID
+        sync: false
+
       # ── Disable any outbound live notifications in staging ──────────────
       # Add any email/SMS/webhook keys here as empty strings or sandbox endpoints.
       # - key: EMAIL_API_KEY
