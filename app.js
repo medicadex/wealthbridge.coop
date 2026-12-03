@@ -12358,11 +12358,15 @@ async function handleLoanAppealSubmit(e) {
     return;
   }
 
-  let documentUrl = "";
+  let documentUrl = null;
+  let docName = null;
+  let docMime = null;
 
   // 1. Upload supporting evidence file if provided
   if (fileInput && fileInput.files && fileInput.files[0]) {
     const file = fileInput.files[0];
+    docName = file.name || null;
+    docMime = file.type || null;
     const formData = new FormData();
     formData.append("file", file);
     formData.append("document_type", "LOAN_APPEAL_EVIDENCE");
@@ -12375,7 +12379,7 @@ async function handleLoanAppealSubmit(e) {
       });
       if (!upRes.ok) throw new Error("File upload failed");
       const upData = await upRes.json();
-      documentUrl = upData.file_url;
+      documentUrl = upData.file_url || null;
     } catch (err) {
       alert("Could not upload evidence document: " + err.message);
       return;
@@ -12388,8 +12392,10 @@ async function handleLoanAppealSubmit(e) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        contest_grounds: grounds,
-        supporting_document_url: documentUrl
+        appeal_comments: grounds,
+        attached_document_path: documentUrl,
+        document_name: docName,
+        document_mime_type: docMime
       })
     });
 
@@ -12399,7 +12405,10 @@ async function handleLoanAppealSubmit(e) {
       closeLoanAppealModal();
       loadMemberLoanApplications();
     } else {
-      alert("Appeal Submission Error: " + (data.detail || "Could not submit appeal"));
+      const errMsg = Array.isArray(data.detail)
+        ? data.detail.map((d) => d.msg || JSON.stringify(d)).join("; ")
+        : (data.detail || "Could not submit appeal");
+      alert("Appeal Submission Error: " + errMsg);
     }
   } catch (err) {
     alert("Connection error while submitting appeal.");
