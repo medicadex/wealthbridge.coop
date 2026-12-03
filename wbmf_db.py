@@ -9872,6 +9872,26 @@ class WealthbridgeDB:
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
+            # Resolve true officer name and role from admin_users when generic placeholder is passed
+            if user_id is not None and (
+                not actor_name
+                or str(actor_name).startswith("Treasury Officer")
+                or str(actor_role).upper() == "EXECUTIVE"
+            ):
+                try:
+                    cursor.execute(
+                        "SELECT full_name, username, role FROM admin_users WHERE id = %s;",
+                        (user_id,)
+                    )
+                    adm = cursor.fetchone()
+                    if adm:
+                        if not actor_name or str(actor_name).startswith("Treasury Officer"):
+                            actor_name = adm.get("full_name") or adm.get("username") or actor_name
+                        if not actor_role or str(actor_role).upper() == "EXECUTIVE":
+                            actor_role = adm.get("role") or actor_role
+                except Exception:
+                    pass
+
             b_json = json.dumps(details_before, default=str) if details_before is not None else None
             a_json = json.dumps(details_after, default=str) if details_after is not None else None
 
@@ -12267,8 +12287,8 @@ class WealthbridgeDB:
             cursor.execute("""
                 SELECT 
                     c.id, c.account_code, c.account_name, c.account_type,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON c.id = l.account_id
                 LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date <= %s
@@ -12345,8 +12365,8 @@ class WealthbridgeDB:
             cursor.execute("""
                 SELECT 
                     c.id, c.account_code, c.account_name, c.account_type,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON c.id = l.account_id
                 LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date >= %s AND j.entry_date <= %s
@@ -12416,8 +12436,8 @@ class WealthbridgeDB:
             cursor.execute("""
                 SELECT 
                     c.id, c.account_code, c.account_name, c.account_type,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON c.id = l.account_id
                 LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date <= %s
@@ -12712,6 +12732,12 @@ class WealthbridgeDB:
                 WHERE t.status = 'VERIFIED'
                   AND t.transaction_ref NOT IN (
                       SELECT source_reference FROM journal_entries WHERE source_reference IS NOT NULL
+                  )
+                  AND (
+                      t.channel_reference IS NULL
+                      OR t.channel_reference NOT IN (
+                          SELECT source_reference FROM journal_entries WHERE source_reference IS NOT NULL
+                      )
                   )
                 ORDER BY t.id ASC;
             """)

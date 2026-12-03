@@ -14695,25 +14695,28 @@ function openAuditDiffModal(logId) {
   const modal = document.getElementById("modal-view-audit-diff");
   if (!modal) return;
 
-  const log = cachedAuditLogs.find(l => l.id === logId);
+  const log = (cachedAuditLogs || []).find(l => Number(l.id) === Number(logId));
   if (!log) return;
 
-  const metaEl = document.getElementById("modal-diff-meta");
-  const beforeEl = document.getElementById("modal-diff-before");
-  const afterEl = document.getElementById("modal-diff-after");
+  const summaryEl = document.getElementById("audit-diff-summary");
+  const actionEl = document.getElementById("audit-diff-action");
+  const actorEl = document.getElementById("audit-diff-actor");
+  const resourceEl = document.getElementById("audit-diff-resource");
+  const timestampEl = document.getElementById("audit-diff-timestamp");
+  const beforeEl = document.getElementById("audit-diff-before");
+  const afterEl = document.getElementById("audit-diff-after");
 
-  if (metaEl) {
-    metaEl.innerHTML = `
-      <div><strong>Action:</strong> <span class="font-mono text-indigo-700">${log.action}</span></div>
-      <div><strong>Resource:</strong> <span class="font-mono">${log.resource_type} #${log.resource_id || ''}</span></div>
-      <div><strong>Actor:</strong> ${log.actor_name || 'System'} (${log.actor_role || 'ADMIN'})</div>
-      <div><strong>Timestamp:</strong> ${(log.created_at || '').substring(0, 19).replace('T', ' ')}</div>
-      <div><strong>Summary:</strong> <span class="text-slate-600">${log.summary || 'N/A'}</span></div>
-    `;
+  if (summaryEl) summaryEl.textContent = log.summary || "No summary recorded.";
+  if (actionEl) actionEl.textContent = log.action || "--";
+  if (actorEl) actorEl.textContent = `${log.actor_name || "System"} (${log.actor_role || "ADMIN"})`;
+  if (resourceEl) resourceEl.textContent = `${log.resource_type || "--"}${log.resource_id ? " #" + log.resource_id : ""}`;
+  if (timestampEl) {
+    const ts = log.created_at ? String(log.created_at).substring(0, 19).replace("T", " ") : "--";
+    timestampEl.textContent = ts;
   }
 
   const formatJson = (val) => {
-    if (!val) return "null";
+    if (val === null || val === undefined || val === "") return "null";
     try {
       if (typeof val === "string") val = JSON.parse(val);
       return JSON.stringify(val, null, 2);
@@ -14722,16 +14725,20 @@ function openAuditDiffModal(logId) {
     }
   };
 
-  if (beforeEl) beforeEl.textContent = formatJson(log.details_before || log.before_state_json);
-  if (afterEl) afterEl.textContent = formatJson(log.details_after || log.after_state_json);
+  if (beforeEl) beforeEl.textContent = formatJson(log.details_before ?? log.before_state_json);
+  if (afterEl) afterEl.textContent = formatJson(log.details_after ?? log.after_state_json);
 
   modal.classList.remove("hidden");
+  modal.style.display = "flex";
 }
 window.openAuditDiffModal = openAuditDiffModal;
 
 function closeAuditDiffModal() {
   const modal = document.getElementById("modal-view-audit-diff");
-  if (modal) modal.classList.add("hidden");
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.style.display = "none";
+  }
 }
 window.closeAuditDiffModal = closeAuditDiffModal;
 
