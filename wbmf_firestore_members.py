@@ -1,0 +1,355 @@
+"""
+WEALTHBRIDGE — Firestore Members, Onboarding, KYC & RBAC Mixin
+============================================================
+Covers member registration, KYC dossier & 4-gate admission checklist,
+admin member directory/CSV import-export, contact-change approvals,
+registration payments, and admin/RBAC role management.
+"""
+import csv
+import io
+import secrets
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+
+class FirestoreMembersMixin:
+    """Mixin providing Member, KYC, Onboarding, and RBAC methods for WealthbridgeFirestoreDB."""
+
+    def _safe_member(self, m: Dict[str, Any]) -> Dict[str, Any]:
+        out = {k: v for k, v in m.items() if k != "password_hash"}
+        out.setdefault("full_name", f"{m.get('first_name', '')} {m.get('last_name', '')}".strip())
+        return out
+
+    # ── Onboarding & KYC ──────────────────────────────────────────────────
+    def register_new_member(self, data: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
+        payload = {**(data or {}), **kwargs}
+        email = str(payload.get("email") or "").strip().lower()
+        if not email:
+            raise ValueError("Email address is required.")
+        if self.fs.query_eq("members", "email", email, limit=1):
+            raise ValueError(f"A member with email '{email}' already exists.")
+
+        mid = self.fs.next_seq("members")
+        year = datetime.now(timezone.utc).year
+        mcode = str(payload.get("member_code") or f"WMC-{year}-{mid:03d}").upper()
+        pw = payload.get("password") or "Wealthbridge@2026"
+        now_iso = self._now_iso()
+
+        doc = {
+            "id": mid,
+            "member_code": mcode,
+            "first_name": str(payload.get("first_name") or "").strip(),
+            "last_name": str(payload.get("last_name") or "").strip(),
+            "other_names": payload.get("other_names"),
+            "email": email,
+            "phone": str(payload.get("phone") or "").strip(),
+            "password_hash": self._hash_password(pw),
+            "gender": payload.get("gender") or "MALE",
+            "marital_status": payload.get("marital_status") or "SINGLE",
+            "date_of_birth": payload.get("date_of_birth"),
+            "residential_address": payload.get("residential_address") or "",
+            "identification_type": payload.get("identification_type") or "NIN",
+            "identification_number": payload.get("identification_number") or "",
+            "employment_status": payload.get("employment_status") or "SALARY_EARNER",
+            "employer_or_business_name": payload.get("employer_or_business_name"),
+            "contribution_tier": payload.get("contribution_tier") or "STANDARD",
+            "preferred_monthly_savings": float(payload.get("preferred_monthly_savings") or 0.0),
+            "dividend_payout_preference": payload.get("dividend_payout_preference") or "SAVINGS_CREDIT",
+            "status": "PENDING_KYC",
+            "must_change_password": True,
+            "registration_fee_paid": False,
+            "registration_verification_status": "UNPAID",
+            "kyc_completion_percent": 40,
+            "next_of_kin": payload.get("next_of_kin") or {},
+            "admission_date": now_iso[:10],
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+        self.fs.set_doc("members", str(mid), doc)
+        self.fs.set_doc("savings_accounts", str(mid), {"member_id": mid, "total_balance_kobo": 0, "total_balance": 0.0, "encumbered_balance_kobo": 0, "encumbered_balance": 0.0})
+        self.fs.set_doc("share_accounts", str(mid), {"member_id": mid, "units_held": 0, "paid_up_amount_kobo": 0, "paid_up_amount": 0.0, "is_minimum_met": False, "benefits_qualified": False})
+        self.fs.set_doc("welfare_accounts", str(mid), {"member_id": mid, "total_contributed_kobo": 0, "total_contributed": 0.0})
+        return {"status": "success", "member_id": mid, "member_code": mcode, "data": self._safe_member(doc)}
+
+    def get_pending_members(self) -> List[Dict[str, Any]]:
+        rows = self.fs.query_eq("members", "status", "PENDING_KYC", limit=200)
+        return [self._safe_member(r) for r in rows]
+
+    def get_applicant_dossier(self, member_id: int) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Applicant not found.")
+        return {"member": self._safe_member(m), "checklist": self.get_member_admission_checklist(member_id)}
+
+    def get_member_admission_checklist(self, member_id: int) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        g1 = bool(m.get("first_name") and m.get("last_name") and m.get("email") and m.get("phone"))
+        g2 = bool(m.get("identification_number") and m.get("residential_address"))
+        g3 = bool(m.get("registration_fee_paid"))
+        g4 = m.get("status") == "ACTIVE"
+        return {
+            "member_id": member_id,
+            "gate_1_biodata": g1,
+            "gate_2_kyc_docs": g2,
+            "gate_3_registration_fee": g3,
+            "gate_4_executive_approval": g4,
+            "ready_for_approval": g1 and g2 and g3,
+        }
+
+    def evaluate_compulsory_kyc(self, member_id: int) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        required = ("first_name", "last_name", "email", "phone", "residential_address", "identification_number")
+        missing = [f for f in required if not m.get(f)]
+        pct = int(((len(required) - len(missing)) / len(required)) * 100)
+        self.fs.set_doc("members", str(member_id), {"kyc_completion_percent": pct, "updated_at": self._now_iso()})
+        return {"member_id": member_id, "kyc_completion_percent": pct, "missing_fields": missing, "is_complete": len(missing) == 0}
+
+    def approve_member_kyc(self, member_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        now_iso = self._now_iso()
+        self.fs.set_doc("members", str(member_id), {"status": "ACTIVE", "kyc_completion_percent": 100, "approved_by": officer_id, "updated_at": now_iso})
+        return {"status": "success", "member_id": member_id, "membership_status": "ACTIVE"}
+
+    def reject_member_kyc(self, member_id: int, reason: str = "", officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        self.fs.set_doc("members", str(member_id), {"status": "SUSPENDED", "rejection_reason": reason, "rejected_by": officer_id, "updated_at": self._now_iso()})
+        return {"status": "success", "member_id": member_id, "membership_status": "SUSPENDED"}
+
+    # ── Admin Member Management & Bulk Import/Export ──────────────────────
+    def admin_add_member(self, data: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
+        res = self.register_new_member(data, **kwargs)
+        self.fs.set_doc("members", str(res["member_id"]), {"status": "ACTIVE", "registration_fee_paid": True, "registration_verification_status": "CONFIRMED"})
+        res["data"]["status"] = "ACTIVE"
+        return res
+
+    def admin_update_member_biodata(self, member_id: int, updates: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        patch = {**(updates or {}), **kwargs}
+        patch.pop("password_hash", None)
+        patch.pop("id", None)
+        patch["updated_at"] = self._now_iso()
+        self.fs.set_doc("members", str(member_id), patch)
+        m.update(patch)
+        return {"status": "success", "data": self._safe_member(m)}
+
+    def admin_reset_member_password(self, member_id: int, new_password: str = "Wealthbridge@2026", **kwargs) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        self.fs.set_doc("members", str(member_id), {"password_hash": self._hash_password(new_password), "must_change_password": True, "updated_at": self._now_iso()})
+        return {"status": "success", "message": "Password reset to temporary credential; member must change on next login."}
+
+    def admin_get_member_full(self, member_id: int) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        stmt = self.get_member_statement(member_id)
+        return {**self._safe_member(m), "statement": stmt}
+
+    def bulk_import_members(self, cooperator_rows: List[Dict[str, Any]], admin_id: Any = None) -> Dict[str, Any]:
+        imported, skipped = 0, []
+        for row in cooperator_rows or []:
+            try:
+                self.admin_add_member(row)
+                imported += 1
+            except Exception as exc:
+                skipped.append({"email": row.get("email"), "reason": str(exc)})
+        return {"status": "success", "imported_count": imported, "skipped_count": len(skipped), "skipped": skipped}
+
+    def export_members_directory_csv(self) -> str:
+        members = self.list_members()
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["ID", "Member Code", "First Name", "Last Name", "Email", "Phone", "Tier", "Status"])
+        for m in members:
+            writer.writerow([m.get("id"), m.get("member_code"), m.get("first_name"), m.get("last_name"), m.get("email"), m.get("phone"), m.get("contribution_tier"), m.get("status")])
+        return buf.getvalue()
+
+    # ── Contact Changes, Registration Fees & Preferences ──────────────────
+    def get_pending_contact_changes(self) -> List[Dict[str, Any]]:
+        rows = self.fs.query_eq("members", "contact_change_status", "PENDING", limit=100)
+        return [self._safe_member(r) for r in rows]
+
+    def approve_contact_change(self, member_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        patch = {"contact_change_status": "APPROVED", "contact_change_reviewed_by": officer_id, "contact_change_reviewed_at": self._now_iso()}
+        if m.get("pending_email"):
+            patch["email"] = str(m["pending_email"]).lower()
+            patch["pending_email"] = None
+        if m.get("pending_phone"):
+            patch["phone"] = m["pending_phone"]
+            patch["pending_phone"] = None
+        if m.get("pending_address"):
+            patch["residential_address"] = m["pending_address"]
+            patch["pending_address"] = None
+        self.fs.set_doc("members", str(member_id), patch)
+        return {"status": "success"}
+
+    def reject_contact_change(self, member_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+        self.fs.set_doc("members", str(member_id), {
+            "contact_change_status": "REJECTED",
+            "pending_email": None,
+            "pending_phone": None,
+            "pending_address": None,
+            "contact_change_reviewed_by": officer_id,
+            "contact_change_reviewed_at": self._now_iso(),
+        })
+        return {"status": "success"}
+
+    def upload_registration_receipt(self, member_id: int, receipt_url: str, payment_reference: str = "", **kwargs) -> Dict[str, Any]:
+        self.fs.set_doc("members", str(member_id), {
+            "registration_receipt_url": receipt_url,
+            "registration_payment_reference": payment_reference,
+            "registration_verification_status": "RECEIPT_UPLOADED",
+            "updated_at": self._now_iso(),
+        })
+        return {"status": "success", "registration_verification_status": "RECEIPT_UPLOADED"}
+
+    def verify_registration_payment(self, member_id: int, officer_id: Any = None, approved: bool = True, **kwargs) -> Dict[str, Any]:
+        patch = {
+            "registration_fee_paid": bool(approved),
+            "registration_verification_status": "CONFIRMED" if approved else "REJECTED",
+            "registration_verified_by": officer_id,
+            "registration_paid_at": self._now_iso() if approved else None,
+        }
+        self.fs.set_doc("members", str(member_id), patch)
+        return {"status": "success", **patch}
+
+    def get_pending_registration_payments(self) -> List[Dict[str, Any]]:
+        rows = self.fs.query_eq("members", "registration_verification_status", "RECEIPT_UPLOADED", limit=100)
+        return [self._safe_member(r) for r in rows]
+
+    def get_registration_payment_status(self, member_id: int) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id)) or {}
+        return {
+            "member_id": member_id,
+            "registration_fee_paid": bool(m.get("registration_fee_paid", False)),
+            "registration_verification_status": m.get("registration_verification_status") or "UNPAID",
+            "registration_receipt_url": m.get("registration_receipt_url"),
+        }
+
+    def confirm_squad_registration_payment(self, member_id: int, reference: str = "", **kwargs) -> Dict[str, Any]:
+        return self.verify_registration_payment(member_id, officer_id=0, approved=True, payment_reference=reference)
+
+    def update_member_preferred_savings(self, member_id: int, amount: float) -> Dict[str, Any]:
+        val = max(0.0, float(amount or 0.0))
+        self.fs.set_doc("members", str(member_id), {"preferred_monthly_savings": val, "updated_at": self._now_iso()})
+        return {"status": "success", "preferred_monthly_savings": val}
+
+    def update_member_dividend_payout_preference(self, member_id: int, preference: str) -> Dict[str, Any]:
+        self.fs.set_doc("members", str(member_id), {"dividend_payout_preference": preference, "updated_at": self._now_iso()})
+        return {"status": "success", "dividend_payout_preference": preference}
+
+    def get_active_signatories(self) -> List[Dict[str, Any]]:
+        return self.fs.query_eq("admin_users", "is_active", True, limit=25)
+
+    def get_compulsory_dues(self) -> List[Dict[str, Any]]:
+        return self.fs.list_collection("compulsory_dues", page_size=50)
+
+    def update_compulsory_due(self, due_id: Any, amount: float, **kwargs) -> Dict[str, Any]:
+        doc = {"id": due_id, "amount": float(amount), "amount_kobo": self._naira_to_kobo(amount), "updated_at": self._now_iso(), **kwargs}
+        self.fs.set_doc("compulsory_dues", str(due_id), doc)
+        return {"status": "success", "data": doc}
+
+    # ── Admin Users & RBAC Roles ──────────────────────────────────────────
+    def create_admin_user(self, username: str, email: str, full_name: str, role: str, password: str = "Wealthbridge@2026", permissions: Optional[List[str]] = None, linked_member_id: Optional[int] = None, created_by: Any = None) -> Dict[str, Any]:
+        uname = username.strip().lower()
+        if self.fs.query_eq("admin_users", "username", uname, limit=1):
+            raise ValueError(f"Username '{uname}' already exists.")
+        aid = self.fs.next_seq("admin_users")
+        doc = {
+            "id": aid,
+            "username": uname,
+            "email": email.strip().lower(),
+            "full_name": full_name.strip(),
+            "role": role,
+            "password_hash": self._hash_password(password),
+            "is_active": True,
+            "must_change_password": True,
+            "linked_member_id": linked_member_id,
+            "permissions": permissions or [],
+            "created_by_admin_id": created_by,
+            "created_at": self._now_iso(),
+        }
+        self.fs.set_doc("admin_users", str(aid), doc)
+        return {"status": "success", "data": {k: v for k, v in doc.items() if k != "password_hash"}}
+
+    def update_admin_user(self, admin_id: int, updates: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
+        patch = {**(updates or {}), **kwargs}
+        patch.pop("password_hash", None)
+        patch["updated_at"] = self._now_iso()
+        self.fs.set_doc("admin_users", str(admin_id), patch)
+        return {"status": "success"}
+
+    def delete_admin_user(self, admin_id: int) -> Dict[str, Any]:
+        self.fs.set_doc("admin_users", str(admin_id), {"is_active": False, "updated_at": self._now_iso()})
+        return {"status": "success"}
+
+    def reset_admin_password(self, admin_id: int, new_password: str = "Wealthbridge@2026") -> Dict[str, Any]:
+        self.fs.set_doc("admin_users", str(admin_id), {"password_hash": self._hash_password(new_password), "must_change_password": True})
+        return {"status": "success"}
+
+    def link_member_to_admin(self, admin_id: int, member_id: int) -> Dict[str, Any]:
+        self.fs.set_doc("admin_users", str(admin_id), {"linked_member_id": int(member_id)})
+        return {"status": "success"}
+
+    def unlink_member_from_admin(self, admin_id: int) -> Dict[str, Any]:
+        self.fs.set_doc("admin_users", str(admin_id), {"linked_member_id": None})
+        return {"status": "success"}
+
+    def switch_admin_to_member_session(self, admin_id: int) -> Dict[str, Any]:
+        au = self.fs.get_doc("admin_users", str(admin_id))
+        if not au or not au.get("linked_member_id"):
+            raise ValueError("No linked member account found for this executive.")
+        return self.get_member_authorization_context(int(au["linked_member_id"]))
+
+    def get_all_roles(self) -> List[Dict[str, Any]]:
+        return self.fs.list_collection("roles", page_size=100)
+
+    def get_all_permissions(self) -> List[Dict[str, Any]]:
+        return self.fs.list_collection("permissions", page_size=200)
+
+    def create_custom_role(self, name: str, description: str = "", permissions: Optional[List[str]] = None) -> Dict[str, Any]:
+        rid = self.fs.next_seq("roles")
+        doc = {"id": rid, "name": name.strip().upper(), "description": description, "permissions": permissions or [], "created_at": self._now_iso()}
+        self.fs.set_doc("roles", str(rid), doc)
+        return {"status": "success", "data": doc}
+
+    def update_custom_role(self, role_id: int, **kwargs) -> Dict[str, Any]:
+        self.fs.set_doc("roles", str(role_id), {**kwargs, "updated_at": self._now_iso()})
+        return {"status": "success"}
+
+    def delete_custom_role(self, role_id: int) -> Dict[str, Any]:
+        self.fs.set_doc("roles", str(role_id), {"is_active": False})
+        return {"status": "success"}
+
+    def update_role_permissions(self, role_id: int, permissions: List[str]) -> Dict[str, Any]:
+        self.fs.set_doc("roles", str(role_id), {"permissions": list(permissions or [])})
+        return {"status": "success"}
+
+    def get_member_roles(self, member_id: int) -> List[str]:
+        m = self.fs.get_doc("members", str(member_id)) or {}
+        return m.get("roles") or ["MEMBER"]
+
+    def assign_role_to_member(self, member_id: int, role_name: str) -> Dict[str, Any]:
+        roles = set(self.get_member_roles(member_id))
+        roles.add(role_name.strip().upper())
+        self.fs.set_doc("members", str(member_id), {"roles": sorted(roles)})
+        return {"status": "success", "roles": sorted(roles)}
+
+    def revoke_role_from_member(self, member_id: int, role_name: str) -> Dict[str, Any]:
+        roles = [r for r in self.get_member_roles(member_id) if r != role_name.strip().upper()]
+        self.fs.set_doc("members", str(member_id), {"roles": roles or ["MEMBER"]})
+        return {"status": "success", "roles": roles or ["MEMBER"]}

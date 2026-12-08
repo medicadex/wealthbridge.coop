@@ -30,6 +30,11 @@ import requests
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
+from wbmf_firestore_members import FirestoreMembersMixin
+from wbmf_firestore_treasury import FirestoreTreasuryMixin
+from wbmf_firestore_accounting import FirestoreAccountingMixin
+from wbmf_firestore_credit_reports import FirestoreCreditReportsMixin
+
 logger = logging.getLogger("wealthbridge_firestore")
 
 FIRESTORE_SCOPE = "https://www.googleapis.com/auth/datastore"
@@ -303,13 +308,36 @@ class FirestoreRestClient:
 # ---------------------------------------------------------------------------
 # Core Cooperative Repository (Phase 1 Parity Methods)
 # ---------------------------------------------------------------------------
-class WealthbridgeFirestoreDB:
+class WealthbridgeFirestoreDB(
+    FirestoreMembersMixin,
+    FirestoreTreasuryMixin,
+    FirestoreAccountingMixin,
+    FirestoreCreditReportsMixin,
+):
     """Drop-in NoSQL repository preserving Wealthbridge cooperative invariants."""
 
     is_postgres = False
 
     def __init__(self, credentials_path: Optional[str] = None):
         self.fs = FirestoreRestClient(credentials_path=credentials_path)
+
+    def _now_iso(self) -> str:
+        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    def _naira_to_kobo(self, amount: Any) -> int:
+        return naira_to_kobo(amount)
+
+    def _kobo_to_naira(self, kobo: Any) -> float:
+        return kobo_to_naira(kobo)
+
+    def _hash_password(self, plain_password: str) -> str:
+        return hash_password(plain_password)
+
+    def _encode_fields(self, doc: Dict[str, Any]) -> Dict[str, Any]:
+        return _encode_fields(doc)
+
+    def get_connection(self):
+        raise RuntimeError("Direct SQL get_connection() is unavailable when DB_ENGINE=firestore; use WealthbridgeFirestoreDB repository methods.")
 
     def ensure_super_admin_exists(self, username: str = None, password: str = None, email: str = None, full_name: str = None):
         uname = (username or os.getenv("ADMIN_USERNAME") or "admin").strip().lower()
