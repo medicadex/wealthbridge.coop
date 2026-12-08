@@ -261,13 +261,43 @@ class FirestoreAccountingMixin:
         members = self.fs.list_collection("members", page_size=500)
         savs = self.fs.list_collection("savings_accounts", page_size=500)
         shrs = self.fs.list_collection("share_accounts", page_size=500)
+        wlfs = self.fs.list_collection("welfare_accounts", page_size=500)
         loans = self.fs.list_collection("loans", page_size=500)
+
+        sav_kobo = sum(int(s.get("total_balance_kobo", self._naira_to_kobo(s.get("total_balance", 0)))) for s in savs)
+        enc_kobo = sum(int(s.get("encumbered_balance_kobo", self._naira_to_kobo(s.get("encumbered_balance", 0)))) for s in savs)
+        shr_kobo = sum(int(s.get("paid_up_amount_kobo", self._naira_to_kobo(s.get("paid_up_amount", 0)))) for s in shrs)
+        shr_units = sum(int(s.get("units_held", 0)) for s in shrs)
+        wlf_kobo = sum(self._naira_to_kobo(w.get("cumulative_contributions") or w.get("total_contributed") or 0) for w in wlfs)
+        out_loan_kobo = sum(self._naira_to_kobo(l.get("outstanding_balance", 0)) for l in loans)
+        tot_assets_kobo = sav_kobo + shr_kobo + wlf_kobo
+
         return {
+            "society_name": "Wealthbridge Multipurpose Cooperative Society Limited",
+            "official_email": "wealthbridge.coopsociety@gmail.com",
+            "membership": {
+                "total": len(members),
+                "active": sum(1 for m in members if m.get("status") == "ACTIVE"),
+                "pending_kyc": sum(1 for m in members if m.get("status") == "PENDING_KYC"),
+            },
+            "financial_pools": {
+                "total_assets_under_management": self._kobo_to_naira(tot_assets_kobo),
+                "ordinary_savings_balance": self._kobo_to_naira(sav_kobo),
+                "encumbered_savings_collateral": self._kobo_to_naira(enc_kobo),
+                "paid_up_share_equity": self._kobo_to_naira(shr_kobo),
+                "total_share_units_held": shr_units,
+                "welfare_solidarity_pool": self._kobo_to_naira(wlf_kobo),
+                "polaris_bank_custody_estimate": self._kobo_to_naira(tot_assets_kobo - out_loan_kobo),
+            },
+            "loans": {
+                "total_loans_count": len(loans),
+                "current_outstanding_loan_balance": self._kobo_to_naira(out_loan_kobo),
+            },
             "total_members": len(members),
             "active_members": sum(1 for m in members if m.get("status") == "ACTIVE"),
             "pending_kyc": sum(1 for m in members if m.get("status") == "PENDING_KYC"),
-            "total_savings": self._kobo_to_naira(sum(int(s.get("total_balance_kobo", 0)) for s in savs)),
-            "total_share_capital": self._kobo_to_naira(sum(int(s.get("paid_up_amount_kobo", 0)) for s in shrs)),
+            "total_savings": self._kobo_to_naira(sav_kobo),
+            "total_share_capital": self._kobo_to_naira(shr_kobo),
             "total_loans_count": len(loans),
         }
 
