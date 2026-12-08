@@ -231,9 +231,17 @@ class FirestoreAccountingMixin:
         tb = self.get_trial_balance(as_of_date=as_of_date)
         coa = {c["account_code"]: c for c in self.get_chart_of_accounts()}
         assets, liabilities, equity = [], [], []
+        tot_inc = 0.0
+        tot_exp = 0.0
         for row in tb["rows"]:
             meta = coa.get(row["account_code"], {})
             atype = meta.get("account_type", "ASSET")
+            if atype == "INCOME":
+                tot_inc += float(row["credit"] - row["debit"])
+                continue
+            if atype == "EXPENSE":
+                tot_exp += float(row["debit"] - row["credit"])
+                continue
             net = round(row["debit"] - row["credit"], 2) if atype == "ASSET" else round(row["credit"] - row["debit"], 2)
             item = {"account_code": row["account_code"], "account_name": meta.get("account_name", row["account_code"]), "balance": net}
             if atype == "ASSET":
@@ -242,6 +250,12 @@ class FirestoreAccountingMixin:
                 liabilities.append(item)
             elif atype == "EQUITY":
                 equity.append(item)
+        curr_surplus = round(tot_inc - tot_exp, 2)
+        equity.append({
+            "account_code": "SURPLUS_CURR",
+            "account_name": "Current Operational Net Surplus / (Deficit)",
+            "balance": curr_surplus,
+        })
         tot_assets = round(sum(x["balance"] for x in assets), 2)
         tot_liab = round(sum(x["balance"] for x in liabilities), 2)
         tot_eq = round(sum(x["balance"] for x in equity), 2)
