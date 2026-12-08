@@ -1028,10 +1028,13 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
                 "recent": recent,
                 "categories": categories,
                 "stats": {
-                    "stores": _safe_rows(
-                        db,
-                        "SELECT COUNT(*) AS c FROM marketplace_merchants WHERE status = 'APPROVED'",
-                    )[0]["c"],
+                    "stores": (
+                        _one(
+                            db,
+                            "SELECT COUNT(*) AS c FROM marketplace_merchants WHERE status = 'APPROVED'",
+                        )
+                        or {}
+                    ).get("c", 0),
                     "products": len(catalog_rows),
                 },
             },

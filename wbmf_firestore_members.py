@@ -149,7 +149,7 @@ class FirestoreMembersMixin:
         self.fs.set_doc("members", str(member_id), {"password_hash": self._hash_password(new_password), "must_change_password": True, "updated_at": self._now_iso()})
         return {"status": "success", "message": "Password reset to temporary credential; member must change on next login."}
 
-    def admin_get_member_full(self, member_id: int) -> Dict[str, Any]:
+    def admin_get_member_full(self, member_id: int, viewer_roles: Optional[List[str]] = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
         if not m:
             raise ValueError("Member not found.")
@@ -243,19 +243,20 @@ class FirestoreMembersMixin:
     def confirm_squad_registration_payment(self, member_id: int, reference: str = "", **kwargs) -> Dict[str, Any]:
         return self.verify_registration_payment(member_id, officer_id=0, approved=True, payment_reference=reference)
 
-    def update_member_preferred_savings(self, member_id: int, amount: float) -> Dict[str, Any]:
-        val = max(0.0, float(amount or 0.0))
+    def update_member_preferred_savings(self, member_id: int, preferred_amount: float = 0.0, updated_by: Any = None, amount: Optional[float] = None, **kwargs) -> Dict[str, Any]:
+        val = max(0.0, float((amount if amount is not None else preferred_amount) or 0.0))
         self.fs.set_doc("members", str(member_id), {"preferred_monthly_savings": val, "updated_at": self._now_iso()})
         return {"status": "success", "preferred_monthly_savings": val}
 
-    def update_member_dividend_payout_preference(self, member_id: int, preference: str) -> Dict[str, Any]:
-        self.fs.set_doc("members", str(member_id), {"dividend_payout_preference": preference, "updated_at": self._now_iso()})
-        return {"status": "success", "dividend_payout_preference": preference}
+    def update_member_dividend_payout_preference(self, member_id: int, payout_preference: str = "", preference: str = "", **kwargs) -> Dict[str, Any]:
+        pref = payout_preference or preference
+        self.fs.set_doc("members", str(member_id), {"dividend_payout_preference": pref, "updated_at": self._now_iso()})
+        return {"status": "success", "dividend_payout_preference": pref}
 
     def get_active_signatories(self) -> List[Dict[str, Any]]:
         return self.fs.query_eq("admin_users", "is_active", True, limit=25)
 
-    def get_compulsory_dues(self) -> List[Dict[str, Any]]:
+    def get_compulsory_dues(self, active_only: bool = True, **kwargs) -> List[Dict[str, Any]]:
         return self.fs.list_collection("compulsory_dues", page_size=50)
 
     def update_compulsory_due(self, due_id: Any, amount: float, **kwargs) -> Dict[str, Any]:
@@ -264,7 +265,7 @@ class FirestoreMembersMixin:
         return {"status": "success", "data": doc}
 
     # ── Admin Users & RBAC Roles ──────────────────────────────────────────
-    def create_admin_user(self, username: str, email: str, full_name: str, role: str, password: str = "Wealthbridge@2026", permissions: Optional[List[str]] = None, linked_member_id: Optional[int] = None, created_by: Any = None) -> Dict[str, Any]:
+    def create_admin_user(self, creator_admin_id: Any = None, username: str = "", email: str = "", full_name: str = "", role: str = "ADMIN", password: str = "Wealthbridge@2026", linked_member_id: Optional[int] = None, extra_permissions: Optional[List[str]] = None, permissions: Optional[List[str]] = None, created_by: Any = None, **kwargs) -> Dict[str, Any]:
         uname = username.strip().lower()
         if self.fs.query_eq("admin_users", "username", uname, limit=1):
             raise ValueError(f"Username '{uname}' already exists.")
@@ -279,8 +280,8 @@ class FirestoreMembersMixin:
             "is_active": True,
             "must_change_password": True,
             "linked_member_id": linked_member_id,
-            "permissions": permissions or [],
-            "created_by_admin_id": created_by,
+            "permissions": extra_permissions or permissions or [],
+            "created_by_admin_id": creator_admin_id or created_by,
             "created_at": self._now_iso(),
         }
         self.fs.set_doc("admin_users", str(aid), doc)
@@ -293,37 +294,41 @@ class FirestoreMembersMixin:
         self.fs.set_doc("admin_users", str(admin_id), patch)
         return {"status": "success"}
 
-    def delete_admin_user(self, admin_id: int) -> Dict[str, Any]:
-        self.fs.set_doc("admin_users", str(admin_id), {"is_active": False, "updated_at": self._now_iso()})
+    def delete_admin_user(self, actor_admin_id: Any = None, target_admin_id: Any = None, admin_id: Any = None, **kwargs) -> Dict[str, Any]:
+        tid = target_admin_id if target_admin_id is not None else (admin_id if admin_id is not None else actor_admin_id)
+        self.fs.set_doc("admin_users", str(tid), {"is_active": False, "updated_at": self._now_iso()})
         return {"status": "success"}
 
-    def reset_admin_password(self, admin_id: int, new_password: str = "Wealthbridge@2026") -> Dict[str, Any]:
-        self.fs.set_doc("admin_users", str(admin_id), {"password_hash": self._hash_password(new_password), "must_change_password": True})
+    def reset_admin_password(self, actor_admin_id: Any = None, target_admin_id: Any = None, new_password: str = "Wealthbridge@2026", admin_id: Any = None, **kwargs) -> Dict[str, Any]:
+        tid = target_admin_id if target_admin_id is not None else (admin_id if admin_id is not None else actor_admin_id)
+        self.fs.set_doc("admin_users", str(tid), {"password_hash": self._hash_password(new_password), "must_change_password": True})
         return {"status": "success"}
 
-    def link_member_to_admin(self, admin_id: int, member_id: int) -> Dict[str, Any]:
-        self.fs.set_doc("admin_users", str(admin_id), {"linked_member_id": int(member_id)})
+    def link_member_to_admin(self, admin_id: int, member_code_or_id: Any = None, member_password: str = "", member_id: Optional[int] = None, **kwargs) -> Dict[str, Any]:
+        mid = member_id if member_id is not None else member_code_or_id
+        self.fs.set_doc("admin_users", str(admin_id), {"linked_member_id": mid})
         return {"status": "success"}
 
-    def unlink_member_from_admin(self, admin_id: int) -> Dict[str, Any]:
+    def unlink_member_from_admin(self, admin_id: int, **kwargs) -> Dict[str, Any]:
         self.fs.set_doc("admin_users", str(admin_id), {"linked_member_id": None})
         return {"status": "success"}
 
-    def switch_admin_to_member_session(self, admin_id: int) -> Dict[str, Any]:
+    def switch_admin_to_member_session(self, admin_id: int, **kwargs) -> Dict[str, Any]:
         au = self.fs.get_doc("admin_users", str(admin_id))
         if not au or not au.get("linked_member_id"):
             raise ValueError("No linked member account found for this executive.")
         return self.get_member_authorization_context(int(au["linked_member_id"]))
 
-    def get_all_roles(self) -> List[Dict[str, Any]]:
+    def get_all_roles(self, **kwargs) -> List[Dict[str, Any]]:
         return self.fs.list_collection("roles", page_size=100)
 
-    def get_all_permissions(self) -> List[Dict[str, Any]]:
+    def get_all_permissions(self, **kwargs) -> List[Dict[str, Any]]:
         return self.fs.list_collection("permissions", page_size=200)
 
-    def create_custom_role(self, name: str, description: str = "", permissions: Optional[List[str]] = None) -> Dict[str, Any]:
+    def create_custom_role(self, role_code: str = "", role_name: str = "", description: str = "", permission_keys: Optional[List[str]] = None, created_by: Any = None, name: str = "", permissions: Optional[List[str]] = None, **kwargs) -> Dict[str, Any]:
         rid = self.fs.next_seq("roles")
-        doc = {"id": rid, "name": name.strip().upper(), "description": description, "permissions": permissions or [], "created_at": self._now_iso()}
+        rname = (role_name or name or role_code).strip().upper()
+        doc = {"id": rid, "role_code": role_code or rname, "role_name": rname, "name": rname, "description": description, "permissions": permission_keys or permissions or [], "created_by": created_by, "created_at": self._now_iso()}
         self.fs.set_doc("roles", str(rid), doc)
         return {"status": "success", "data": doc}
 
@@ -331,25 +336,28 @@ class FirestoreMembersMixin:
         self.fs.set_doc("roles", str(role_id), {**kwargs, "updated_at": self._now_iso()})
         return {"status": "success"}
 
-    def delete_custom_role(self, role_id: int) -> Dict[str, Any]:
-        self.fs.set_doc("roles", str(role_id), {"is_active": False})
+    def delete_custom_role(self, role_id: int, deleted_by: Any = None, **kwargs) -> Dict[str, Any]:
+        self.fs.set_doc("roles", str(role_id), {"is_active": False, "deleted_by": deleted_by})
         return {"status": "success"}
 
-    def update_role_permissions(self, role_id: int, permissions: List[str]) -> Dict[str, Any]:
-        self.fs.set_doc("roles", str(role_id), {"permissions": list(permissions or [])})
+    def update_role_permissions(self, role_id: int, permission_keys: Optional[List[str]] = None, updated_by: Any = None, permissions: Optional[List[str]] = None, **kwargs) -> Dict[str, Any]:
+        perms = list(permission_keys if permission_keys is not None else (permissions or []))
+        self.fs.set_doc("roles", str(role_id), {"permissions": perms, "updated_by": updated_by})
         return {"status": "success"}
 
-    def get_member_roles(self, member_id: int) -> List[str]:
+    def get_member_roles(self, member_id: int, **kwargs) -> List[str]:
         m = self.fs.get_doc("members", str(member_id)) or {}
         return m.get("roles") or ["MEMBER"]
 
-    def assign_role_to_member(self, member_id: int, role_name: str) -> Dict[str, Any]:
+    def assign_role_to_member(self, member_id: int, role_id: Any = None, assigned_by: Any = None, role_name: str = "", **kwargs) -> Dict[str, Any]:
+        rlabel = str(role_name or role_id).strip().upper()
         roles = set(self.get_member_roles(member_id))
-        roles.add(role_name.strip().upper())
+        roles.add(rlabel)
         self.fs.set_doc("members", str(member_id), {"roles": sorted(roles)})
         return {"status": "success", "roles": sorted(roles)}
 
-    def revoke_role_from_member(self, member_id: int, role_name: str) -> Dict[str, Any]:
-        roles = [r for r in self.get_member_roles(member_id) if r != role_name.strip().upper()]
+    def revoke_role_from_member(self, member_id: int, role_id: Any = None, revoked_by: Any = None, role_name: str = "", **kwargs) -> Dict[str, Any]:
+        rlabel = str(role_name or role_id).strip().upper()
+        roles = [r for r in self.get_member_roles(member_id) if r != rlabel]
         self.fs.set_doc("members", str(member_id), {"roles": roles or ["MEMBER"]})
         return {"status": "success", "roles": roles or ["MEMBER"]}

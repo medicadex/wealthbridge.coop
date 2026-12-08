@@ -12,22 +12,26 @@ from typing import Any, Dict, List, Optional
 class FirestoreAccountingMixin:
     """Mixin providing Accounting, Bank Reconciliation, and GL Reporting methods."""
 
-    def _clean_officer_id(self, officer_id: Any) -> Optional[int]:
-        if officer_id is None:
-            return None
-        if isinstance(officer_id, str) and officer_id.startswith("admin-"):
+    def _clean_officer_id(self, val: Any = None, default: Optional[int] = None, officer_id: Any = None, **kwargs) -> Optional[int]:
+        raw = val if val is not None else officer_id
+        if raw is None:
+            return default
+        if isinstance(raw, str) and raw.startswith("admin-"):
             try:
-                return int(officer_id.split("-", 1)[1])
+                return int(raw.split("-", 1)[1])
             except ValueError:
-                return None
+                return default
         try:
-            return int(officer_id)
+            return int(raw)
         except (ValueError, TypeError):
-            return None
+            return default
 
     # ── Cooperative Bank Accounts ─────────────────────────────────────────
-    def get_cooperative_bank_accounts(self) -> List[Dict[str, Any]]:
-        return self.fs.list_collection("cooperative_bank_accounts", page_size=50)
+    def get_cooperative_bank_accounts(self, is_active_only: bool = True, **kwargs) -> List[Dict[str, Any]]:
+        rows = self.fs.list_collection("cooperative_bank_accounts", page_size=50)
+        if is_active_only:
+            rows = [r for r in rows if r.get("is_active", True)]
+        return rows
 
     def get_primary_cooperative_bank_account(self) -> Optional[Dict[str, Any]]:
         accts = self.get_cooperative_bank_accounts()
@@ -72,7 +76,7 @@ class FirestoreAccountingMixin:
         lines = self.fs.query_eq("bank_statement_lines", "statement_id", int(statement_id), limit=500)
         return {"statement": stmt, "lines": lines}
 
-    def delete_bank_statement(self, statement_id: int) -> Dict[str, Any]:
+    def delete_bank_statement(self, statement_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
         self.fs.set_doc("bank_statements", str(statement_id), {"status": "DELETED"})
         return {"status": "success"}
 
@@ -128,8 +132,10 @@ class FirestoreAccountingMixin:
         self.fs.set_doc("bank_statement_lines", str(line_id), {"match_status": "SUSPENSE"})
         return {"status": "success", "data": doc}
 
-    def get_floating_suspense_deposits(self) -> List[Dict[str, Any]]:
-        return self.fs.query_eq("floating_suspense_deposits", "status", "UNALLOCATED", limit=200)
+    def get_floating_suspense_deposits(self, status: Optional[str] = "UNALLOCATED", **kwargs) -> List[Dict[str, Any]]:
+        if status:
+            return self.fs.query_eq("floating_suspense_deposits", "status", status, limit=200)
+        return self.fs.list_collection("floating_suspense_deposits", page_size=200)
 
     def allocate_floating_suspense_deposit(self, suspense_id: int, member_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
         susp = self.fs.get_doc("floating_suspense_deposits", str(suspense_id))
@@ -140,7 +146,7 @@ class FirestoreAccountingMixin:
         return res
 
     # ── Chart of Accounts, Fee Rules & Journal Entries ────────────────────
-    def create_chart_of_accounts_account(self, account_code: str, account_name: str, account_type: str, description: str = "") -> Dict[str, Any]:
+    def create_chart_of_accounts_account(self, account_code: str, account_name: str, account_type: str, description: str = "", created_by_officer_id: Any = None, **kwargs) -> Dict[str, Any]:
         code = str(account_code).strip()
         if self.fs.get_doc("chart_of_accounts", code):
             raise ValueError(f"GL account '{code}' already exists.")
@@ -154,8 +160,11 @@ class FirestoreAccountingMixin:
         self.fs.set_doc("ledger_fee_rules", str(rid), doc)
         return {"status": "success", "data": doc}
 
-    def get_ledger_fee_rules(self) -> List[Dict[str, Any]]:
-        return self.fs.query_eq("ledger_fee_rules", "is_active", True, limit=100)
+    def get_ledger_fee_rules(self, trigger_category: Optional[str] = None, active_only: bool = True, **kwargs) -> List[Dict[str, Any]]:
+        rows = self.fs.query_eq("ledger_fee_rules", "is_active", True, limit=100) if active_only else self.fs.list_collection("ledger_fee_rules", page_size=100)
+        if trigger_category:
+            rows = [r for r in rows if r.get("trigger_category") == trigger_category]
+        return rows
 
     def delete_ledger_fee_rule(self, rule_id: int) -> Dict[str, Any]:
         self.fs.set_doc("ledger_fee_rules", str(rule_id), {"is_active": False})
@@ -235,8 +244,8 @@ class FirestoreAccountingMixin:
                 equity.append(item)
         return {"assets": assets, "liabilities": liabilities, "equity": equity, "total_assets": round(sum(x["balance"] for x in assets), 2), "total_liabilities_and_equity": round(sum(x["balance"] for x in liabilities + equity), 2)}
 
-    def get_income_and_expenditure(self, start_date: Optional[str] = None, end_date: Optional[str] = None) -> Dict[str, Any]:
-        tb = self.get_trial_balance(as_of_date=end_date)
+    def get_income_and_expenditure(self, date_from: Optional[str] = None, date_to: Optional[str] = None, start_date: Optional[str] = None, end_date: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+        tb = self.get_trial_balance(as_of_date=date_to or end_date)
         coa = {c["account_code"]: c for c in self.get_chart_of_accounts()}
         income, expenses = [], []
         for row in tb["rows"]:
@@ -250,8 +259,8 @@ class FirestoreAccountingMixin:
         tot_exp = round(sum(x["amount"] for x in expenses), 2)
         return {"income": income, "expenses": expenses, "total_income": tot_inc, "total_expenses": tot_exp, "net_surplus": round(tot_inc - tot_exp, 2)}
 
-    def get_cash_flow_statement(self, start_date: Optional[str] = None, end_date: Optional[str] = None) -> Dict[str, Any]:
-        tb = self.get_trial_balance(as_of_date=end_date)
+    def get_cash_flow_statement(self, date_from: Optional[str] = None, date_to: Optional[str] = None, start_date: Optional[str] = None, end_date: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+        tb = self.get_trial_balance(as_of_date=date_to or end_date)
         cash_rows = [r for r in tb["rows"] if r["account_code"] in ("1010", "1020")]
         inflows = round(sum(r["debit"] for r in cash_rows), 2)
         outflows = round(sum(r["credit"] for r in cash_rows), 2)

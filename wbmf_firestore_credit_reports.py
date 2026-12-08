@@ -39,9 +39,10 @@ class FirestoreCreditReportsMixin:
         self.fs.set_doc("loan_products", str(product_id), patch)
         return {"status": "success"}
 
-    def get_active_guarantor_candidates(self, member_id: int) -> List[Dict[str, Any]]:
+    def get_active_guarantor_candidates(self, exclude_member_id: Optional[int] = None, member_id: Optional[int] = None, **kwargs) -> List[Dict[str, Any]]:
+        ex_id = exclude_member_id if exclude_member_id is not None else member_id
         members = self.fs.query_eq("members", "status", "ACTIVE", limit=200)
-        return [self._safe_member(m) for m in members if int(m.get("id", -1)) != int(member_id)]
+        return [self._safe_member(m) for m in members if ex_id is None or int(m.get("id", -1)) != int(ex_id)]
 
     def get_member_guarantor_requests(self, member_id: int) -> List[Dict[str, Any]]:
         loans = self.fs.list_collection("loans", page_size=200)
@@ -139,13 +140,13 @@ class FirestoreCreditReportsMixin:
         allocs = self.fs.query_eq("dividend_allocations", "period_id", int(period_id), limit=500)
         return {"period": p, "allocations": allocs}
 
-    def simulate_dividend_distribution(self, period_id: int) -> Dict[str, Any]:
-        p = self.fs.get_doc("dividend_periods", str(period_id))
+    def simulate_dividend_distribution(self, period_id: Optional[int] = None, period_name: str = "", financial_year_start: str = "", financial_year_end: str = "", net_surplus: float = 0.0, statutory_reserve_pct: float = 50.0, weight_share_pct: float = 50.0, weight_savings_pct: float = 30.0, weight_patronage_pct: float = 20.0, min_shares: int = 10, min_months: int = 6, disqualify_arrears: bool = True, simulated_by: Any = None, **kwargs) -> Dict[str, Any]:
+        p = self.fs.get_doc("dividend_periods", str(period_id)) if period_id is not None else {"period_name": period_name, "distributable_surplus_kobo": self._naira_to_kobo(net_surplus)}
         if not p:
             raise ValueError("Dividend period not found.")
         shrs = self.fs.list_collection("share_accounts", page_size=500)
         total_paid_kobo = sum(int(s.get("paid_up_amount_kobo", 0)) for s in shrs if s.get("benefits_qualified"))
-        surplus_kobo = int(p.get("distributable_surplus_kobo", 0))
+        surplus_kobo = int(p.get("distributable_surplus_kobo") or self._naira_to_kobo(net_surplus))
         allocs = []
         for s in shrs:
             if not s.get("benefits_qualified") or total_paid_kobo <= 0:
@@ -164,7 +165,7 @@ class FirestoreCreditReportsMixin:
         return {"status": "success", "allocated_members": len(sim["allocations"])}
 
     # ── Member Financial Health, Statements, Passbook & Unified Ledger ────
-    def get_member_financial_health(self, member_id: int) -> Dict[str, Any]:
+    def get_member_financial_health(self, member_id: int, fiscal_year: Optional[int] = None, **kwargs) -> Dict[str, Any]:
         stmt = self.get_member_statement(member_id)
         loans = self.get_member_loans(member_id)
         active_loans = [l for l in loans if l.get("status") not in ("DECLINED", "SETTLED_FORECLOSED", "PAID_OFF")]
@@ -191,10 +192,11 @@ class FirestoreCreditReportsMixin:
         rows.sort(key=lambda x: str(x.get("created_at", "")))
         return [r for r in rows if not year or str(r.get("created_at", "")).startswith(str(year))]
 
-    def get_member_unified_ledger(self, member_id: int, year: Optional[int] = None) -> Dict[str, Any]:
+    def get_member_unified_ledger(self, member_id: int, limit: int = 200, offset: int = 0, year: Optional[int] = None, **kwargs) -> Dict[str, Any]:
+        txns = self.get_member_passbook_ledger(member_id, year=year)
         return {
             "statement": self.get_member_statement(member_id),
-            "transactions": self.get_member_passbook_ledger(member_id, year=year),
+            "transactions": txns[offset:offset + limit],
             "loans": self.get_member_loans_statement(member_id, year=year),
         }
 
