@@ -43,6 +43,10 @@ logger = logging.getLogger("wealthbridge_marketplace")
 MARKETPLACE_BRAND = "CO-CARE Marketplace"
 
 
+def _is_firestore(db) -> bool:
+    return hasattr(db, "fs")
+
+
 def _safe_rows(db, query: str, params: tuple = ()) -> List[Dict[str, Any]]:
     """
     Execute a read query defensively.
@@ -51,6 +55,8 @@ def _safe_rows(db, query: str, params: tuple = ()) -> List[Dict[str, Any]]:
     carry every column the full Marketplace will use, so catalogue reads must
     degrade gracefully to an empty list rather than break the landing page.
     """
+    if _is_firestore(db):
+        return []
     conn = None
     cur = None
     try:
@@ -904,6 +910,18 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         Diagnostic endpoint (no auth) — confirms the router is mounted and
         reports whether the foundation marketplace tables are reachable.
         """
+        if _is_firestore(db):
+            stores = db.fs.list_collection("marketplace_merchants", page_size=200)
+            products = db.fs.list_collection("marketplace_products", page_size=200)
+            return {
+                "status": "ok",
+                "module": "marketplace",
+                "engine": "firestore",
+                "brand": MARKETPLACE_BRAND,
+                "tables_reachable": True,
+                "store_count": len(stores),
+                "product_count": len(products),
+            }
         stores = _safe_rows(db, "SELECT COUNT(*) AS c FROM marketplace_merchants")
         products = _safe_rows(db, "SELECT COUNT(*) AS c FROM marketplace_products")
         return {
@@ -1546,6 +1564,19 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         services across all active stores — never a directory of stores.
         """
         _require_marketplace_view(user)
+        if _is_firestore(db):
+            prods = db.get_marketplace_catalogue(since=since, q=q)
+            if min_price is not None:
+                prods = [p for p in prods if float(p.get("price", 0)) >= min_price]
+            if max_price is not None:
+                prods = [p for p in prods if float(p.get("price", 0)) <= max_price]
+            if available:
+                prods = [p for p in prods if int(p.get("stock_quantity", 0)) > 0]
+            if sort == "price_asc":
+                prods.sort(key=lambda p: float(p.get("price", 0)))
+            elif sort == "price_desc":
+                prods.sort(key=lambda p: float(p.get("price", 0)), reverse=True)
+            return {"products": prods}
         where = ["p.listing_status = 'PUBLISHED'", "m.status = 'APPROVED'"]
         params: List[Any] = []
         if q and q.strip():
@@ -1952,6 +1983,17 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         if option not in ORDER_PAYMENT_OPTIONS:
             raise HTTPException(status_code=400, detail="Invalid payment option.")
 
+        if _is_firestore(db):
+            try:
+                order = db.create_marketplace_order(
+                    member_id=buyer_id,
+                    product_id=payload.product_id,
+                    quantity=payload.quantity,
+                )
+                return {"status": "success", "order": order}
+            except ValueError as ve:
+                raise HTTPException(status_code=400, detail=str(ve))
+
         product = _one(
             db,
             """
@@ -2181,6 +2223,14 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         buyer_id = user.get("id")
         if not isinstance(buyer_id, int):
             return {"orders": [], "count": 0}
+
+        if _is_firestore(db):
+            orders = db.fs.query_eq("marketplace_orders", "buyer_member_id", buyer_id, limit=200)
+            if order_status and order_status.strip():
+                allowed_st = {s.strip().upper() for s in order_status.split(",") if s.strip()}
+                orders = [o for o in orders if str(o.get("status", "")).upper() in allowed_st]
+            orders.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
+            return {"orders": orders, "count": len(orders)}
 
         where = ["o.buyer_member_id = %s"]
         params: List[Any] = [buyer_id]

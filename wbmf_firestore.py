@@ -147,15 +147,21 @@ def _decode_doc(raw: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 class FirestoreRestClient:
     def __init__(self, credentials_path: Optional[str] = None, database_id: str = "(default)"):
-        cred_path = (
-            credentials_path
-            or os.getenv("FIRESTORE_CREDENTIALS_PATH")
-            or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
-            or ""
-        ).strip()
-        if not cred_path or not Path(cred_path).exists():
-            raise FileNotFoundError(f"Firestore credentials JSON not found: '{cred_path}'")
-        self._sa = json.loads(Path(cred_path).read_text(encoding="utf-8"))
+        raw_json = (os.getenv("FIRESTORE_CREDENTIALS_JSON") or "").strip()
+        if raw_json.startswith("{"):
+            self._sa = json.loads(raw_json)
+        else:
+            cred_path = (
+                credentials_path
+                or os.getenv("FIRESTORE_CREDENTIALS_PATH")
+                or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+                or ""
+            ).strip()
+            if not cred_path or not Path(cred_path).exists():
+                raise FileNotFoundError(
+                    "Firestore credentials not found: set FIRESTORE_CREDENTIALS_JSON or FIRESTORE_CREDENTIALS_PATH."
+                )
+            self._sa = json.loads(Path(cred_path).read_text(encoding="utf-8"))
         self.project_id = self._sa["project_id"]
         self.database_id = database_id
         self.base_url = f"https://firestore.googleapis.com/v1/projects/{self.project_id}/databases/{self.database_id}"
@@ -578,8 +584,8 @@ class WealthbridgeFirestoreDB(
             "membership_status": m.get("status"),
             "must_change_password": bool(m.get("must_change_password", False)),
             "is_executive": False,
-            "roles": ["MEMBER"],
-            "permissions": [],
+            "roles": m.get("roles") or ["MEMBER"],
+            "permissions": m.get("permissions") or (["view_marketplace", "view_own_statement", "apply_loan"] if m.get("status") == "ACTIVE" else []),
         }
 
     def change_password(self, member_id: Any, old_password: str, new_password: str) -> Dict[str, Any]:

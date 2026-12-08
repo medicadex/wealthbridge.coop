@@ -42,4 +42,16 @@ r_q = client.get("/api/treasury/inward-uploads", headers=t_hdr)
 print("GET /api/treasury/inward-uploads:", r_q.status_code, len(r_q.json().get("data", [])))
 assert r_q.status_code == 200
 
+r_mh = client.get("/api/marketplace/health")
+print("GET /api/marketplace/health:", r_mh.status_code, r_mh.json())
+assert r_mh.status_code == 200 and r_mh.json().get("engine") == "firestore"
+
+r_mc = client.get("/api/marketplace/catalogue", headers=hdr)
+print("GET /api/marketplace/catalogue:", r_mc.status_code, len(r_mc.json().get("products", [])))
+assert r_mc.status_code == 200
+
+r_mo = client.get("/api/marketplace/orders", headers=hdr)
+print("GET /api/marketplace/orders:", r_mo.status_code, r_mo.json().get("count"))
+assert r_mo.status_code == 200
+
 print("ALL FASTAPI + FIRESTORE E2E TESTS PASSED!")
