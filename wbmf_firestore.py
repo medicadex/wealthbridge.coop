@@ -475,17 +475,39 @@ class WealthbridgeFirestoreDB(
             raise ValueError("Member not found.")
         sav = self.fs.get_doc("savings_accounts", str(member_id)) or {}
         shr = self.fs.get_doc("share_accounts", str(member_id)) or {}
+        wlf = self.fs.get_doc("welfare_accounts", str(member_id)) or {}
+        tot_sav = kobo_to_naira(sav.get("total_balance_kobo", 0)) if "total_balance_kobo" in sav else float(sav.get("total_balance") or 0.0)
+        enc_sav = kobo_to_naira(sav.get("encumbered_balance_kobo", 0)) if "encumbered_balance_kobo" in sav else float(sav.get("encumbered_balance") or 0.0)
+        avail_sav = max(0.0, round(tot_sav - enc_sav, 2))
+        shr_paid = kobo_to_naira(shr.get("paid_up_amount_kobo", 0)) if "paid_up_amount_kobo" in shr else float(shr.get("paid_up_amount") or 0.0)
+        units = int(shr.get("units_held") or 0)
+        b_qual = bool(shr.get("benefits_qualified", False))
+        wlf_bal = float(wlf.get("cumulative_contributions") or wlf.get("total_contributed") or 0.0)
         return {
             "member_id": m["id"],
             "member_code": m.get("member_code", ""),
             "full_name": f"{m.get('first_name', '')} {m.get('last_name', '')}".strip(),
             "email": m.get("email"),
+            "phone": m.get("phone"),
             "contribution_tier": m.get("contribution_tier", "STANDARD"),
             "membership_status": m.get("status"),
-            "savings_balance": kobo_to_naira(sav.get("total_balance_kobo", 0)),
-            "encumbered_balance": kobo_to_naira(sav.get("encumbered_balance_kobo", 0)),
-            "share_units": int(shr.get("units_held", 0)),
-            "share_capital": kobo_to_naira(shr.get("paid_up_amount_kobo", 0)),
+            "status": m.get("status"),
+            "savings_balance": tot_sav,
+            "total_savings_balance_ngn": tot_sav,
+            "encumbered_balance": enc_sav,
+            "available_savings_balance": avail_sav,
+            "available_unencumbered_savings_ngn": avail_sav,
+            "share_units": units,
+            "units_held": units,
+            "share_capital": shr_paid,
+            "share_equity_paid": shr_paid,
+            "total_share_equity_ngn": shr_paid,
+            "benefits_qualified": b_qual,
+            "is_benefits_qualified": b_qual,
+            "welfare_balance": wlf_bal,
+            "total_welfare_pool_contributed_ngn": wlf_bal,
+            "welfare_active_months": int(wlf.get("active_months_count") or 0),
+            "max_ordinary_loan_capacity_ngn": round(avail_sav * 2.0, 2),
         }
 
     def apply_for_loan(
@@ -910,6 +932,7 @@ class WealthbridgeFirestoreDB(
 
     def get_trial_balance(self, as_of_date: Optional[str] = None) -> Dict[str, Any]:
         entries = self.fs.query_eq("journal_entries", "status", "POSTED", limit=500)
+        coa = self.fs.list_collection("chart_of_accounts", page_size=200)
         by_acc: Dict[str, Dict[str, int]] = {}
         total_debit_kobo = 0
         total_credit_kobo = 0
@@ -931,11 +954,40 @@ class WealthbridgeFirestoreDB(
             {"account_code": code, "debit": kobo_to_naira(v["debit_kobo"]), "credit": kobo_to_naira(v["credit_kobo"])}
             for code, v in sorted(by_acc.items())
         ]
+        accounts = []
+        grand_td_kobo = 0
+        grand_tc_kobo = 0
+        for c in sorted(coa, key=lambda x: str(x.get("account_code", ""))):
+            code = str(c.get("account_code", ""))
+            v = by_acc.get(code, {"debit_kobo": 0, "credit_kobo": 0})
+            d_kobo, c_kobo = v["debit_kobo"], v["credit_kobo"]
+            if d_kobo == 0 and c_kobo == 0:
+                continue
+            net_kobo = d_kobo - c_kobo
+            td_kobo = net_kobo if net_kobo > 0 else 0
+            tc_kobo = -net_kobo if net_kobo < 0 else 0
+            grand_td_kobo += td_kobo
+            grand_tc_kobo += tc_kobo
+            accounts.append({
+                "id": c.get("id"),
+                "account_code": code,
+                "account_name": c.get("account_name", code),
+                "account_type": c.get("account_type", "ASSET"),
+                "total_debit": kobo_to_naira(d_kobo),
+                "total_credit": kobo_to_naira(c_kobo),
+                "trial_debit": kobo_to_naira(td_kobo),
+                "trial_credit": kobo_to_naira(tc_kobo),
+            })
         return {
+            "as_of_date": as_of_date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "rows": rows,
+            "accounts": accounts,
             "total_debit": kobo_to_naira(total_debit_kobo),
             "total_credit": kobo_to_naira(total_credit_kobo),
-            "is_balanced": total_debit_kobo == total_credit_kobo,
+            "grand_total_debit": kobo_to_naira(grand_td_kobo),
+            "grand_total_credit": kobo_to_naira(grand_tc_kobo),
+            "variance": round(abs(kobo_to_naira(grand_td_kobo - grand_tc_kobo)), 2),
+            "is_balanced": grand_td_kobo == grand_tc_kobo and total_debit_kobo == total_credit_kobo,
         }
 
     # ── Phase 3: System, Notifications, Audit, Credit Committee, Exits & Dividends ──
@@ -1064,7 +1116,28 @@ class WealthbridgeFirestoreDB(
         m = self.fs.get_doc("members", str(member_id))
         if not m:
             raise ValueError("Member not found.")
-        return {k: v for k, v in m.items() if k != "password_hash"}
+        clean = {k: v for k, v in m.items() if k != "password_hash"}
+        nok = m.get("next_of_kin") or {}
+        if not nok:
+            noks = self.fs.query_eq("next_of_kin", "member_id", int(member_id), limit=1)
+            nok = noks[0] if noks else {}
+        bd = {
+            "personal_info": bool(m.get("first_name") and m.get("last_name") and m.get("gender") and m.get("date_of_birth")),
+            "identification": bool(m.get("identification_number") or m.get("bvn")),
+            "contact_info": bool(m.get("email") and m.get("phone") and m.get("residential_address")),
+            "passport_photo": bool(m.get("passport_photo")),
+            "banking_details": bool(m.get("bank_name") and m.get("bank_account_number")),
+            "next_of_kin": bool(nok.get("full_name") and nok.get("phone")),
+        }
+        pct = int(m.get("kyc_completion_percent") or round((sum(1 for v in bd.values() if v) / len(bd)) * 100))
+        return {
+            **clean,
+            "member": clean,
+            "next_of_kin": nok,
+            "kyc_completion_percent": pct,
+            "kyc_breakdown": bd,
+            "is_contact_pending": str(m.get("contact_change_status") or "").upper() == "PENDING",
+        }
 
     def update_member_profile(self, member_id: int, data: Optional[Dict[str, Any]] = None, updates: Optional[Dict[str, Any]] = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
@@ -1116,14 +1189,39 @@ class WealthbridgeFirestoreDB(
 
     def get_chart_of_accounts(self, account_type: Optional[str] = None, **kwargs) -> List[Dict[str, Any]]:
         rows = self.fs.list_collection("chart_of_accounts", page_size=200)
+        entries = self.fs.query_eq("journal_entries", "status", "POSTED", limit=500)
+        totals: Dict[str, Dict[str, int]] = {}
+        for je in entries:
+            for line in je.get("lines") or []:
+                code = str(line.get("account_code") or line.get("account_id"))
+                amt = int(line.get("amount_kobo", 0))
+                ltype = str(line.get("entry_type") or line.get("line_type") or "").upper()
+                slot = totals.setdefault(code, {"debit_kobo": 0, "credit_kobo": 0})
+                if ltype == "DEBIT":
+                    slot["debit_kobo"] += amt
+                else:
+                    slot["credit_kobo"] += amt
         if account_type and str(account_type).strip():
             at = str(account_type).strip().upper()
             rows = [r for r in rows if str(r.get("account_type", "")).upper() == at]
+        for r in rows:
+            code = str(r.get("account_code", ""))
+            slot = totals.get(code, {"debit_kobo": 0, "credit_kobo": 0})
+            dk, ck = slot["debit_kobo"], slot["credit_kobo"]
+            atype = str(r.get("account_type", "ASSET")).upper()
+            net_kobo = (dk - ck) if atype in ("ASSET", "EXPENSE") else (ck - dk)
+            r["total_debit"] = kobo_to_naira(dk)
+            r["total_credit"] = kobo_to_naira(ck)
+            r["net_balance"] = kobo_to_naira(net_kobo)
         rows.sort(key=lambda x: str(x.get("account_code", "")))
         return rows
 
     def get_journal_entries(self, status: Optional[str] = None, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
         rows = self.fs.query_eq("journal_entries", "status", status, limit=limit + offset) if status else self.fs.list_collection("journal_entries", page_size=limit + offset)
+        admins = {str(a.get("id")): a.get("full_name") or a.get("username") for a in self.fs.list_collection("admin_users", page_size=100)}
+        for r in rows:
+            r.setdefault("creator_name", admins.get(str(r.get("created_by")), "System"))
+            r.setdefault("approver_name", admins.get(str(r.get("approved_by")), "System") if r.get("approved_by") else None)
         rows.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
         return rows[offset:offset + limit]
 

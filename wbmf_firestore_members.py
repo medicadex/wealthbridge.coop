@@ -257,7 +257,22 @@ class FirestoreMembersMixin:
         return self.fs.query_eq("admin_users", "is_active", True, limit=25)
 
     def get_compulsory_dues(self, active_only: bool = True, **kwargs) -> List[Dict[str, Any]]:
-        return self.fs.list_collection("compulsory_dues", page_size=50)
+        rows = self.fs.list_collection("administrative_ledgers", page_size=100)
+        if active_only:
+            rows = [r for r in rows if str(r.get("status", "ACTIVE")).upper() == "ACTIVE"]
+        accts = self.fs.list_collection("member_administrative_accounts", page_size=500)
+        for r in rows:
+            lid = r.get("id")
+            sub = [a for a in accts if str(a.get("ledger_id")) == str(lid)]
+            tb = round(sum(float(a.get("total_billed") or 0.0) for a in sub), 2)
+            tc = round(sum(float(a.get("total_paid") or 0.0) for a in sub), 2)
+            r["enrolled_members_count"] = len(sub)
+            r["total_billed_sum"] = tb
+            r["total_collected_sum"] = tc
+            r["total_arrears_sum"] = round(max(0.0, tb - tc), 2)
+        if not rows:
+            rows = self.fs.list_collection("compulsory_dues", page_size=50)
+        return rows
 
     def update_compulsory_due(self, due_id: Any, amount: float, **kwargs) -> Dict[str, Any]:
         doc = {"id": due_id, "amount": float(amount), "amount_kobo": self._naira_to_kobo(amount), "updated_at": self._now_iso(), **kwargs}

@@ -242,10 +242,28 @@ class FirestoreAccountingMixin:
                 liabilities.append(item)
             elif atype == "EQUITY":
                 equity.append(item)
-        return {"assets": assets, "liabilities": liabilities, "equity": equity, "total_assets": round(sum(x["balance"] for x in assets), 2), "total_liabilities_and_equity": round(sum(x["balance"] for x in liabilities + equity), 2)}
+        tot_assets = round(sum(x["balance"] for x in assets), 2)
+        tot_liab = round(sum(x["balance"] for x in liabilities), 2)
+        tot_eq = round(sum(x["balance"] for x in equity), 2)
+        tot_le = round(tot_liab + tot_eq, 2)
+        diff = round(tot_assets - tot_le, 2)
+        return {
+            "as_of_date": as_of_date or tb.get("as_of_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "assets": assets,
+            "liabilities": liabilities,
+            "equity": equity,
+            "total_assets": tot_assets,
+            "total_liabilities": tot_liab,
+            "total_equity": tot_eq,
+            "total_liabilities_and_equity": tot_le,
+            "difference": diff,
+            "is_balanced": abs(diff) < 0.01,
+        }
 
     def get_income_and_expenditure(self, date_from: Optional[str] = None, date_to: Optional[str] = None, start_date: Optional[str] = None, end_date: Optional[str] = None, **kwargs) -> Dict[str, Any]:
-        tb = self.get_trial_balance(as_of_date=date_to or end_date)
+        df = date_from or start_date
+        dt = date_to or end_date
+        tb = self.get_trial_balance(as_of_date=dt)
         coa = {c["account_code"]: c for c in self.get_chart_of_accounts()}
         income, expenses = [], []
         for row in tb["rows"]:
@@ -257,14 +275,48 @@ class FirestoreAccountingMixin:
                 expenses.append({"account_code": row["account_code"], "account_name": meta.get("account_name", ""), "amount": round(row["debit"] - row["credit"], 2)})
         tot_inc = round(sum(x["amount"] for x in income), 2)
         tot_exp = round(sum(x["amount"] for x in expenses), 2)
-        return {"income": income, "expenses": expenses, "total_income": tot_inc, "total_expenses": tot_exp, "net_surplus": round(tot_inc - tot_exp, 2)}
+        net_surplus = round(tot_inc - tot_exp, 2)
+        stat_res = round(max(0.0, net_surplus * 0.5), 2)
+        dist_max = round(max(0.0, net_surplus - stat_res), 2)
+        return {
+            "period": {"start_date": df, "end_date": dt},
+            "income_items": income,
+            "expense_items": expenses,
+            "income": income,
+            "expenses": expenses,
+            "total_income": tot_inc,
+            "total_expenditure": tot_exp,
+            "total_expenses": tot_exp,
+            "net_surplus": net_surplus,
+            "statutory_reserve_50pct": stat_res,
+            "distributable_surplus_max": dist_max,
+            "is_surplus": net_surplus >= 0,
+        }
 
     def get_cash_flow_statement(self, date_from: Optional[str] = None, date_to: Optional[str] = None, start_date: Optional[str] = None, end_date: Optional[str] = None, **kwargs) -> Dict[str, Any]:
-        tb = self.get_trial_balance(as_of_date=date_to or end_date)
+        df = date_from or start_date
+        dt = date_to or end_date
+        tb = self.get_trial_balance(as_of_date=dt)
         cash_rows = [r for r in tb["rows"] if r["account_code"] in ("1010", "1020")]
         inflows = round(sum(r["debit"] for r in cash_rows), 2)
         outflows = round(sum(r["credit"] for r in cash_rows), 2)
-        return {"operating_inflows": inflows, "operating_outflows": outflows, "net_cash_flow": round(inflows - outflows, 2)}
+        net = round(inflows - outflows, 2)
+        op_acts = [{"activity": "Cooperative Cash & Bank Operations", "cash_in": inflows, "cash_out": outflows, "net": net}]
+        return {
+            "period": {"start_date": df, "end_date": dt},
+            "opening_cash_balance": 0.0,
+            "operating_activities": op_acts,
+            "operating_net": net,
+            "investing_activities": [],
+            "investing_net": 0.0,
+            "financing_activities": [],
+            "financing_net": 0.0,
+            "net_change_in_cash": net,
+            "closing_cash_balance": net,
+            "operating_inflows": inflows,
+            "operating_outflows": outflows,
+            "net_cash_flow": net,
+        }
 
     def get_executive_metrics(self) -> Dict[str, Any]:
         members = self.fs.list_collection("members", page_size=500)
