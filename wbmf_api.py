@@ -77,7 +77,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-db = WealthbridgeDB()
+if os.getenv("DB_ENGINE", "").strip().lower() == "firestore":
+    from wbmf_firestore import WealthbridgeFirestoreDB
+    db = WealthbridgeFirestoreDB()
+else:
+    db = WealthbridgeDB()
 
 @app.on_event("startup")
 def startup_event():
@@ -94,8 +98,10 @@ def health_check():
     Safe to call without authentication. Used to verify Render deployment health.
     """
     import os
-    db_url_set = bool(os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL"))
     db_engine = os.getenv("DB_ENGINE", "(not set)")
+    if hasattr(db, "health_check"):
+        return {**db.health_check(), "db_engine_env": "firestore", "is_postgres": False}
+    db_url_set = bool(os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL"))
     try:
         conn = db.get_connection()
         cur = conn.cursor()
