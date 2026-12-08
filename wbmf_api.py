@@ -13,6 +13,7 @@ Interactive Swagger Docs: http://127.0.0.1:8088/docs
 import os
 import json
 import secrets
+import hashlib
 import logging
 
 logging.basicConfig(
@@ -348,11 +349,24 @@ def _record_failed_login(request: Request, identifier: str) -> None:
         _login_attempts.setdefault(key, []).append(time.time())
 
 
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def _create_session(member_id: Any) -> str:
     token = secrets.token_urlsafe(48)
+    expires_at = time.time() + SESSION_TTL_SECONDS
     with _auth_lock:
-        _sessions[token] = {"member_id": member_id, "expires_at": time.time() + SESSION_TTL_SECONDS}
+        _sessions[token] = {"member_id": member_id, "expires_at": expires_at}
         _save_sessions()
+    if hasattr(db, "fs"):
+        try:
+            db.fs.set_doc("auth_sessions", _token_hash(token), {
+                "member_id": member_id,
+                "expires_at": float(expires_at),
+            })
+        except Exception:
+            pass
     return token
 
 
@@ -379,6 +393,19 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Secur
         if not session:
             _sessions.update(_load_sessions())
             session = _sessions.get(credentials.credentials)
+    if not session and hasattr(db, "fs"):
+        try:
+            fs_sess = db.fs.get_doc("auth_sessions", _token_hash(credentials.credentials))
+            if fs_sess and float(fs_sess.get("expires_at") or 0) > now:
+                session = {
+                    "member_id": fs_sess["member_id"],
+                    "expires_at": float(fs_sess["expires_at"]),
+                }
+                with _auth_lock:
+                    _sessions[credentials.credentials] = session
+        except Exception:
+            pass
+    with _auth_lock:
         if not session or session["expires_at"] <= now:
             _sessions.pop(credentials.credentials, None)
             _save_sessions()
@@ -969,6 +996,7 @@ def login(payload: LoginRequest, request: Request):
 @app.post("/api/auth/logout")
 def logout(
     payload: LogoutRequest = LogoutRequest(),
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
     user: Dict[str, Any] = Depends(get_current_user),
     request: Request = None
 ):
@@ -977,6 +1005,15 @@ def logout(
     Accepts reasons such as 'MANUAL' or 'INACTIVITY'.
     """
     try:
+        if credentials and credentials.credentials:
+            with _auth_lock:
+                _sessions.pop(credentials.credentials, None)
+                _save_sessions()
+            if hasattr(db, "fs"):
+                try:
+                    db.fs.set_doc("auth_sessions", _token_hash(credentials.credentials), {"expires_at": 0.0})
+                except Exception:
+                    pass
         user_id = user.get("id")
         actor_name = user.get("full_name") or user.get("member_code") or "User"
         actor_role = user.get("primary_role") or "MEMBER"
