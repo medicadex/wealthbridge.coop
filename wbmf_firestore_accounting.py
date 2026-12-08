@@ -1,0 +1,280 @@
+"""
+WEALTHBRIDGE — Firestore Accounting, Bank Reconciliation & GL Statements Mixin
+============================================================================
+Covers Cooperative Bank Accounts, Bank Statements & Suspense Deposits,
+Chart of Accounts, Fee Rules, Manual/Auto Journal Entries, Balance Sheet,
+Income & Expenditure, Cash Flow, and Executive Metrics / Adjustments.
+"""
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+
+class FirestoreAccountingMixin:
+    """Mixin providing Accounting, Bank Reconciliation, and GL Reporting methods."""
+
+    def _clean_officer_id(self, officer_id: Any) -> Optional[int]:
+        if officer_id is None:
+            return None
+        if isinstance(officer_id, str) and officer_id.startswith("admin-"):
+            try:
+                return int(officer_id.split("-", 1)[1])
+            except ValueError:
+                return None
+        try:
+            return int(officer_id)
+        except (ValueError, TypeError):
+            return None
+
+    # ── Cooperative Bank Accounts ─────────────────────────────────────────
+    def get_cooperative_bank_accounts(self) -> List[Dict[str, Any]]:
+        return self.fs.list_collection("cooperative_bank_accounts", page_size=50)
+
+    def get_primary_cooperative_bank_account(self) -> Optional[Dict[str, Any]]:
+        accts = self.get_cooperative_bank_accounts()
+        for a in accts:
+            if a.get("is_primary"):
+                return a
+        return accts[0] if accts else None
+
+    def add_cooperative_bank_account(self, bank_name: str, account_number: str, account_name: str, is_primary: bool = False, **kwargs) -> Dict[str, Any]:
+        bid = self.fs.next_seq("cooperative_bank_accounts")
+        doc = {
+            "id": bid,
+            "bank_name": bank_name,
+            "account_number": account_number,
+            "account_name": account_name,
+            "is_primary": bool(is_primary),
+            "is_active": True,
+            "created_at": self._now_iso(),
+            **kwargs,
+        }
+        self.fs.set_doc("cooperative_bank_accounts", str(bid), doc)
+        return {"status": "success", "data": doc}
+
+    def update_cooperative_bank_account(self, account_id: int, **kwargs) -> Dict[str, Any]:
+        self.fs.set_doc("cooperative_bank_accounts", str(account_id), {**kwargs, "updated_at": self._now_iso()})
+        return {"status": "success"}
+
+    def delete_cooperative_bank_account(self, account_id: int) -> Dict[str, Any]:
+        self.fs.set_doc("cooperative_bank_accounts", str(account_id), {"is_active": False})
+        return {"status": "success"}
+
+    # ── Bank Statements & Floating Suspense ───────────────────────────────
+    def get_bank_statements(self) -> List[Dict[str, Any]]:
+        rows = self.fs.list_collection("bank_statements", page_size=100)
+        rows.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
+        return rows
+
+    def get_bank_statement_details(self, statement_id: int) -> Dict[str, Any]:
+        stmt = self.fs.get_doc("bank_statements", str(statement_id))
+        if not stmt:
+            raise ValueError("Bank statement not found.")
+        lines = self.fs.query_eq("bank_statement_lines", "statement_id", int(statement_id), limit=500)
+        return {"statement": stmt, "lines": lines}
+
+    def delete_bank_statement(self, statement_id: int) -> Dict[str, Any]:
+        self.fs.set_doc("bank_statements", str(statement_id), {"status": "DELETED"})
+        return {"status": "success"}
+
+    def process_and_reconcile_statement(self, bank_name: str, rows: List[Dict[str, Any]], officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+        sid = self.fs.next_seq("bank_statements")
+        now_iso = self._now_iso()
+        stmt = {
+            "id": sid,
+            "bank_name": bank_name,
+            "line_count": len(rows or []),
+            "status": "PROCESSED",
+            "uploaded_by": self._clean_officer_id(officer_id),
+            "created_at": now_iso,
+        }
+        self.fs.set_doc("bank_statements", str(sid), stmt)
+        for idx, r in enumerate(rows or [], start=1):
+            lid = self.fs.next_seq("bank_statement_lines")
+            self.fs.set_doc("bank_statement_lines", str(lid), {
+                "id": lid,
+                "statement_id": sid,
+                "line_no": idx,
+                "amount": float(r.get("amount") or 0.0),
+                "amount_kobo": self._naira_to_kobo(r.get("amount") or 0.0),
+                "reference": r.get("reference") or "",
+                "narration": r.get("narration") or "",
+                "match_status": "UNMATCHED",
+            })
+        return {"status": "success", "statement_id": sid, "lines_imported": len(rows or [])}
+
+    def approve_statement_match(self, line_id: int, member_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+        line = self.fs.get_doc("bank_statement_lines", str(line_id))
+        if not line:
+            raise ValueError("Statement line not found.")
+        self.fs.set_doc("bank_statement_lines", str(line_id), {"match_status": "MATCHED", "matched_member_id": member_id, "approved_by": self._clean_officer_id(officer_id)})
+        return {"status": "success"}
+
+    def book_statement_line_to_suspense(self, line_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+        line = self.fs.get_doc("bank_statement_lines", str(line_id))
+        if not line:
+            raise ValueError("Statement line not found.")
+        fid = self.fs.next_seq("floating_suspense_deposits")
+        doc = {
+            "id": fid,
+            "statement_line_id": line_id,
+            "amount": float(line.get("amount") or 0.0),
+            "amount_kobo": int(line.get("amount_kobo") or 0),
+            "reference": line.get("reference") or f"SUSP-{fid}",
+            "narration": line.get("narration") or "Unallocated suspense deposit",
+            "status": "UNALLOCATED",
+            "created_at": self._now_iso(),
+        }
+        self.fs.set_doc("floating_suspense_deposits", str(fid), doc)
+        self.fs.set_doc("bank_statement_lines", str(line_id), {"match_status": "SUSPENSE"})
+        return {"status": "success", "data": doc}
+
+    def get_floating_suspense_deposits(self) -> List[Dict[str, Any]]:
+        return self.fs.query_eq("floating_suspense_deposits", "status", "UNALLOCATED", limit=200)
+
+    def allocate_floating_suspense_deposit(self, suspense_id: int, member_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+        susp = self.fs.get_doc("floating_suspense_deposits", str(suspense_id))
+        if not susp:
+            raise ValueError("Suspense deposit not found.")
+        res = self.record_direct_member_credit(member_id=member_id, amount=float(susp["amount"]), narration=f"Suspense allocation ({susp['reference']})", officer_id=officer_id, idempotency_key=f"susp_{suspense_id}")
+        self.fs.set_doc("floating_suspense_deposits", str(suspense_id), {"status": "ALLOCATED", "allocated_member_id": member_id, "updated_at": self._now_iso()})
+        return res
+
+    # ── Chart of Accounts, Fee Rules & Journal Entries ────────────────────
+    def create_chart_of_accounts_account(self, account_code: str, account_name: str, account_type: str, description: str = "") -> Dict[str, Any]:
+        code = str(account_code).strip()
+        if self.fs.get_doc("chart_of_accounts", code):
+            raise ValueError(f"GL account '{code}' already exists.")
+        doc = {"account_code": code, "account_name": account_name.strip(), "account_type": account_type.upper(), "description": description, "is_active": True, "is_system_controlled": False}
+        self.fs.set_doc("chart_of_accounts", code, doc)
+        return {"status": "success", "data": doc}
+
+    def create_ledger_fee_rule(self, rule_name: str, trigger_category: str, fee_gl_code: str, fee_value: float, **kwargs) -> Dict[str, Any]:
+        rid = self.fs.next_seq("ledger_fee_rules")
+        doc = {"id": rid, "rule_name": rule_name, "trigger_category": trigger_category, "fee_gl_code": fee_gl_code, "fee_value": float(fee_value), "is_active": True, **kwargs}
+        self.fs.set_doc("ledger_fee_rules", str(rid), doc)
+        return {"status": "success", "data": doc}
+
+    def get_ledger_fee_rules(self) -> List[Dict[str, Any]]:
+        return self.fs.query_eq("ledger_fee_rules", "is_active", True, limit=100)
+
+    def delete_ledger_fee_rule(self, rule_id: int) -> Dict[str, Any]:
+        self.fs.set_doc("ledger_fee_rules", str(rule_id), {"is_active": False})
+        return {"status": "success"}
+
+    def _post_journal_entry_with_cursor(self, cursor, entry_date: str, source_module: str, source_reference: str, narration: str, lines: List[Dict[str, Any]], created_by: Any = None, status: str = "POSTED", approved_by: Any = None, supporting_doc_url: Optional[str] = None) -> Dict[str, Any]:
+        debit_kobo = sum(self._naira_to_kobo(l["amount"]) for l in lines if str(l.get("entry_type")).upper() == "DEBIT")
+        credit_kobo = sum(self._naira_to_kobo(l["amount"]) for l in lines if str(l.get("entry_type")).upper() == "CREDIT")
+        if debit_kobo != credit_kobo or debit_kobo <= 0:
+            raise ValueError("Journal entry must be balanced and non-zero.")
+        je_id = self.fs.next_seq("journal_entries")
+        norm_lines = [{**l, "amount_kobo": self._naira_to_kobo(l["amount"]), "amount": float(l["amount"])} for l in lines]
+        doc = {
+            "id": je_id,
+            "entry_number": f"JE-{datetime.now(timezone.utc).year}-{je_id:05d}",
+            "entry_date": entry_date,
+            "source_module": source_module,
+            "source_reference": source_reference,
+            "narration": narration,
+            "total_debit_kobo": debit_kobo,
+            "total_credit_kobo": credit_kobo,
+            "total_debit": self._kobo_to_naira(debit_kobo),
+            "total_credit": self._kobo_to_naira(credit_kobo),
+            "is_balanced": True,
+            "status": status,
+            "lines": norm_lines,
+            "created_by": self._clean_officer_id(created_by),
+            "approved_by": self._clean_officer_id(approved_by),
+            "supporting_doc_url": supporting_doc_url,
+            "created_at": self._now_iso(),
+        }
+        self.fs.set_doc("journal_entries", str(je_id), doc)
+        return doc
+
+    def _reverse_journal_entry_with_cursor(self, cursor, source_reference: str, entry_date: str, narration: str, created_by: Any = None, source_module: str = "MANUAL_JOURNAL") -> Optional[Dict[str, Any]]:
+        matches = self.fs.query_eq("journal_entries", "source_reference", source_reference, limit=1)
+        if not matches:
+            return None
+        orig = matches[0]
+        rev_lines = [{
+            "account_code": l["account_code"],
+            "entry_type": "CREDIT" if l["entry_type"] == "DEBIT" else "DEBIT",
+            "amount": l["amount"],
+        } for l in (orig.get("lines") or [])]
+        return self._post_journal_entry_with_cursor(None, entry_date, source_module, f"REV-{source_reference}", narration, rev_lines, created_by=created_by)
+
+    def submit_manual_journal_entry(self, entry_date: str, narration: str, lines: List[Dict[str, Any]], created_by: Any = None, supporting_doc_url: Optional[str] = None) -> Dict[str, Any]:
+        doc = self._post_journal_entry_with_cursor(None, entry_date, "MANUAL_JOURNAL", f"MAN-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}", narration, lines, created_by=created_by, status="DRAFT", supporting_doc_url=supporting_doc_url)
+        return {"status": "success", "data": doc}
+
+    def approve_manual_journal_entry(self, entry_id: int, officer_id: Any = None, officer_role: str = "", action: str = "APPROVE", rejection_reason: str = "") -> Dict[str, Any]:
+        je = self.fs.get_doc("journal_entries", str(entry_id))
+        if not je:
+            raise ValueError("Journal entry not found.")
+        status = "POSTED" if action.upper() == "APPROVE" else "REJECTED"
+        self.fs.set_doc("journal_entries", str(entry_id), {"status": status, "approved_by": self._clean_officer_id(officer_id), "rejection_reason": rejection_reason})
+        return {"status": "success", "journal_status": status}
+
+    def sync_transactions_to_general_ledger(self) -> Dict[str, Any]:
+        return {"status": "success", "synced": 0, "detail": "Firestore postings write balanced GL entries atomically at source."}
+
+    # ── Financial Statements & Executive Metrics ──────────────────────────
+    def get_balance_sheet(self, as_of_date: Optional[str] = None) -> Dict[str, Any]:
+        tb = self.get_trial_balance(as_of_date=as_of_date)
+        coa = {c["account_code"]: c for c in self.get_chart_of_accounts()}
+        assets, liabilities, equity = [], [], []
+        for row in tb["rows"]:
+            meta = coa.get(row["account_code"], {})
+            atype = meta.get("account_type", "ASSET")
+            net = round(row["debit"] - row["credit"], 2) if atype == "ASSET" else round(row["credit"] - row["debit"], 2)
+            item = {"account_code": row["account_code"], "account_name": meta.get("account_name", row["account_code"]), "balance": net}
+            if atype == "ASSET":
+                assets.append(item)
+            elif atype == "LIABILITY":
+                liabilities.append(item)
+            elif atype == "EQUITY":
+                equity.append(item)
+        return {"assets": assets, "liabilities": liabilities, "equity": equity, "total_assets": round(sum(x["balance"] for x in assets), 2), "total_liabilities_and_equity": round(sum(x["balance"] for x in liabilities + equity), 2)}
+
+    def get_income_and_expenditure(self, start_date: Optional[str] = None, end_date: Optional[str] = None) -> Dict[str, Any]:
+        tb = self.get_trial_balance(as_of_date=end_date)
+        coa = {c["account_code"]: c for c in self.get_chart_of_accounts()}
+        income, expenses = [], []
+        for row in tb["rows"]:
+            meta = coa.get(row["account_code"], {})
+            atype = meta.get("account_type")
+            if atype == "INCOME":
+                income.append({"account_code": row["account_code"], "account_name": meta.get("account_name", ""), "amount": round(row["credit"] - row["debit"], 2)})
+            elif atype == "EXPENSE":
+                expenses.append({"account_code": row["account_code"], "account_name": meta.get("account_name", ""), "amount": round(row["debit"] - row["credit"], 2)})
+        tot_inc = round(sum(x["amount"] for x in income), 2)
+        tot_exp = round(sum(x["amount"] for x in expenses), 2)
+        return {"income": income, "expenses": expenses, "total_income": tot_inc, "total_expenses": tot_exp, "net_surplus": round(tot_inc - tot_exp, 2)}
+
+    def get_cash_flow_statement(self, start_date: Optional[str] = None, end_date: Optional[str] = None) -> Dict[str, Any]:
+        tb = self.get_trial_balance(as_of_date=end_date)
+        cash_rows = [r for r in tb["rows"] if r["account_code"] in ("1010", "1020")]
+        inflows = round(sum(r["debit"] for r in cash_rows), 2)
+        outflows = round(sum(r["credit"] for r in cash_rows), 2)
+        return {"operating_inflows": inflows, "operating_outflows": outflows, "net_cash_flow": round(inflows - outflows, 2)}
+
+    def get_executive_metrics(self) -> Dict[str, Any]:
+        members = self.fs.list_collection("members", page_size=500)
+        savs = self.fs.list_collection("savings_accounts", page_size=500)
+        shrs = self.fs.list_collection("share_accounts", page_size=500)
+        loans = self.fs.list_collection("loans", page_size=500)
+        return {
+            "total_members": len(members),
+            "active_members": sum(1 for m in members if m.get("status") == "ACTIVE"),
+            "pending_kyc": sum(1 for m in members if m.get("status") == "PENDING_KYC"),
+            "total_savings": self._kobo_to_naira(sum(int(s.get("total_balance_kobo", 0)) for s in savs)),
+            "total_share_capital": self._kobo_to_naira(sum(int(s.get("paid_up_amount_kobo", 0)) for s in shrs)),
+            "total_loans_count": len(loans),
+        }
+
+    def get_pending_executive_adjustments(self) -> List[Dict[str, Any]]:
+        return self.fs.query_eq("executive_adjustment_requests", "status", "PENDING", limit=100)
+
+    def review_executive_adjustment(self, request_id: int, officer_id: Any = None, action: str = "APPROVE", **kwargs) -> Dict[str, Any]:
+        status = "APPROVED" if action.upper() == "APPROVE" else "REJECTED"
+        self.fs.set_doc("executive_adjustment_requests", str(request_id), {"status": status, "reviewed_by": self._clean_officer_id(officer_id), "reviewed_at": self._now_iso()})
+        return {"status": "success", "adjustment_status": status}

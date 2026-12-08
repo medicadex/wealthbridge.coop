@@ -43,6 +43,10 @@ logger = logging.getLogger("wealthbridge_marketplace")
 MARKETPLACE_BRAND = "CO-CARE Marketplace"
 
 
+def _is_firestore(db) -> bool:
+    return hasattr(db, "fs")
+
+
 def _safe_rows(db, query: str, params: tuple = ()) -> List[Dict[str, Any]]:
     """
     Execute a read query defensively.
@@ -51,6 +55,8 @@ def _safe_rows(db, query: str, params: tuple = ()) -> List[Dict[str, Any]]:
     carry every column the full Marketplace will use, so catalogue reads must
     degrade gracefully to an empty list rather than break the landing page.
     """
+    if _is_firestore(db):
+        return []
     conn = None
     cur = None
     try:
@@ -93,6 +99,8 @@ def _write(db, query: str, params: tuple = ()) -> Optional[int]:
     The platform's Postgres connection wrapper auto-commits and populates
     `lastrowid` for INSERTs, so this mirrors the existing DB write pattern.
     """
+    if _is_firestore(db):
+        return None
     conn = None
     cur = None
     try:
@@ -904,6 +912,18 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         Diagnostic endpoint (no auth) — confirms the router is mounted and
         reports whether the foundation marketplace tables are reachable.
         """
+        if _is_firestore(db):
+            stores = db.fs.list_collection("marketplace_merchants", page_size=200)
+            products = db.fs.list_collection("marketplace_products", page_size=200)
+            return {
+                "status": "ok",
+                "module": "marketplace",
+                "engine": "firestore",
+                "brand": MARKETPLACE_BRAND,
+                "tables_reachable": True,
+                "store_count": len(stores),
+                "product_count": len(products),
+            }
         stores = _safe_rows(db, "SELECT COUNT(*) AS c FROM marketplace_merchants")
         products = _safe_rows(db, "SELECT COUNT(*) AS c FROM marketplace_products")
         return {
@@ -1113,6 +1133,13 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
 
     def _admin_set_status(store_id, new_status, action, payload, user):
         _require_admin(user)
+        if _is_firestore(db):
+            note = payload.note if payload else ""
+            try:
+                store = db.mp_set_store_status(store_id, new_status, reason=note or "")
+                return {"status": "SUCCESS", "store_status": new_status, "store": store}
+            except ValueError as ve:
+                raise HTTPException(status_code=404, detail=str(ve))
         store = _one(db, "SELECT * FROM marketplace_merchants WHERE id = %s", (store_id,))
         if not store:
             raise HTTPException(status_code=404, detail="Store not found.")
@@ -1157,6 +1184,8 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
     def list_store_categories(user: Dict[str, Any] = Depends(get_current_user)):
         """Active store categories for the store creation form."""
         _require_marketplace_view(user)
+        if _is_firestore(db):
+            return {"categories": db.mp_list_categories("store", active_only=True)}
         rows = _safe_rows(
             db,
             """
@@ -1172,6 +1201,14 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
     def list_stores(q: str = "", category: str = "", user: Dict[str, Any] = Depends(get_current_user)):
         """Store directory — approved/active stores only."""
         _require_marketplace_view(user)
+        if _is_firestore(db):
+            stores = db.mp_list_stores("APPROVED")
+            if q and q.strip():
+                ql = q.strip().lower()
+                stores = [s for s in stores if ql in str(s.get("business_trading_name", "")).lower()]
+            if category and category.strip():
+                stores = [s for s in stores if s.get("category") == category.strip()]
+            return {"stores": stores}
         where = ["m.status = 'APPROVED'"]
         params: List[Any] = []
         if q and q.strip():
@@ -1206,6 +1243,15 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
                 "can_create_store": False,
                 "is_admin_account": True,
             }
+        if _is_firestore(db):
+            store = db.mp_get_my_store(mid)
+            return {
+                "owns_store": bool(store),
+                "store": store,
+                "history": [],
+                "can_create_store": not store,
+                "is_admin_account": False,
+            }
         store = _one(db, "SELECT * FROM marketplace_merchants WHERE member_id = %s LIMIT 1", (mid,))
         history = []
         if store:
@@ -1235,6 +1281,19 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         mid = user.get("id")
         if not isinstance(mid, int):
             raise HTTPException(status_code=403, detail="Only cooperative members can open a store.")
+        if _is_firestore(db):
+            try:
+                store = db.mp_create_store(
+                    member_id=mid,
+                    business_trading_name=payload.business_trading_name,
+                    category=payload.category,
+                    store_description=payload.store_description,
+                    store_location=payload.store_location,
+                    logo_url=payload.logo_url,
+                )
+                return {"status": "SUCCESS", "store": store}
+            except ValueError as ve:
+                raise HTTPException(status_code=409, detail=str(ve))
         existing = _one(db, "SELECT id FROM marketplace_merchants WHERE member_id = %s LIMIT 1", (mid,))
         if existing:
             raise HTTPException(
@@ -1390,6 +1449,8 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
     def admin_list_stores(status_filter: str = "", user: Dict[str, Any] = Depends(get_current_user)):
         """Administrative store register, optionally filtered by status."""
         _require_admin(user)
+        if _is_firestore(db):
+            return {"stores": db.mp_list_stores(status_filter or None)}
         where = []
         params: List[Any] = []
         if status_filter and status_filter.strip():
@@ -1513,6 +1574,8 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
     def list_product_categories(user: Dict[str, Any] = Depends(get_current_user)):
         """Active product categories (with subcategories) for listings and filters."""
         _require_marketplace_view(user)
+        if _is_firestore(db):
+            return {"categories": db.mp_list_categories("product", active_only=True)}
         rows = _safe_rows(
             db,
             """
@@ -1536,6 +1599,7 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         max_price: Optional[float] = None,
         available: bool = False,
         sort: str = "newest",
+        since: Optional[str] = None,
         user: Dict[str, Any] = Depends(get_current_user),
     ):
         """
@@ -1545,6 +1609,19 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         services across all active stores — never a directory of stores.
         """
         _require_marketplace_view(user)
+        if _is_firestore(db):
+            prods = db.get_marketplace_catalogue(since=since, q=q)
+            if min_price is not None:
+                prods = [p for p in prods if float(p.get("price", 0)) >= min_price]
+            if max_price is not None:
+                prods = [p for p in prods if float(p.get("price", 0)) <= max_price]
+            if available:
+                prods = [p for p in prods if int(p.get("stock_quantity", 0)) > 0]
+            if sort == "price_asc":
+                prods.sort(key=lambda p: float(p.get("price", 0)))
+            elif sort == "price_desc":
+                prods.sort(key=lambda p: float(p.get("price", 0)), reverse=True)
+            return {"products": prods}
         where = ["p.listing_status = 'PUBLISHED'", "m.status = 'APPROVED'"]
         params: List[Any] = []
         if q and q.strip():
@@ -1577,6 +1654,9 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
             params.append(max_price)
         if available:
             where.append("p.stock_quantity > 0")
+        if since and since.strip():
+            where.append("p.updated_at > %s")
+            params.append(since.strip())
 
         order = {
             "price_asc": "p.price ASC",
@@ -1691,6 +1771,12 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
     def my_store_products(user: Dict[str, Any] = Depends(get_current_user)):
         """All listings belonging to the signed-in member's store (every status)."""
         _require_marketplace_view(user)
+        if _is_firestore(db):
+            mid = user.get("id")
+            store = db.mp_get_my_store(mid) if isinstance(mid, int) else None
+            if not store:
+                raise HTTPException(status_code=404, detail="You do not have a store yet.")
+            return {"store": store, "products": db.mp_list_store_products(mid)}
         store = _require_own_store(user)
         rows = _safe_rows(
             db,
@@ -1725,6 +1811,24 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
     def create_product(payload: ProductUpsertRequest, user: Dict[str, Any] = Depends(get_current_user)):
         """Create a product/service listing as a DRAFT (spec: Save as Draft)."""
         _require_marketplace_view(user)
+        if _is_firestore(db):
+            mid = user.get("id")
+            if not isinstance(mid, int):
+                raise HTTPException(status_code=403, detail="Member account required.")
+            try:
+                prod = db.mp_create_product(
+                    member_id=mid,
+                    product_title=payload.product_title,
+                    price=float(payload.price),
+                    description=payload.description,
+                    stock_quantity=payload.stock_quantity,
+                    listing_type=payload.listing_type,
+                    condition=payload.condition,
+                    is_financing_eligible=payload.is_financing_eligible,
+                )
+                return {"status": "SUCCESS", "product": prod}
+            except ValueError as ve:
+                raise HTTPException(status_code=400, detail=str(ve))
         store = _require_own_store(user)
         title = payload.product_title.strip()
         pid = _write(
@@ -1947,6 +2051,17 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         option = (payload.payment_option or "").strip().upper()
         if option not in ORDER_PAYMENT_OPTIONS:
             raise HTTPException(status_code=400, detail="Invalid payment option.")
+
+        if _is_firestore(db):
+            try:
+                order = db.create_marketplace_order(
+                    member_id=buyer_id,
+                    product_id=payload.product_id,
+                    quantity=payload.quantity,
+                )
+                return {"status": "success", "order": order}
+            except ValueError as ve:
+                raise HTTPException(status_code=400, detail=str(ve))
 
         product = _one(
             db,
@@ -2177,6 +2292,14 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         buyer_id = user.get("id")
         if not isinstance(buyer_id, int):
             return {"orders": [], "count": 0}
+
+        if _is_firestore(db):
+            orders = db.fs.query_eq("marketplace_orders", "buyer_member_id", buyer_id, limit=200)
+            if order_status and order_status.strip():
+                allowed_st = {s.strip().upper() for s in order_status.split(",") if s.strip()}
+                orders = [o for o in orders if str(o.get("status", "")).upper() in allowed_st]
+            orders.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
+            return {"orders": orders, "count": len(orders)}
 
         where = ["o.buyer_member_id = %s"]
         params: List[Any] = [buyer_id]
@@ -2417,7 +2540,7 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
     def get_admin_settings(user: Dict[str, Any] = Depends(get_current_user)):
         """Current marketplace-admin settings with their editable metadata."""
         _require_admin(user)
-        current = get_marketplace_settings(db)
+        current = db.mp_get_settings() if _is_firestore(db) else get_marketplace_settings(db)
         items = []
         for key, spec in MARKETPLACE_SETTING_SPECS.items():
             value = current.get(key, DEFAULT_MARKETPLACE_SETTINGS.get(key))
@@ -4848,6 +4971,8 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
     def admin_report_summary(user: Dict[str, Any] = Depends(get_current_user)):
         """High-level marketplace KPIs across stores, listings, orders and finance."""
         _require_admin(user)
+        if _is_firestore(db):
+            return db.mp_reports_summary()
         orders_gmv = _one(
             db,
             """

@@ -1,0 +1,1100 @@
+"""
+WEALTHBRIDGE MULTIPURPOSE COOPERATIVE SOCIETY LIMITED (WMC)
+FIRESTORE DATABASE ADAPTER FOUNDATION (wbmf_firestore.py)
+-----------------------------------------------------------------------------
+Implements core NoSQL (Google Cloud Firestore) persistence while preserving
+all cooperative rules:
+  1. Kobo-exact integer accounting (1 NGN = 100 kobo) to eliminate float drift.
+  2. Atomic sequential counters (`_counters/{name}`) via Firestore transactions.
+  3. Deterministic uniqueness & idempotency locks (`_unique_locks/{key}`) so
+     emails, member codes, transaction refs, and loan idempotency keys are
+     enforced atomically without SQL UNIQUE constraints.
+  4. Zero extra SDK dependencies required: uses Firestore v1 REST API with
+     RS256 service-account JWTs via `cryptography` + `requests`.
+"""
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import threading
+import time
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import requests
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+
+from wbmf_firestore_members import FirestoreMembersMixin
+from wbmf_firestore_treasury import FirestoreTreasuryMixin
+from wbmf_firestore_accounting import FirestoreAccountingMixin
+from wbmf_firestore_credit_reports import FirestoreCreditReportsMixin
+from wbmf_firestore_marketplace import FirestoreMarketplaceMixin
+
+logger = logging.getLogger("wealthbridge_firestore")
+
+FIRESTORE_SCOPE = "https://www.googleapis.com/auth/datastore"
+TOKEN_URI = "https://oauth2.googleapis.com/token"
+DEFAULT_SALT = os.getenv("AUTH_SALT", "wealthbridge_coop_pbkdf2_salt_2026")
+
+
+# ---------------------------------------------------------------------------
+# Exact Kobo Currency Helpers (No float drift in financial ledgers)
+# ---------------------------------------------------------------------------
+def naira_to_kobo(amount: Any) -> int:
+    if amount is None or amount == "":
+        return 0
+    dec = Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return int(dec * 100)
+
+
+def kobo_to_naira(kobo: Any) -> float:
+    if kobo is None:
+        return 0.0
+    return float((Decimal(int(kobo)) / Decimal(100)).quantize(Decimal("0.01")))
+
+
+# ---------------------------------------------------------------------------
+# Password Verification (compatible with wbmf_db.py PBKDF2 formats)
+# ---------------------------------------------------------------------------
+def verify_password(plain_password: str, stored_hash: Optional[str]) -> bool:
+    if not stored_hash or not plain_password:
+        return False
+    if stored_hash.startswith("$pbkdf2-sha256$"):
+        parts = stored_hash.split("$")
+        if len(parts) >= 5:
+            iterations = int(parts[2])
+            user_salt = parts[3]
+            expected_digest = parts[4]
+            actual_digest = hashlib.pbkdf2_hmac(
+                "sha256", plain_password.encode("utf-8"), user_salt.encode("utf-8"), iterations
+            ).hex()
+            return hmac.compare_digest(actual_digest, expected_digest)
+        return False
+    dk_legacy = hashlib.pbkdf2_hmac("sha256", plain_password.encode("utf-8"), DEFAULT_SALT.encode("utf-8"), 100_000).hex()
+    return hmac.compare_digest(dk_legacy, stored_hash)
+
+
+def hash_password(plain_password: str) -> str:
+    salt = secrets.token_hex(16)
+    iters = 100_000
+    dk = hashlib.pbkdf2_hmac("sha256", plain_password.encode("utf-8"), salt.encode("utf-8"), iters).hex()
+    return f"$pbkdf2-sha256${iters}${salt}${dk}"
+
+
+# ---------------------------------------------------------------------------
+# Firestore Value Encoding / Decoding
+# ---------------------------------------------------------------------------
+def _to_fs_value(val: Any) -> Dict[str, Any]:
+    if val is None:
+        return {"nullValue": None}
+    if isinstance(val, bool):
+        return {"booleanValue": val}
+    if isinstance(val, int):
+        return {"integerValue": str(val)}
+    if isinstance(val, float):
+        return {"doubleValue": val}
+    if isinstance(val, Decimal):
+        return {"doubleValue": float(val)}
+    if isinstance(val, datetime):
+        iso = val.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        return {"timestampValue": iso}
+    if isinstance(val, list):
+        return {"arrayValue": {"values": [_to_fs_value(x) for x in val]}}
+    if isinstance(val, dict):
+        return {"mapValue": {"fields": {str(k): _to_fs_value(v) for k, v in val.items()}}}
+    return {"stringValue": str(val)}
+
+
+def _from_fs_value(v: Dict[str, Any]) -> Any:
+    if "nullValue" in v:
+        return None
+    if "booleanValue" in v:
+        return bool(v["booleanValue"])
+    if "integerValue" in v:
+        return int(v["integerValue"])
+    if "doubleValue" in v:
+        return float(v["doubleValue"])
+    if "timestampValue" in v:
+        return v["timestampValue"]
+    if "stringValue" in v:
+        return v["stringValue"]
+    if "arrayValue" in v:
+        return [_from_fs_value(x) for x in v["arrayValue"].get("values", [])]
+    if "mapValue" in v:
+        return {k: _from_fs_value(val) for k, val in v["mapValue"].get("fields", {}).items()}
+    return None
+
+
+def _encode_fields(doc: Dict[str, Any]) -> Dict[str, Any]:
+    return {str(k): _to_fs_value(v) for k, v in doc.items()}
+
+
+def _decode_doc(raw: Dict[str, Any]) -> Dict[str, Any]:
+    fields = raw.get("fields") or {}
+    out = {k: _from_fs_value(v) for k, v in fields.items()}
+    if "name" in raw:
+        out["_doc_id"] = raw["name"].rsplit("/", 1)[-1]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Firestore REST Client (with ACID Transactions & Queries)
+# ---------------------------------------------------------------------------
+class FirestoreRestClient:
+    def __init__(self, credentials_path: Optional[str] = None, database_id: str = "(default)"):
+        raw_json = (os.getenv("FIRESTORE_CREDENTIALS_JSON") or "").strip()
+        if raw_json.startswith("{"):
+            self._sa = json.loads(raw_json)
+        else:
+            cred_path = (
+                credentials_path
+                or os.getenv("FIRESTORE_CREDENTIALS_PATH")
+                or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+                or ""
+            ).strip()
+            if not cred_path or not Path(cred_path).exists():
+                raise FileNotFoundError(
+                    "Firestore credentials not found: set FIRESTORE_CREDENTIALS_JSON or FIRESTORE_CREDENTIALS_PATH."
+                )
+            self._sa = json.loads(Path(cred_path).read_text(encoding="utf-8"))
+        self.project_id = self._sa["project_id"]
+        self.database_id = database_id
+        self.base_url = f"https://firestore.googleapis.com/v1/projects/{self.project_id}/databases/{self.database_id}"
+        self.docs_url = f"{self.base_url}/documents"
+        self._tok_lock = threading.Lock()
+        self._tok: Optional[str] = None
+        self._tok_exp: float = 0.0
+
+    def _get_token(self) -> str:
+        now = time.time()
+        with self._tok_lock:
+            if self._tok and now < self._tok_exp - 60:
+                return self._tok
+            b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+            iat = int(now)
+            hdr = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+            clm = b64(json.dumps({
+                "iss": self._sa["client_email"],
+                "scope": FIRESTORE_SCOPE,
+                "aud": self._sa.get("token_uri") or TOKEN_URI,
+                "iat": iat,
+                "exp": iat + 3600,
+            }).encode())
+            pk = serialization.load_pem_private_key(self._sa["private_key"].encode(), password=None)
+            sig = b64(pk.sign(f"{hdr}.{clm}".encode(), padding.PKCS1v15(), hashes.SHA256()))
+            resp = requests.post(
+                self._sa.get("token_uri") or TOKEN_URI,
+                data={"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": f"{hdr}.{clm}.{sig}"},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            self._tok = data["access_token"]
+            self._tok_exp = now + int(data.get("expires_in", 3600))
+            return self._tok
+
+    def _headers(self) -> Dict[str, str]:
+        return {"Authorization": f"Bearer {self._get_token()}", "Content-Type": "application/json"}
+
+    def doc_path(self, collection: str, doc_id: str) -> str:
+        return f"projects/{self.project_id}/databases/{self.database_id}/documents/{collection}/{doc_id}"
+
+    def get_doc(self, collection: str, doc_id: str, transaction: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        params = {"transaction": transaction} if transaction else None
+        r = requests.get(f"{self.docs_url}/{collection}/{doc_id}", headers=self._headers(), params=params, timeout=15)
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return _decode_doc(r.json())
+
+    def set_doc(self, collection: str, doc_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        r = requests.patch(
+            f"{self.docs_url}/{collection}/{doc_id}",
+            headers=self._headers(),
+            json={"fields": _encode_fields(data)},
+            timeout=15,
+        )
+        r.raise_for_status()
+        return _decode_doc(r.json())
+
+    def query_eq(self, collection: str, field: str, value: Any, limit: int = 50) -> List[Dict[str, Any]]:
+        payload = {
+            "structuredQuery": {
+                "from": [{"collectionId": collection}],
+                "where": {
+                    "fieldFilter": {
+                        "field": {"fieldPath": field},
+                        "op": "EQUAL",
+                        "value": _to_fs_value(value),
+                    }
+                },
+                "limit": limit,
+            }
+        }
+        r = requests.post(f"{self.docs_url}:runQuery", headers=self._headers(), json=payload, timeout=15)
+        r.raise_for_status()
+        out = []
+        for item in r.json():
+            if "document" in item:
+                out.append(_decode_doc(item["document"]))
+        return out
+
+    def list_collection(self, collection: str, page_size: int = 200) -> List[Dict[str, Any]]:
+        r = requests.get(
+            f"{self.docs_url}/{collection}",
+            headers=self._headers(),
+            params={"pageSize": page_size},
+            timeout=15,
+        )
+        if r.status_code == 404:
+            return []
+        r.raise_for_status()
+        return [_decode_doc(d) for d in r.json().get("documents", [])]
+
+    def begin_transaction(self) -> str:
+        r = requests.post(
+            f"{self.docs_url}:beginTransaction",
+            headers=self._headers(),
+            json={"options": {"readWrite": {}}},
+            timeout=15,
+        )
+        r.raise_for_status()
+        return r.json()["transaction"]
+
+    def commit_transaction(self, transaction: str, writes: List[Dict[str, Any]]) -> Dict[str, Any]:
+        r = requests.post(
+            f"{self.docs_url}:commit",
+            headers=self._headers(),
+            json={"transaction": transaction, "writes": writes},
+            timeout=15,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def rollback_transaction(self, transaction: str) -> None:
+        try:
+            requests.post(
+                f"{self.docs_url}:rollback",
+                headers=self._headers(),
+                json={"transaction": transaction},
+                timeout=10,
+            )
+        except Exception:
+            pass
+
+    def next_seq(self, counter_name: str) -> int:
+        """Atomically increments and returns a 1-based integer ID inside a Firestore transaction."""
+        for _ in range(5):
+            tx = self.begin_transaction()
+            try:
+                doc = self.get_doc("_counters", counter_name, transaction=tx)
+                next_val = (int(doc["value"]) + 1) if doc and "value" in doc else 1
+                writes = [{
+                    "update": {
+                        "name": self.doc_path("_counters", counter_name),
+                        "fields": _encode_fields({"value": next_val}),
+                    }
+                }]
+                self.commit_transaction(tx, writes)
+                return next_val
+            except requests.HTTPError as e:
+                self.rollback_transaction(tx)
+                if e.response is not None and e.response.status_code in (409, 412):
+                    time.sleep(0.1)
+                    continue
+                raise
+        raise RuntimeError(f"Failed to increment Firestore counter '{counter_name}' after retries.")
+
+
+# ---------------------------------------------------------------------------
+# Core Cooperative Repository (Phase 1 Parity Methods)
+# ---------------------------------------------------------------------------
+class WealthbridgeFirestoreDB(
+    FirestoreMembersMixin,
+    FirestoreTreasuryMixin,
+    FirestoreAccountingMixin,
+    FirestoreCreditReportsMixin,
+    FirestoreMarketplaceMixin,
+):
+    """Drop-in NoSQL repository preserving Wealthbridge cooperative invariants."""
+
+    is_postgres = False
+
+    def __init__(self, credentials_path: Optional[str] = None):
+        self.fs = FirestoreRestClient(credentials_path=credentials_path)
+
+    def _now_iso(self) -> str:
+        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    def _naira_to_kobo(self, amount: Any) -> int:
+        return naira_to_kobo(amount)
+
+    def _kobo_to_naira(self, kobo: Any) -> float:
+        return kobo_to_naira(kobo)
+
+    def _hash_password(self, plain_password: str) -> str:
+        return hash_password(plain_password)
+
+    def _encode_fields(self, doc: Dict[str, Any]) -> Dict[str, Any]:
+        return _encode_fields(doc)
+
+    def get_connection(self):
+        raise RuntimeError("Direct SQL get_connection() is unavailable when DB_ENGINE=firestore; use WealthbridgeFirestoreDB repository methods.")
+
+    def ensure_super_admin_exists(self, username: str = None, password: str = None, email: str = None, full_name: str = None):
+        uname = (username or os.getenv("ADMIN_USERNAME") or "admin").strip().lower()
+        if self.fs.query_eq("admin_users", "username", uname, limit=1):
+            return
+        aid = self.fs.next_seq("admin_users")
+        pw = password or os.getenv("ADMIN_PASSWORD") or "Pass123*"
+        self.fs.set_doc("admin_users", str(aid), {
+            "id": aid,
+            "username": uname,
+            "email": (email or os.getenv("ADMIN_EMAIL") or "admin@wealthbridge.ng").strip().lower(),
+            "password_hash": hash_password(pw),
+            "full_name": full_name or os.getenv("ADMIN_FULLNAME") or "System Super Administrator",
+            "role": "SUPER_ADMIN",
+            "is_active": True,
+            "must_change_password": False,
+            "permissions": ["desk:members", "desk:treasury", "desk:credit", "desk:accounting", "desk:governance"],
+        })
+
+    def ensure_remittance_gl_readiness(self, cursor=None) -> None:
+        return None
+
+    def health_check(self) -> Dict[str, Any]:
+        admins = self.fs.query_eq("admin_users", "is_active", True, limit=100)
+        return {
+            "status": "ok",
+            "db_connected": True,
+            "engine": "firestore",
+            "project_id": self.fs.project_id,
+            "admin_users": len(admins),
+        }
+
+    def authenticate_user(self, identifier: str, password: str) -> Dict[str, Any]:
+        cleaned = (identifier or "").strip()
+        if not cleaned or not password:
+            raise ValueError("Identifier and password are required.")
+
+        # 1. Admin / Executive lookup
+        for field in ("username", "email"):
+            matches = self.fs.query_eq("admin_users", field, cleaned.lower(), limit=1)
+            if matches:
+                au = matches[0]
+                if not au.get("is_active", True):
+                    raise ValueError("This executive account is disabled.")
+                if not verify_password(password, au.get("password_hash")):
+                    raise ValueError("Incorrect password. Please verify your credentials.")
+                return {
+                    "token": None,
+                    "user": {
+                        "id": f"admin-{au['id']}",
+                        "admin_id": au["id"],
+                        "username": au["username"],
+                        "role": au.get("role", "SUPER_ADMIN"),
+                        "member_code": "ADMIN",
+                        "full_name": au.get("full_name", "Executive Officer"),
+                        "email": au.get("email"),
+                        "must_change_password": bool(au.get("must_change_password", False)),
+                        "is_executive": True,
+                        "permissions": au.get("permissions") or [],
+                    },
+                }
+
+        # 2. Member lookup (member_code, email, phone)
+        member = None
+        for field, val in (("member_code", cleaned.upper()), ("email", cleaned.lower()), ("phone", cleaned)):
+            rows = self.fs.query_eq("members", field, val, limit=1)
+            if rows:
+                member = rows[0]
+                break
+        if not member:
+            raise ValueError(f"No account found matching '{cleaned}'.")
+        if member.get("status") not in ("ACTIVE", "PENDING_KYC", "SUSPENDED"):
+            raise ValueError(f"Account status '{member.get('status')}' cannot sign in.")
+        if not verify_password(password, member.get("password_hash")):
+            raise ValueError("Incorrect password. Please verify your credentials.")
+
+        is_default = bool(password in ("Wealthbridge@2026", "Pass123*") or member.get("must_change_password", False))
+        return {
+            "token": None,
+            "user": {
+                "id": member["id"],
+                "member_code": member["member_code"],
+                "first_name": member.get("first_name"),
+                "last_name": member.get("last_name"),
+                "full_name": f"{member.get('first_name', '')} {member.get('last_name', '')}".strip(),
+                "email": member.get("email"),
+                "phone": member.get("phone"),
+                "contribution_tier": member.get("contribution_tier", "STANDARD"),
+                "membership_status": member.get("status"),
+                "must_change_password": is_default,
+                "is_executive": False,
+            },
+        }
+
+    def get_member_statement(self, member_id: int) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        sav = self.fs.get_doc("savings_accounts", str(member_id)) or {}
+        shr = self.fs.get_doc("share_accounts", str(member_id)) or {}
+        return {
+            "member_id": m["id"],
+            "member_code": m["member_code"],
+            "full_name": f"{m.get('first_name', '')} {m.get('last_name', '')}".strip(),
+            "email": m.get("email"),
+            "contribution_tier": m.get("contribution_tier", "STANDARD"),
+            "membership_status": m.get("status"),
+            "savings_balance": kobo_to_naira(sav.get("total_balance_kobo", 0)),
+            "encumbered_balance": kobo_to_naira(sav.get("encumbered_balance_kobo", 0)),
+            "share_units": int(shr.get("units_held", 0)),
+            "share_capital": kobo_to_naira(shr.get("paid_up_amount_kobo", 0)),
+        }
+
+    def apply_for_loan(
+        self,
+        member_id: int,
+        principal_amount: float,
+        tenure_months: int,
+        purpose_narration: str,
+        product_id: int = 1,
+        guarantors: Optional[List[Dict[str, Any]]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Applies for a cooperative loan inside a Firestore ACID transaction:
+          - Enforces deterministic idempotency lock (`_unique_locks/loan_idem__{member_id}__{key}`)
+          - Validates active savings balance (> 0 kobo) and 2x savings ceiling in integer kobo
+        """
+        principal_kobo = naira_to_kobo(principal_amount)
+        if principal_kobo <= 0:
+            raise ValueError("Principal amount must be greater than zero.")
+
+        clean_idem = str(idempotency_key).strip() if idempotency_key and str(idempotency_key).strip() else None
+        lock_id = f"loan_idem__{member_id}__{clean_idem}" if clean_idem else None
+
+        tx = self.fs.begin_transaction()
+        try:
+            if lock_id:
+                existing_lock = self.fs.get_doc("_unique_locks", lock_id, transaction=tx)
+                if existing_lock:
+                    raise ValueError(
+                        f"Duplicate loan submission: idempotency key already exists "
+                        f"(Ref: {existing_lock.get('loan_reference', 'UNKNOWN')})."
+                    )
+
+            sav = self.fs.get_doc("savings_accounts", str(member_id), transaction=tx) or {}
+            sav_kobo = int(sav.get("total_balance_kobo", 0))
+            if sav_kobo <= 0:
+                raise ValueError("Cooperator must hold an active savings balance (> NGN 0.00) before qualifying for financing.")
+
+            prod = self.fs.get_doc("loan_products", str(product_id), transaction=tx) or {
+                "product_name": "Standard Cooperative Facility",
+                "max_multiplier_of_savings": 2.0,
+                "max_principal_ceiling_kobo": 500_000_000,
+                "min_tenure_months": 1,
+                "max_tenure_months": 24,
+            }
+            multiplier = Decimal(str(prod.get("max_multiplier_of_savings", 2.0)))
+            max_borrow_kobo = int(Decimal(sav_kobo) * multiplier)
+            if multiplier > 0 and principal_kobo > max_borrow_kobo:
+                raise ValueError(
+                    f"Requested amount (NGN {kobo_to_naira(principal_kobo):,.2f}) exceeds "
+                    f"{multiplier}x savings borrowing capacity (NGN {kobo_to_naira(max_borrow_kobo):,.2f})."
+                )
+
+            loan_id = self.fs.next_seq("loans")
+            loan_ref = f"L-WMC-{datetime.now(timezone.utc).year}-{secrets.token_hex(4).upper()}"
+            now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            loan_doc = {
+                "id": loan_id,
+                "loan_reference": loan_ref,
+                "member_id": member_id,
+                "product_id": product_id,
+                "product_name": prod.get("product_name", "Cooperative Facility"),
+                "principal_amount_kobo": principal_kobo,
+                "principal_amount": kobo_to_naira(principal_kobo),
+                "tenure_months": int(tenure_months),
+                "purpose_narration": purpose_narration,
+                "status": "STAGE_1_CREDIT_VETTING",
+                "approval_progress": 0,
+                "guarantors": guarantors or [],
+                "idempotency_key": clean_idem,
+                "application_date": now_iso,
+                "created_at": now_iso,
+            }
+
+            writes = [{
+                "update": {
+                    "name": self.fs.doc_path("loans", str(loan_id)),
+                    "fields": _encode_fields(loan_doc),
+                }
+            }]
+            if lock_id:
+                writes.append({
+                    "update": {
+                        "name": self.fs.doc_path("_unique_locks", lock_id),
+                        "fields": _encode_fields({"loan_id": loan_id, "loan_reference": loan_ref, "created_at": now_iso}),
+                    },
+                    "currentDocument": {"exists": False},
+                })
+            self.fs.commit_transaction(tx, writes)
+            return loan_doc
+        except Exception:
+            self.fs.rollback_transaction(tx)
+            raise
+
+    def get_member_loans(self, member_id: int) -> List[Dict[str, Any]]:
+        return self.fs.query_eq("loans", "member_id", member_id, limit=100)
+
+    def get_member_authorization_context(self, member_id: Any) -> Optional[Dict[str, Any]]:
+        if isinstance(member_id, str) and member_id.startswith("admin-"):
+            aid = member_id.split("-", 1)[1]
+            au = self.fs.get_doc("admin_users", aid)
+            if not au or not au.get("is_active", True):
+                return None
+            return {
+                "id": f"admin-{au['id']}",
+                "admin_id": au["id"],
+                "username": au["username"],
+                "member_code": "ADMIN",
+                "email": au.get("email"),
+                "full_name": au.get("full_name"),
+                "membership_status": "SYSTEM_ADMINISTRATOR",
+                "must_change_password": bool(au.get("must_change_password", False)),
+                "is_executive": True,
+                "roles": [au.get("role", "SUPER_ADMIN")],
+                "permissions": au.get("permissions") or [],
+            }
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            return None
+        return {
+            "id": m["id"],
+            "member_code": m["member_code"],
+            "email": m.get("email"),
+            "first_name": m.get("first_name"),
+            "last_name": m.get("last_name"),
+            "membership_status": m.get("status"),
+            "must_change_password": bool(m.get("must_change_password", False)),
+            "is_executive": False,
+            "roles": m.get("roles") or ["MEMBER"],
+            "permissions": m.get("permissions") or (["view_marketplace", "view_own_statement", "apply_loan"] if m.get("status") == "ACTIVE" else []),
+        }
+
+    def change_password(self, member_id: Any, old_password: str, new_password: str) -> Dict[str, Any]:
+        if len(new_password or "") < 8:
+            raise ValueError("New password must be at least 8 characters long.")
+        if isinstance(member_id, str) and member_id.startswith("admin-"):
+            aid = member_id.split("-", 1)[1]
+            au = self.fs.get_doc("admin_users", aid)
+            if not au or not verify_password(old_password, au.get("password_hash")):
+                raise ValueError("Current password is incorrect.")
+            self.fs.set_doc("admin_users", aid, {"password_hash": hash_password(new_password), "must_change_password": False})
+            return {"status": "success", "message": "Executive password updated."}
+
+        m = self.fs.get_doc("members", str(member_id))
+        if not m or not verify_password(old_password, m.get("password_hash")):
+            raise ValueError("Current password is incorrect.")
+        self.fs.set_doc("members", str(member_id), {"password_hash": hash_password(new_password), "must_change_password": False})
+        return {"status": "success", "message": "Member password updated."}
+
+    def get_recent_transactions(self, limit: int = 15, consolidated: bool = False, search: Optional[str] = None) -> List[Dict[str, Any]]:
+        txns = self.fs.list_collection("transactions", page_size=max(50, limit * 3))
+        if search and search.strip():
+            q = search.strip().lower()
+            txns = [t for t in txns if q in str(t.get("transaction_ref", "")).lower() or q in str(t.get("narration", "")).lower()]
+        txns.sort(key=lambda x: str(x.get("created_at", "")), reverse=True)
+        return txns[:limit]
+
+    def log_manual_bank_payment(
+        self,
+        member_id: int,
+        amount: float,
+        payment_date: str,
+        payment_reference: str,
+        narration: str = "",
+        receipt_file_path: Optional[str] = None,
+        receipt_mime_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        amt_kobo = naira_to_kobo(amount)
+        if amt_kobo <= 0:
+            raise ValueError("Payment amount must be greater than zero.")
+        ref = (payment_reference or f"POL-{secrets.token_hex(4).upper()}").strip()
+        lock_id = f"manual_pmt_ref__{ref}"
+
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+
+        tx = self.fs.begin_transaction()
+        try:
+            if self.fs.get_doc("_unique_locks", lock_id, transaction=tx):
+                raise ValueError(f"Duplicate payment reference '{ref}'.")
+            pid = self.fs.next_seq("manual_bank_payments")
+            now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            doc = {
+                "id": pid,
+                "member_id": member_id,
+                "member_code": m["member_code"],
+                "member_name": f"{m.get('first_name', '')} {m.get('last_name', '')}".strip(),
+                "phone": m.get("phone"),
+                "amount_kobo": amt_kobo,
+                "amount": kobo_to_naira(amt_kobo),
+                "payment_date": payment_date,
+                "bank_name": "Polaris Bank Limited",
+                "payment_reference": ref,
+                "narration": narration[:255],
+                "receipt_file_path": receipt_file_path,
+                "receipt_mime_type": receipt_mime_type,
+                "status": "PENDING_RECONCILIATION",
+                "created_at": now_iso,
+            }
+            writes = [
+                {"update": {"name": self.fs.doc_path("manual_bank_payments", str(pid)), "fields": _encode_fields(doc)}},
+                {
+                    "update": {
+                        "name": self.fs.doc_path("_unique_locks", lock_id),
+                        "fields": _encode_fields({"payment_id": pid, "created_at": now_iso}),
+                    },
+                    "currentDocument": {"exists": False},
+                },
+            ]
+            self.fs.commit_transaction(tx, writes)
+            return doc
+        except Exception:
+            self.fs.rollback_transaction(tx)
+            raise
+
+    def get_inward_upload_queue(self) -> List[Dict[str, Any]]:
+        rows = self.fs.query_eq("manual_bank_payments", "status", "PENDING_RECONCILIATION", limit=200)
+        rows.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
+        for r in rows:
+            r["raw_status"] = r.get("status")
+            r["status"] = "UPLOADED"
+        return rows
+
+    def process_simplified_remittance(
+        self,
+        member_id: int,
+        total_amount: float,
+        payment_date: str,
+        payment_ref: str,
+        narration: str,
+        allocations: Dict[str, float],
+        linked_payment_id: Optional[int] = None,
+        officer_id: Optional[int] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        ACID Firestore waterfall distribution + balanced double-entry GL posting:
+          - Enforces exact sum(allocations_kobo) == total_kobo
+          - Enforces idempotency lock when idempotency_key is provided
+          - Updates savings_accounts / share_accounts / welfare_accounts atomically
+          - Writes verified transactions + balanced journal_entry (debit_kobo == credit_kobo)
+        """
+        total_kobo = naira_to_kobo(total_amount)
+        if total_kobo <= 0:
+            raise ValueError("Total remittance amount must be greater than zero.")
+
+        alloc_kobo = {k: naira_to_kobo(v) for k, v in (allocations or {}).items() if naira_to_kobo(v) > 0}
+        if sum(alloc_kobo.values()) != total_kobo:
+            raise ValueError("Allocation breakdown total does not match total remittance amount.")
+
+        clean_idem = str(idempotency_key).strip() if idempotency_key and str(idempotency_key).strip() else None
+        lock_id = f"remit_idem__{clean_idem}" if clean_idem else None
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+        gl_credit_map = {
+            "SAVINGS": "2010",
+            "TARGET_SAVINGS": "2020",
+            "WELFARE_FUND": "2030",
+            "SHARE_CAPITAL": "3010",
+            "ADMINISTRATIVE_LEVY": "4070",
+            "REGISTRATION_FEE": "4020",
+        }
+
+        tx = self.fs.begin_transaction()
+        try:
+            if lock_id and self.fs.get_doc("_unique_locks", lock_id, transaction=tx):
+                raise ValueError(f"Duplicate remittance posting blocked (idempotency_key={clean_idem}).")
+
+            sav = self.fs.get_doc("savings_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "total_balance_kobo": 0, "encumbered_balance_kobo": 0}
+            shr = self.fs.get_doc("share_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "units_held": 0, "paid_up_amount_kobo": 0, "is_minimum_met": False, "benefits_qualified": False}
+            wlf = self.fs.get_doc("welfare_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "total_contributed_kobo": 0}
+
+            writes: List[Dict[str, Any]] = []
+            gl_lines: List[Dict[str, Any]] = [{
+                "account_code": "1010",
+                "entry_type": "DEBIT",
+                "amount_kobo": total_kobo,
+                "amount": kobo_to_naira(total_kobo),
+            }]
+            created_txns: List[str] = []
+
+            for cat, amt_kobo in alloc_kobo.items():
+                tid = self.fs.next_seq("transactions")
+                tref = f"TXN-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{tid:05d}"
+                created_txns.append(tref)
+                txn_doc = {
+                    "id": tid,
+                    "transaction_ref": tref,
+                    "member_id": member_id,
+                    "transaction_type": "CREDIT",
+                    "ledger_category": cat,
+                    "amount_kobo": amt_kobo,
+                    "amount": kobo_to_naira(amt_kobo),
+                    "payment_method": "POLARIS_BANK_TRANSFER",
+                    "channel_reference": payment_ref,
+                    "narration": narration[:255],
+                    "status": "VERIFIED",
+                    "verified_by_officer_id": officer_id,
+                    "transaction_date": payment_date,
+                    "created_at": now_iso,
+                }
+                writes.append({"update": {"name": self.fs.doc_path("transactions", str(tid)), "fields": _encode_fields(txn_doc)}})
+
+                if cat == "SAVINGS":
+                    sav["total_balance_kobo"] = int(sav.get("total_balance_kobo", 0)) + amt_kobo
+                    sav["total_balance"] = kobo_to_naira(sav["total_balance_kobo"])
+                elif cat == "SHARE_CAPITAL":
+                    shr["paid_up_amount_kobo"] = int(shr.get("paid_up_amount_kobo", 0)) + amt_kobo
+                    shr["paid_up_amount"] = kobo_to_naira(shr["paid_up_amount_kobo"])
+                    shr["units_held"] = shr["paid_up_amount_kobo"] // 100_000  # NGN 1,000 per share unit
+                    shr["is_minimum_met"] = shr["units_held"] >= 10
+                    shr["benefits_qualified"] = shr["units_held"] >= 10
+                elif cat == "WELFARE_FUND":
+                    wlf["total_contributed_kobo"] = int(wlf.get("total_contributed_kobo", 0)) + amt_kobo
+                    wlf["total_contributed"] = kobo_to_naira(wlf["total_contributed_kobo"])
+
+                gl_lines.append({
+                    "account_code": gl_credit_map.get(cat, "2040"),
+                    "entry_type": "CREDIT",
+                    "amount_kobo": amt_kobo,
+                    "amount": kobo_to_naira(amt_kobo),
+                })
+
+            writes.append({"update": {"name": self.fs.doc_path("savings_accounts", str(member_id)), "fields": _encode_fields(sav)}})
+            writes.append({"update": {"name": self.fs.doc_path("share_accounts", str(member_id)), "fields": _encode_fields(shr)}})
+            writes.append({"update": {"name": self.fs.doc_path("welfare_accounts", str(member_id)), "fields": _encode_fields(wlf)}})
+
+            # Balanced Double-Entry Journal Entry
+            debit_sum = sum(l["amount_kobo"] for l in gl_lines if l["entry_type"] == "DEBIT")
+            credit_sum = sum(l["amount_kobo"] for l in gl_lines if l["entry_type"] == "CREDIT")
+            if debit_sum != credit_sum:
+                raise RuntimeError("Double-entry imbalance detected.")
+
+            je_id = self.fs.next_seq("journal_entries")
+            je_doc = {
+                "id": je_id,
+                "entry_number": f"JE-{datetime.now(timezone.utc).year}-{je_id:05d}",
+                "entry_date": payment_date,
+                "source_module": "REMITTANCE_WATERFALL",
+                "source_reference": payment_ref,
+                "narration": narration,
+                "total_debit_kobo": debit_sum,
+                "total_credit_kobo": credit_sum,
+                "total_debit": kobo_to_naira(debit_sum),
+                "total_credit": kobo_to_naira(credit_sum),
+                "is_balanced": True,
+                "status": "POSTED",
+                "lines": gl_lines,
+                "created_by": officer_id,
+                "created_at": now_iso,
+            }
+            writes.append({"update": {"name": self.fs.doc_path("journal_entries", str(je_id)), "fields": _encode_fields(je_doc)}})
+
+            if linked_payment_id:
+                pmt = self.fs.get_doc("manual_bank_payments", str(linked_payment_id), transaction=tx)
+                if pmt:
+                    pmt["status"] = "VERIFIED"
+                    pmt["verified_by_officer_id"] = officer_id
+                    pmt["verified_at"] = now_iso
+                    writes.append({"update": {"name": self.fs.doc_path("manual_bank_payments", str(linked_payment_id)), "fields": _encode_fields(pmt)}})
+
+            if lock_id:
+                writes.append({
+                    "update": {"name": self.fs.doc_path("_unique_locks", lock_id), "fields": _encode_fields({"je_id": je_id, "created_at": now_iso})},
+                    "currentDocument": {"exists": False},
+                })
+
+            self.fs.commit_transaction(tx, writes)
+            return {"status": "success", "journal_entry": je_doc["entry_number"], "transactions": created_txns}
+        except Exception:
+            self.fs.rollback_transaction(tx)
+            raise
+
+    def submit_loan_appeal(
+        self,
+        loan_id: int,
+        member_id: int,
+        appeal_comments: str,
+        attached_document_path: Optional[str] = None,
+        document_name: Optional[str] = None,
+        document_mime_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if len((appeal_comments or "").strip()) < 10:
+            raise ValueError("Appeal statement must be at least 10 characters.")
+        loan = self.fs.get_doc("loans", str(loan_id))
+        if not loan or int(loan.get("member_id", -1)) != int(member_id):
+            raise ValueError("Loan application not found for this member.")
+        appeal_id = self.fs.next_seq("loan_appeals")
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        appeal = {
+            "id": appeal_id,
+            "loan_id": loan_id,
+            "member_id": member_id,
+            "appeal_comments": appeal_comments.strip(),
+            "attached_document_path": attached_document_path,
+            "document_name": document_name,
+            "document_mime_type": document_mime_type,
+            "status": "PENDING_REVIEW",
+            "created_at": now_iso,
+        }
+        self.fs.set_doc("loan_appeals", str(appeal_id), appeal)
+        return {"status": "success", "data": appeal}
+
+    def get_loan_appeals(self, loan_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        if loan_id is not None:
+            return self.fs.query_eq("loan_appeals", "loan_id", int(loan_id), limit=50)
+        return self.fs.list_collection("loan_appeals", page_size=100)
+
+    def get_trial_balance(self, as_of_date: Optional[str] = None) -> Dict[str, Any]:
+        entries = self.fs.query_eq("journal_entries", "status", "POSTED", limit=500)
+        by_acc: Dict[str, Dict[str, int]] = {}
+        total_debit_kobo = 0
+        total_credit_kobo = 0
+        for je in entries:
+            if as_of_date and str(je.get("entry_date", "")) > as_of_date:
+                continue
+            for line in je.get("lines") or []:
+                code = str(line.get("account_code"))
+                amt = int(line.get("amount_kobo", 0))
+                slot = by_acc.setdefault(code, {"debit_kobo": 0, "credit_kobo": 0})
+                if line.get("entry_type") == "DEBIT":
+                    slot["debit_kobo"] += amt
+                    total_debit_kobo += amt
+                else:
+                    slot["credit_kobo"] += amt
+                    total_credit_kobo += amt
+        rows = [
+            {"account_code": code, "debit": kobo_to_naira(v["debit_kobo"]), "credit": kobo_to_naira(v["credit_kobo"])}
+            for code, v in sorted(by_acc.items())
+        ]
+        return {
+            "rows": rows,
+            "total_debit": kobo_to_naira(total_debit_kobo),
+            "total_credit": kobo_to_naira(total_credit_kobo),
+            "is_balanced": total_debit_kobo == total_credit_kobo,
+        }
+
+    # ── Phase 3: System, Notifications, Audit, Credit Committee, Exits & Dividends ──
+    def get_system_config(self) -> Dict[str, Any]:
+        docs = self.fs.list_collection("system_config", page_size=100)
+        return {d.get("config_key", d.get("_doc_id")): d.get("config_value") for d in docs}
+
+    def get_system_config_full(self) -> List[Dict[str, Any]]:
+        return self.fs.list_collection("system_config", page_size=100)
+
+    def update_system_config_item(self, key: str, value: Any, officer_id: Any = None) -> Dict[str, Any]:
+        doc = {"config_key": key, "config_value": str(value), "updated_by": officer_id, "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
+        self.fs.set_doc("system_config", key, doc)
+        return doc
+
+    def get_login_prompts_for_user(self, user_id: Any, member_code: str = "", roles: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        return []
+
+    def log_audit_event(self, user_id: Any, actor_name: str, actor_role: str, action: str, resource_type: str, resource_id: str, details_before=None, details_after=None, **kwargs) -> None:
+        aid = self.fs.next_seq("audit_logs")
+        self.fs.set_doc("audit_logs", str(aid), {
+            "id": aid,
+            "user_id": user_id,
+            "actor_name": actor_name,
+            "actor_role": actor_role,
+            "action": action,
+            "resource_type": resource_type,
+            "resource_id": str(resource_id),
+            "details_before": details_before,
+            "details_after": details_after,
+            "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        })
+
+    def get_audit_logs(self, limit: int = 100) -> List[Dict[str, Any]]:
+        logs = self.fs.list_collection("audit_logs", page_size=max(50, limit))
+        logs.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
+        return logs[:limit]
+
+    def get_notifications(self, member_id: Any) -> List[Dict[str, Any]]:
+        notes = self.fs.query_eq("system_notifications", "member_id", member_id, limit=50)
+        notes.sort(key=lambda x: str(x.get("created_at", "")), reverse=True)
+        return notes
+
+    def mark_notification_as_read(self, notification_id: int, member_id: Any) -> Dict[str, Any]:
+        doc = self.fs.get_doc("system_notifications", str(notification_id))
+        if doc and str(doc.get("member_id")) == str(member_id):
+            self.fs.set_doc("system_notifications", str(notification_id), {"is_read": True})
+        return {"status": "success"}
+
+    def get_active_loan_products(self) -> List[Dict[str, Any]]:
+        return self.fs.query_eq("loan_products", "is_active", True, limit=50)
+
+    def get_loans_for_review(self, status_filter: Optional[str] = None) -> List[Dict[str, Any]]:
+        loans = self.fs.list_collection("loans", page_size=200)
+        if status_filter:
+            loans = [l for l in loans if l.get("status") == status_filter]
+        loans.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
+        return loans
+
+    def review_loan_application(self, loan_id: int, officer_id: Any, officer_role: str, action: str, comments: str = "") -> Dict[str, Any]:
+        loan = self.fs.get_doc("loans", str(loan_id))
+        if not loan:
+            raise ValueError("Loan application not found.")
+        act = (action or "").upper()
+        if act not in ("APPROVE", "DECLINE"):
+            raise ValueError("Action must be APPROVE or DECLINE.")
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        steps = list(loan.get("approval_steps") or [])
+        steps.append({"officer_id": officer_id, "officer_role": officer_role, "action": act, "comments": comments, "at": now_iso})
+        if act == "DECLINE":
+            loan["status"] = "DECLINED"
+            loan["decline_reason"] = comments or "Declined by Credit Committee"
+        else:
+            progress = min(100, int(loan.get("approval_progress", 0)) + 50)
+            loan["approval_progress"] = progress
+            loan["status"] = "APPROVED" if progress >= 100 else "STAGE_2_EXECUTIVE_APPROVAL"
+        loan["approval_steps"] = steps
+        self.fs.set_doc("loans", str(loan_id), loan)
+        return {"status": "success", "data": loan}
+
+    def resolve_loan_appeal(self, appeal_id: int, officer_id: Any, officer_role: str, action: str, review_response: str) -> Dict[str, Any]:
+        appeal = self.fs.get_doc("loan_appeals", str(appeal_id))
+        if not appeal:
+            raise ValueError("Appeal not found.")
+        act = (action or "").upper()
+        if act not in ("REINSTATE", "UPHOLD"):
+            raise ValueError("Action must be REINSTATE or UPHOLD.")
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        appeal.update({"status": act, "reviewed_by": officer_id, "officer_role": officer_role, "review_response": review_response, "reviewed_at": now_iso})
+        self.fs.set_doc("loan_appeals", str(appeal_id), appeal)
+        if act == "REINSTATE":
+            loan = self.fs.get_doc("loans", str(appeal["loan_id"]))
+            if loan:
+                loan["status"] = "STAGE_1_CREDIT_VETTING"
+                self.fs.set_doc("loans", str(appeal["loan_id"]), loan)
+        return {"status": "success", "data": appeal}
+
+    def submit_member_exit_request(self, member_id: int, reason: str, **kwargs) -> Dict[str, Any]:
+        eid = self.fs.next_seq("member_exits")
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        doc = {"id": eid, "member_id": member_id, "reason": reason, "status": "PENDING_REVIEW", "created_at": now_iso}
+        self.fs.set_doc("member_exits", str(eid), doc)
+        return {"status": "success", "data": doc}
+
+    def get_pending_exits_for_review(self) -> List[Dict[str, Any]]:
+        return self.fs.query_eq("member_exits", "status", "PENDING_REVIEW", limit=100)
+
+    def get_dividend_periods(self) -> List[Dict[str, Any]]:
+        return self.fs.list_collection("dividend_periods", page_size=50)
+
+    def get_member_dividend_history(self, member_id: int) -> List[Dict[str, Any]]:
+        return self.fs.query_eq("dividend_allocations", "member_id", member_id, limit=50)
+
+    # ── Phase 4: Members, Admin RBAC, Accounting & Marketplace (?since=) ──
+    def get_member_profile(self, member_id: int) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        return {k: v for k, v in m.items() if k != "password_hash"}
+
+    def update_member_profile(self, member_id: int, updates: Dict[str, Any]) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        allowed = {k: v for k, v in (updates or {}).items() if k not in ("id", "member_code", "password_hash", "status")}
+        m.update(allowed)
+        self.fs.set_doc("members", str(member_id), m)
+        return {"status": "success", "data": {k: v for k, v in m.items() if k != "password_hash"}}
+
+    def list_members(self, status_filter: Optional[str] = None, search: Optional[str] = None) -> List[Dict[str, Any]]:
+        rows = self.fs.list_collection("members", page_size=300)
+        if status_filter:
+            rows = [r for r in rows if r.get("status") == status_filter]
+        if search and search.strip():
+            q = search.strip().lower()
+            rows = [r for r in rows if q in str(r.get("member_code", "")).lower() or q in str(r.get("email", "")).lower() or q in str(r.get("first_name", "")).lower() or q in str(r.get("last_name", "")).lower()]
+        return [{k: v for k, v in r.items() if k != "password_hash"} for r in rows]
+
+    def list_admin_users(self) -> List[Dict[str, Any]]:
+        rows = self.fs.list_collection("admin_users", page_size=100)
+        return [{k: v for k, v in r.items() if k != "password_hash"} for r in rows]
+
+    def get_chart_of_accounts(self) -> List[Dict[str, Any]]:
+        rows = self.fs.list_collection("chart_of_accounts", page_size=200)
+        rows.sort(key=lambda x: str(x.get("account_code", "")))
+        return rows
+
+    def get_journal_entries(self, status: Optional[str] = None, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
+        rows = self.fs.query_eq("journal_entries", "status", status, limit=limit + offset) if status else self.fs.list_collection("journal_entries", page_size=limit + offset)
+        rows.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
+        return rows[offset:offset + limit]
+
+    def get_marketplace_catalogue(self, since: Optional[str] = None, q: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Supports offline-first PWA ?since= incremental delta sync."""
+        prods = self.fs.query_eq("marketplace_products", "listing_status", "PUBLISHED", limit=300)
+        if since and since.strip():
+            prods = [p for p in prods if str(p.get("updated_at", "")) > since.strip()]
+        if q and q.strip():
+            ql = q.strip().lower()
+            prods = [p for p in prods if ql in str(p.get("product_title", "")).lower() or ql in str(p.get("description", "")).lower()]
+        return prods
+
+    def create_marketplace_order(self, member_id: int, product_id: int, quantity: int = 1, idempotency_key: Optional[str] = None) -> Dict[str, Any]:
+        if quantity <= 0:
+            raise ValueError("Quantity must be positive.")
+        clean_idem = str(idempotency_key).strip() if idempotency_key else None
+        lock_id = f"mp_order_idem__{member_id}__{clean_idem}" if clean_idem else None
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        tx = self.fs.begin_transaction()
+        try:
+            if lock_id and self.fs.get_doc("_unique_locks", lock_id, transaction=tx):
+                raise ValueError("Duplicate marketplace order blocked.")
+            prod = self.fs.get_doc("marketplace_products", str(product_id), transaction=tx)
+            if not prod or int(prod.get("stock_quantity", 0)) < quantity:
+                raise ValueError("Product unavailable or insufficient stock.")
+            unit_kobo = int(prod.get("price_kobo") or naira_to_kobo(prod.get("price", 0)))
+            total_kobo = unit_kobo * int(quantity)
+            oid = self.fs.next_seq("marketplace_orders")
+            order_doc = {
+                "id": oid,
+                "order_reference": f"MPO-{datetime.now(timezone.utc).year}-{oid:05d}",
+                "buyer_member_id": member_id,
+                "product_id": product_id,
+                "merchant_id": prod.get("merchant_id"),
+                "quantity": int(quantity),
+                "total_amount_kobo": total_kobo,
+                "total_amount": kobo_to_naira(total_kobo),
+                "clearing_gl_code": "1050",
+                "status": "AWAITING_BUYER_CONFIRMATION",
+                "created_at": now_iso,
+            }
+            prod["stock_quantity"] = int(prod.get("stock_quantity", 0)) - int(quantity)
+            prod["updated_at"] = now_iso
+            writes = [
+                {"update": {"name": self.fs.doc_path("marketplace_orders", str(oid)), "fields": _encode_fields(order_doc)}},
+                {"update": {"name": self.fs.doc_path("marketplace_products", str(product_id)), "fields": _encode_fields(prod)}},
+            ]
+            if lock_id:
+                writes.append({"update": {"name": self.fs.doc_path("_unique_locks", lock_id), "fields": _encode_fields({"order_id": oid, "created_at": now_iso})}, "currentDocument": {"exists": False}})
+            self.fs.commit_transaction(tx, writes)
+            return order_doc
+        except Exception:
+            self.fs.rollback_transaction(tx)
+            raise

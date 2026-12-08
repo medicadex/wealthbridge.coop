@@ -1,0 +1,84 @@
+# ============================================================
+# WEALTHBRIDGE — RENDER STAGING SERVICE DEFINITION
+# ============================================================
+# PURPOSE: Isolated staging environment for feat/offline-first-pwa integration testing.
+#
+# SAFETY CONSTRAINTS:
+#   - This file defines a SEPARATE service (wealthbridge-portal-staging).
+#   - It MUST NOT share any environment variables with the production service.
+#   - It MUST connect only to an isolated staging/development Supabase project.
+#   - autoDeploy is false — deployments are manual only.
+#   - NEVER copy the production DATABASE_URL or service-role key into staging.
+#
+# HOW TO USE:
+#   1. Create a new Render Web Service manually from the Render dashboard.
+#      (Render does not support multi-service yaml imports from the UI for new services.)
+#   2. Set the service to track branch: feat/offline-first-pwa
+#   3. Add the environment variables listed below under envVars — supply real values
+#      from your STAGING Supabase project (never production values).
+#   4. After verifying staging, delete or disable this service before merging to master.
+# ============================================================
+
+services:
+  - type: web
+    name: wealthbridge-portal-staging
+    env: python
+    branch: feat/offline-first-pwa
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    autoDeploy: false   # Manual deploy only — never auto-deploys from branch pushes
+    plan: free          # Use free tier for staging; upgrade only if needed
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.8"
+
+      # ── Staging flag ───────────────────────────────────────────────────
+      # The application can read STAGING=true to suppress live cooperative
+      # notifications, disable real payment integrations, and use sandbox data.
+      - key: STAGING
+        value: "true"
+
+      # ── Database (MUST be isolated staging/dev Supabase project) ───────
+      # WARNING: Never set these to production values.
+      # Set DATABASE_URL to the connection string of your STAGING Supabase project.
+      # Format: postgresql://postgres.[ref]:[password]@aws-0-[region].pooler.supabase.com:5432/postgres
+      - key: DB_ENGINE
+        value: postgres
+      - key: DATABASE_URL
+        sync: false    # Value must be supplied manually in Render dashboard — do NOT commit real value here
+
+      # ── Supabase staging project credentials ───────────────────────────
+      # STAGING Supabase project URL and anon/service-role keys ONLY.
+      # Never use production keys.
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY          # Staging anon key only
+        sync: false
+      - key: SUPABASE_SERVICE_KEY  # Staging service-role key only
+        sync: false
+
+      # ── Authentication (staging) ────────────────────────────────────────
+      # Generate a new JWT secret for staging — never reuse production secret.
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: JWT_ALGORITHM
+        value: HS256
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "60"
+
+      # ── App identity ────────────────────────────────────────────────────
+      - key: COOP_NAME
+        value: "WEALTHBRIDGE MULTIPURPOSE COOPERATIVE SOCIETY (STAGING)"
+      - key: CONTACT_EMAIL
+        value: "wealthbridge.coopsociety@gmail.com"
+
+      # ── Automated Google Drive backup (optional) ───────────────────────
+      - key: GDRIVE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: GDRIVE_FOLDER_ID
+        sync: false
+
+      # ── Disable any outbound live notifications in staging ──────────────
+      # Add any email/SMS/webhook keys here as empty strings or sandbox endpoints.
+      # - key: EMAIL_API_KEY
+      #   value: ""    # Disables live email dispatch in staging

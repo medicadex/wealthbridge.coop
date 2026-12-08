@@ -8,6 +8,8 @@
 .env.*.local
 *.pem
 *.key
+*firebase-adminsdk*.json
+secrets/
 
 # Python bytecode & cache
 __pycache__/

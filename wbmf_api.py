@@ -40,6 +40,7 @@ from advice_pdf_service import AdvicePdfService
 from report_pdf_service import ReportPdfService
 from report_portal_service import ReportPortalService
 from id_card_pdf_service import IdCardPdfService
+import gdrive_backup
 
 app = FastAPI(
     title="Wealthbridge Cooperative API & RBAC Gateway (WMC)",
@@ -76,7 +77,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-db = WealthbridgeDB()
+if os.getenv("DB_ENGINE", "").strip().lower() == "firestore":
+    from wbmf_firestore import WealthbridgeFirestoreDB
+    db = WealthbridgeFirestoreDB()
+else:
+    db = WealthbridgeDB()
 
 @app.on_event("startup")
 def startup_event():
@@ -93,15 +98,17 @@ def health_check():
     Safe to call without authentication. Used to verify Render deployment health.
     """
     import os
-    db_url_set = bool(os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL"))
     db_engine = os.getenv("DB_ENGINE", "(not set)")
+    if hasattr(db, "health_check"):
+        return {**db.health_check(), "db_engine_env": "firestore", "is_postgres": False}
+    db_url_set = bool(os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL"))
     try:
         conn = db.get_connection()
         cur = conn.cursor()
-        cur.execute("SELECT COUNT(*) FROM admin_users")
+        cur.execute("SELECT COUNT(*) AS cnt FROM admin_users")
         row = cur.fetchone()
         conn.close()
-        admin_count = row[0] if row else 0
+        admin_count = (row["cnt"] if isinstance(row, dict) else row[0]) if row else 0
         return {
             "status": "ok",
             "db_connected": True,
@@ -678,6 +685,7 @@ class ApplyLoanRequest(BaseModel):
     purpose_narration: Optional[str] = Field(default=None, description="Substantive business/welfare purpose")
     product_id: Optional[int] = Field(default=1, description="Loan product ID")
     guarantors: Optional[List[GuarantorItem]] = Field(default_factory=list, description="List of guarantor cooperators")
+    idempotency_key: Optional[str] = Field(default=None, description="Client-generated idempotency key to prevent duplicate offline loan submissions")
 
 class ReviewLoanRequest(BaseModel):
     action: str = Field(..., description="Review action: APPROVE or DECLINE")
@@ -3020,6 +3028,9 @@ async def upload_file(
     with open(dest_path, "wb") as f_out:
         shutil.copyfileobj(file.file, f_out)
 
+    # Non-blocking automated backup to Google Drive (no-op if unconfigured)
+    gdrive_backup.backup_file_async(dest_path, safe_name, file.content_type)
+
     rel_url = f"/uploads/{safe_name}"
     return {
         "status": "success",
@@ -3028,6 +3039,59 @@ async def upload_file(
         "mime_type": file.content_type,
         "size": os.path.getsize(dest_path)
     }
+
+
+@app.get("/api/admin/uploads/backup-status")
+def get_uploads_backup_status(user: Dict[str, Any] = Depends(get_current_user)):
+    """Reports local uploads/ storage count and Google Drive backup configuration status."""
+    if not ({"executive_oversight", "manage_members", "verify_contributions"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    upload_dir = os.path.join(os.path.dirname(__file__), "uploads")
+    files = [
+        os.path.join(upload_dir, fn)
+        for fn in os.listdir(upload_dir)
+        if os.path.isfile(os.path.join(upload_dir, fn))
+    ] if os.path.exists(upload_dir) else []
+    total_bytes = sum(os.path.getsize(p) for p in files)
+    return {
+        "status": "success",
+        "gdrive_configured": gdrive_backup.is_configured(),
+        "folder_id_set": bool(gdrive_backup.get_folder_id()),
+        "local_file_count": len(files),
+        "total_bytes": total_bytes,
+    }
+
+
+@app.get("/api/admin/uploads/export.zip")
+def export_all_uploads_zip(user: Dict[str, Any] = Depends(get_current_user)):
+    """Downloads a ZIP archive containing all uploaded receipts and supporting documents."""
+    if not ({"executive_oversight", "manage_members"}.intersection(user.get("permissions", [])) or "SUPER_ADMIN" in user.get("roles", []) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    import zipfile
+    upload_dir = os.path.join(os.path.dirname(__file__), "uploads")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        if os.path.exists(upload_dir):
+            for fn in sorted(os.listdir(upload_dir)):
+                fp = os.path.join(upload_dir, fn)
+                if os.path.isfile(fp):
+                    zf.write(fp, arcname=fn)
+    buf.seek(0)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="wealthbridge_uploads_backup.zip"'},
+    )
+
+
+@app.post("/api/admin/uploads/backup-drive")
+def trigger_gdrive_backup(user: Dict[str, Any] = Depends(get_current_user)):
+    """Synchronizes all local uploads/ files to the configured Google Drive backup folder."""
+    if not ({"executive_oversight"}.intersection(user.get("permissions", [])) or "SUPER_ADMIN" in user.get("roles", []) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    upload_dir = os.path.join(os.path.dirname(__file__), "uploads")
+    result = gdrive_backup.sync_all_uploads(upload_dir)
+    return {"status": "success", **result}
 
 
 # --- B. APPLICANT DOSSIER DRAWER (Secretariat & Executive Inspection) ---
@@ -3327,11 +3391,16 @@ def get_guarantor_candidates(user: Dict[str, Any] = Depends(get_current_user)):
 def apply_for_loan(
     member_id: int,
     payload: ApplyLoanRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Submits a loan application into the Multi-Tier Sequential Governance Pipeline (Starts at Stage 1 / 0%)."""
     if member_id != user["id"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only apply for financing for your own account.")
+
+    # Extract idempotency key: prefer payload body field, fall back to HTTP header
+    idem_key = (payload.idempotency_key or request.headers.get("Idempotency-Key")) or None
+
     try:
         guarantors_data = [g.dict() if hasattr(g, 'dict') else g for g in (payload.guarantors or [])]
         loan = db.apply_for_loan(
@@ -3340,11 +3409,15 @@ def apply_for_loan(
             tenure_months=payload.tenure_months,
             purpose_narration=payload.purpose_narration,
             product_id=payload.product_id or 1,
-            guarantors=guarantors_data
+            guarantors=guarantors_data,
+            idempotency_key=idem_key,
         )
         return {"status": "success", "data": loan}
     except ValueError as ve:
-        raise HTTPException(status_code=400, detail=str(ve))
+        detail_str = str(ve)
+        if "Duplicate loan submission" in detail_str or "idempotency" in detail_str.lower():
+            raise HTTPException(status_code=409, detail=detail_str)
+        raise HTTPException(status_code=400, detail=detail_str)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -4218,6 +4291,10 @@ def get_member_exit_record(
     """Retrieves current or historical exit/settlement records for a member."""
     if member_id != user["id"] and not (user.get("is_executive") or "manage_members" in user.get("permissions", [])):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    if hasattr(db, "fs"):
+        rows = db.fs.query_eq("member_exits", "member_id", int(member_id), limit=20)
+        rows.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
+        return {"status": "success" if rows else "none", "data": rows[0] if rows else None}
     try:
         conn = db.get_connection()
         cursor = conn.cursor(dictionary=True)
@@ -4786,6 +4863,18 @@ def get_member_dividend_preference(
     """Retrieves member's surplus distribution payout choice (SAVINGS_CREDIT vs BANK_TRANSFER)."""
     if member_id != user["id"] and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    if hasattr(db, "fs"):
+        m = db.fs.get_doc("members", str(member_id))
+        if not m:
+            raise HTTPException(status_code=404, detail="Member not found.")
+        return {"status": "success", "data": {
+            "id": m.get("id"),
+            "member_code": m.get("member_code"),
+            "dividend_payout_preference": m.get("dividend_payout_preference"),
+            "bank_name": m.get("bank_name"),
+            "bank_account_number": m.get("bank_account_number"),
+            "bank_account_name": m.get("bank_account_name"),
+        }}
     try:
         conn = db.get_connection()
         cur = conn.cursor(dictionary=True)
@@ -5072,12 +5161,15 @@ def evaluate_all_member_tiers(user: Dict[str, Any] = Depends(get_current_user)):
     if user_role not in allowed_roles and not user.get("is_executive") and not user.get("is_admin"):
         raise HTTPException(status_code=403, detail="Insufficient privileges.")
     try:
-        conn = db.get_connection()
-        cursor = conn.cursor(dictionary=True)
-        cursor.execute("SELECT id FROM members WHERE status IN ('ACTIVE', 'PENDING_KYC');")
-        members = cursor.fetchall()
-        cursor.close()
-        conn.close()
+        if hasattr(db, "fs"):
+            members = [m for m in db.list_members() if m.get("status") in ("ACTIVE", "PENDING_KYC")]
+        else:
+            conn = db.get_connection()
+            cursor = conn.cursor(dictionary=True)
+            cursor.execute("SELECT id FROM members WHERE status IN ('ACTIVE', 'PENDING_KYC');")
+            members = cursor.fetchall()
+            cursor.close()
+            conn.close()
 
         results = {"evaluated": 0, "changed": 0, "errors": 0, "changes": []}
         for m in members:
@@ -5352,6 +5444,13 @@ def admin_link_member_on_behalf(target_id: int, payload: LinkMemberRequest, user
     ident = payload.member_code_or_id or payload.member_code
     if not ident:
         raise HTTPException(status_code=400, detail="Member code or ID is required.")
+    if hasattr(db, "fs"):
+        matches = db.list_members(search=str(ident))
+        target_m = next((m for m in matches if str(m.get("member_code", "")).lower() == str(ident).lower() or str(m.get("email", "")).lower() == str(ident).lower() or str(m.get("id")) == str(ident)), None)
+        if not target_m:
+            raise HTTPException(status_code=404, detail="Member not found.")
+        db.link_member_to_admin(target_id, int(target_m["id"]))
+        return {"status": "success", "message": "Member profile linked to executive account by administrator."}
     conn = db.get_connection()
     cur = conn.cursor()
     try:
