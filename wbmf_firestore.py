@@ -257,6 +257,11 @@ class FirestoreRestClient:
         r.raise_for_status()
         return [_decode_doc(d) for d in r.json().get("documents", [])]
 
+    def delete_doc(self, collection: str, doc_id: str) -> None:
+        r = requests.delete(f"{self.docs_url}/{collection}/{doc_id}", headers=self._headers(), timeout=15)
+        if r.status_code not in (200, 404):
+            r.raise_for_status()
+
     def begin_transaction(self) -> str:
         r = requests.post(
             f"{self.docs_url}:beginTransaction",
@@ -876,10 +881,11 @@ class WealthbridgeFirestoreDB(
             if as_of_date and str(je.get("entry_date", "")) > as_of_date:
                 continue
             for line in je.get("lines") or []:
-                code = str(line.get("account_code"))
+                code = str(line.get("account_code") or line.get("account_id"))
                 amt = int(line.get("amount_kobo", 0))
+                ltype = str(line.get("entry_type") or line.get("line_type") or "").upper()
                 slot = by_acc.setdefault(code, {"debit_kobo": 0, "credit_kobo": 0})
-                if line.get("entry_type") == "DEBIT":
+                if ltype == "DEBIT":
                     slot["debit_kobo"] += amt
                     total_debit_kobo += amt
                 else:
@@ -1025,12 +1031,37 @@ class WealthbridgeFirestoreDB(
 
     def list_members(self, status_filter: Optional[str] = None, search: Optional[str] = None) -> List[Dict[str, Any]]:
         rows = self.fs.list_collection("members", page_size=300)
+        savs = {str(s.get("member_id", s.get("_doc_id"))): s for s in self.fs.list_collection("savings_accounts", page_size=300)}
+        shrs = {str(s.get("member_id", s.get("_doc_id"))): s for s in self.fs.list_collection("share_accounts", page_size=300)}
+        wlfs = {str(w.get("member_id", w.get("_doc_id"))): w for w in self.fs.list_collection("welfare_accounts", page_size=300)}
         if status_filter:
             rows = [r for r in rows if r.get("status") == status_filter]
         if search and search.strip():
             q = search.strip().lower()
             rows = [r for r in rows if q in str(r.get("member_code", "")).lower() or q in str(r.get("email", "")).lower() or q in str(r.get("first_name", "")).lower() or q in str(r.get("last_name", "")).lower()]
-        return [{k: v for k, v in r.items() if k != "password_hash"} for r in rows]
+        out = []
+        for r in rows:
+            mid = str(r.get("id", r.get("_doc_id")))
+            sv = savs.get(mid, {})
+            sh = shrs.get(mid, {})
+            wf = wlfs.get(mid, {})
+            nok = r.get("next_of_kin") or {}
+            clean = {k: v for k, v in r.items() if k != "password_hash"}
+            clean["full_name"] = f"{r.get('first_name', '')} {r.get('last_name', '')}".strip()
+            clean["membership_status"] = r.get("status")
+            clean["has_passport_photo"] = bool(r.get("passport_photo"))
+            clean["savings_balance"] = kobo_to_naira(sv.get("total_balance_kobo", 0)) if "total_balance_kobo" in sv else float(sv.get("total_balance") or 0.0)
+            clean["share_units"] = int(sh.get("units_held") or 0)
+            clean["share_equity_paid"] = kobo_to_naira(sh.get("paid_up_amount_kobo", 0)) if "paid_up_amount_kobo" in sh else float(sh.get("paid_up_amount") or 0.0)
+            clean["benefits_qualified"] = bool(sh.get("benefits_qualified", False))
+            clean["welfare_balance"] = float(wf.get("cumulative_contributions") or wf.get("total_contributed") or 0.0)
+            clean["nok_name"] = nok.get("full_name")
+            clean["nok_relationship"] = nok.get("relationship")
+            clean["nok_phone"] = nok.get("phone")
+            clean["nok_address"] = nok.get("residential_address")
+            out.append(clean)
+        out.sort(key=lambda x: int(x.get("id", 0)))
+        return out
 
     def list_admin_users(self) -> List[Dict[str, Any]]:
         rows = self.fs.list_collection("admin_users", page_size=100)
