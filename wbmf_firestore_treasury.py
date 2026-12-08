@@ -153,13 +153,101 @@ class FirestoreTreasuryMixin:
             count += 1
         return {"status": "success", "period": period, "processed": count}
 
-    def get_member_payment_advices(self, member_id: int) -> List[Dict[str, Any]]:
-        return self.fs.query_eq("payment_advices", "member_id", int(member_id), limit=50)
+    def _format_advice_doc(self, a: Dict[str, Any], member_map: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+        mid = str(a.get("member_id", ""))
+        m = (member_map or {}).get(mid) or {}
+        if not m and mid:
+            m = self.fs.get_doc("members", mid) or {}
+        reg_exp = float(a.get("amount_registration_fee") or 0.0)
+        reg_paid = float(a.get("paid_registration") or 0.0)
+        loan_exp = float(a.get("amount_loan_repayment") or 0.0)
+        loan_paid = float(a.get("paid_loan") or 0.0)
+        fine_exp = float(a.get("amount_fines") or 0.0)
+        fine_paid = float(a.get("paid_fines") or 0.0)
+        wlf_exp = float(a.get("amount_welfare") or 0.0)
+        wlf_paid = float(a.get("paid_welfare") or 0.0)
+        adm_exp = float(a.get("amount_admin_levy") or 0.0)
+        adm_paid = float(a.get("paid_admin_levy") or 0.0)
+        shr_exp = float(a.get("amount_share_capital") or 0.0)
+        shr_paid = float(a.get("paid_shares") or 0.0)
+        sav_exp = float(a.get("amount_regular_savings") or 0.0)
+        sav_paid = float(a.get("paid_savings") or 0.0)
+        tgt_exp = float(a.get("amount_target_savings") or 0.0)
+        tgt_paid = float(a.get("paid_targets") or 0.0)
+        arr_exp = float(a.get("amount_arrears") or 0.0)
+        tot_exp = float(a.get("total_expected_amount") or 0.0)
+        tot_paid = float(a.get("total_amount_paid") or 0.0)
+        out_bal = float(a.get("outstanding_balance") if a.get("outstanding_balance") is not None else max(0.0, round(tot_exp - tot_paid, 2)))
+        prog = round(min(100.0, (tot_paid / tot_exp) * 100.0), 1) if tot_exp > 0 else 100.0
+        full_name = f"{m.get('first_name', '')} {m.get('last_name', '')}".strip() or a.get("member_name") or f"Member #{mid}"
+        return {
+            "id": a.get("id"),
+            "advice_reference": a.get("advice_reference"),
+            "member_id": a.get("member_id"),
+            "member_code": m.get("member_code") or a.get("member_code") or "",
+            "member_name": full_name,
+            "billing_period": a.get("billing_period"),
+            "issue_date": a.get("issue_date"),
+            "due_date": a.get("due_date"),
+            "tier": a.get("tier_at_issuance") or m.get("contribution_tier") or "STANDARD",
+            "status": a.get("status", "DUE"),
+            "progress_percent": prog,
+            "breakdown": {
+                "fines": {"expected": fine_exp, "paid": fine_paid, "remaining": max(0.0, round(fine_exp - fine_paid, 2))},
+                "registration_fee": {"expected": reg_exp, "paid": reg_paid, "remaining": max(0.0, round(reg_exp - reg_paid, 2))},
+                "loan_repayment": {"expected": loan_exp, "paid": loan_paid, "remaining": max(0.0, round(loan_exp - loan_paid, 2))},
+                "welfare": {"expected": wlf_exp, "paid": wlf_paid, "remaining": max(0.0, round(wlf_exp - wlf_paid, 2))},
+                "admin_levies": {"expected": adm_exp, "paid": adm_paid, "remaining": max(0.0, round(adm_exp - adm_paid, 2)), "items": []},
+                "share_capital": {"expected": shr_exp, "paid": shr_paid, "remaining": max(0.0, round(shr_exp - shr_paid, 2))},
+                "regular_savings": {"expected": sav_exp, "paid": sav_paid, "remaining": max(0.0, round(sav_exp - sav_paid, 2))},
+                "target_savings": {"expected": tgt_exp, "paid": tgt_paid, "remaining": max(0.0, round(tgt_exp - tgt_paid, 2))},
+                "arrears": {"expected": arr_exp},
+            },
+            "totals": {
+                "total_expected": tot_exp,
+                "total_paid": tot_paid,
+                "outstanding_balance": out_bal,
+            },
+            "active_dues": [],
+            "admin_notes": a.get("admin_notes"),
+            "created_at": a.get("created_at"),
+        }
 
-    def get_all_payment_advices_summary(self, billing_period: Optional[str] = None) -> List[Dict[str, Any]]:
-        if billing_period:
-            return self.fs.query_eq("payment_advices", "billing_period", billing_period, limit=200)
-        return self.fs.list_collection("payment_advices", page_size=200)
+    def get_member_payment_advices(self, member_id: int) -> List[Dict[str, Any]]:
+        rows = self.fs.query_eq("payment_advices", "member_id", int(member_id), limit=50)
+        rows.sort(key=lambda x: str(x.get("billing_period", "")), reverse=True)
+        m = self.fs.get_doc("members", str(member_id)) or {}
+        mmap = {str(member_id): m}
+        return [self._format_advice_doc(r, mmap) for r in rows]
+
+    def get_all_payment_advices_summary(self, billing_period: Optional[str] = None) -> Dict[str, Any]:
+        rows = (
+            self.fs.query_eq("payment_advices", "billing_period", billing_period, limit=500)
+            if billing_period
+            else self.fs.list_collection("payment_advices", page_size=500)
+        )
+        members = self.fs.list_collection("members", page_size=300)
+        mmap = {str(m.get("id", m.get("_doc_id"))): m for m in members}
+        advices = [self._format_advice_doc(r, mmap) for r in rows]
+        advices.sort(key=lambda x: (str(x.get("billing_period", "")), int(x.get("id") or 0)), reverse=True)
+        tot_exp = round(sum(a["totals"]["total_expected"] for a in advices), 2)
+        tot_col = round(sum(a["totals"]["total_paid"] for a in advices), 2)
+        tot_out = round(sum(a["totals"]["outstanding_balance"] for a in advices), 2)
+        return {
+            "billing_period": billing_period or (advices[0]["billing_period"] if advices else datetime.now(timezone.utc).strftime("%Y-%m")),
+            "totals": {
+                "total_advices": len(advices),
+                "total_expected": tot_exp,
+                "total_collected": tot_col,
+                "total_outstanding": tot_out,
+                "fully_settled_count": sum(1 for a in advices if a["status"] == "FULLY_SETTLED"),
+                "partially_paid_count": sum(1 for a in advices if a["status"] == "PARTIALLY_PAID"),
+                "due_count": sum(1 for a in advices if a["status"] == "DUE"),
+                "overdue_count": sum(1 for a in advices if a["status"] == "OVERDUE"),
+                "collection_rate_percent": round((tot_col / tot_exp) * 100.0, 2) if tot_exp > 0 else 0.0,
+            },
+            "advices": advices,
+        }
 
     def modify_payment_advice(self, advice_id: Any, updates: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
         patch = {**(updates or {}), **kwargs, "updated_at": self._now_iso()}
@@ -331,9 +419,24 @@ class FirestoreTreasuryMixin:
         return {"status": "success", "data": doc}
 
     def get_administrative_ledgers(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
-        if status:
-            return self.fs.query_eq("administrative_ledgers", "status", status, limit=100)
-        return self.fs.list_collection("administrative_ledgers", page_size=100)
+        rows = (
+            self.fs.query_eq("administrative_ledgers", "status", status, limit=100)
+            if status
+            else self.fs.list_collection("administrative_ledgers", page_size=100)
+        )
+        accts = self.fs.list_collection("member_administrative_accounts", page_size=500)
+        for r in rows:
+            lid = r.get("id")
+            sub = [a for a in accts if str(a.get("ledger_id")) == str(lid)]
+            tb = round(sum(float(a.get("total_billed") or 0.0) for a in sub), 2)
+            tc = round(sum(float(a.get("total_paid") or 0.0) for a in sub), 2)
+            to = round(max(0.0, tb - tc), 2)
+            r["enrolled_members"] = len(sub)
+            r["total_billed"] = tb
+            r["total_collected"] = tc
+            r["total_outstanding"] = to
+            r["collection_percent"] = round((tc / tb) * 100.0, 2) if tb > 0 else 0.0
+        return rows
 
     def update_administrative_ledger_status(self, ledger_id: int, status: str, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
         self.fs.set_doc("administrative_ledgers", str(ledger_id), {"status": status, "updated_at": self._now_iso()})

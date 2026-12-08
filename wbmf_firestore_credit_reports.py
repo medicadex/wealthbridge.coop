@@ -169,10 +169,50 @@ class FirestoreCreditReportsMixin:
         stmt = self.get_member_statement(member_id)
         loans = self.get_member_loans(member_id)
         active_loans = [l for l in loans if l.get("status") not in ("DECLINED", "SETTLED_FORECLOSED", "PAID_OFF")]
+        out_loans = round(sum(float(l.get("outstanding_balance") or 0.0) for l in active_loans), 2)
+        tgts = self.fs.query_eq("target_savings_accounts", "member_id", int(member_id), limit=50)
+        tgt_bal = round(sum(float(t.get("current_balance") or 0.0) for t in tgts), 2)
+        sav = float(stmt.get("savings_balance") or 0.0)
+        avail = float(stmt.get("available_savings_balance") or 0.0)
+        enc = float(stmt.get("encumbered_balance") or 0.0)
+        shr = float(stmt.get("share_capital") or 0.0)
+        units = int(stmt.get("share_units") or 0)
+        wlf = float(stmt.get("welfare_balance") or 0.0)
+        tot_assets = round(sav + tgt_bal + shr, 2)
+        nw_amt = round(tot_assets - out_loans, 2)
+        cur_yr = datetime.now(timezone.utc).year
+        fy = int(fiscal_year or cur_yr)
+        years = self.get_member_report_years(member_id)
         return {
             **stmt,
             "active_loans_count": len(active_loans),
-            "borrowing_power": round(float(stmt.get("savings_balance", 0.0)) * 2.0, 2),
+            "borrowing_power": round(sav * 2.0, 2),
+            "member": stmt,
+            "fiscal_year": fy,
+            "current_fiscal_year": cur_yr,
+            "available_fiscal_years": years,
+            "fiscal_period_label": f"FY {fy}",
+            "monthly_matrix": [],
+            "ledger_balances": {
+                "savings": {"account_name": "Ordinary / Regular Co-op Savings", "total_balance": sav, "available_balance": avail, "encumbered_balance": enc},
+                "shares": {"account_name": "Cooperative Share Capital (Equity)", "total_value": shr, "units_held": units, "is_minimum_met": bool(stmt.get("benefits_qualified"))},
+                "loans": {"total_outstanding": out_loans, "active_count": len(active_loans), "items": active_loans},
+                "targets": {"total_balance": tgt_bal, "count": len(tgts), "items": tgts},
+                "welfare": {"account_name": "Welfare Solidarity Pool (Art. 13)", "total_contributed": wlf},
+            },
+            "net_worth": {
+                "regular_savings": sav,
+                "target_savings": tgt_bal,
+                "share_equity": shr,
+                "share_units": units,
+                "total_assets": tot_assets,
+                "outstanding_loans": out_loans,
+                "unpaid_fines": 0.0,
+                "total_liabilities": out_loans,
+                "net_worth_amount": nw_amt,
+                "status": "POSITIVE" if nw_amt >= 0 else "NEGATIVE",
+                "takeaway_label": f"{'+' if nw_amt >= 0 else ''}₦{nw_amt:,.2f}",
+            },
         }
 
     def get_member_credits_statement(self, member_id: int, year: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -183,9 +223,26 @@ class FirestoreCreditReportsMixin:
         rows = self.fs.query_eq("transactions", "member_id", int(member_id), limit=300)
         return [r for r in rows if r.get("transaction_type") == "DEBIT" and (not year or str(r.get("created_at", "")).startswith(str(year)))]
 
-    def get_member_loans_statement(self, member_id: int, year: Optional[int] = None) -> List[Dict[str, Any]]:
-        loans = self.get_member_loans(member_id)
-        return [l for l in loans if not year or str(l.get("created_at", "")).startswith(str(year))]
+    def get_member_loans_statement(self, member_id: int, year: Optional[int] = None) -> Dict[str, Any]:
+        stmt = self.get_member_statement(member_id)
+        loans = [l for l in self.get_member_loans(member_id) if not year or str(l.get("created_at", "")).startswith(str(year))]
+        tot_p = round(sum(float(l.get("principal_amount") or 0.0) for l in loans), 2)
+        tot_r = round(sum(float(l.get("amount_repaid") or 0.0) for l in loans), 2)
+        tot_o = round(sum(float(l.get("outstanding_balance") or 0.0) for l in loans), 2)
+        return {
+            "report_type": "LOANS_STATEMENT",
+            "generated_at": self._now_iso(),
+            "member": stmt,
+            "summary": {
+                "total_loans_count": len(loans),
+                "total_principal_borrowed": tot_p,
+                "total_repaid": tot_r,
+                "total_outstanding_balance": tot_o,
+                "statutory_interest_rate": "0.0% (Zero Compounding Interest)",
+                "admin_fee_rate": "5.0% Flat Cost Allocation",
+            },
+            "loans": loans,
+        }
 
     def get_member_passbook_ledger(self, member_id: int, year: Optional[int] = None) -> List[Dict[str, Any]]:
         rows = self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
@@ -193,11 +250,31 @@ class FirestoreCreditReportsMixin:
         return [r for r in rows if not year or str(r.get("created_at", "")).startswith(str(year))]
 
     def get_member_unified_ledger(self, member_id: int, limit: int = 200, offset: int = 0, year: Optional[int] = None, **kwargs) -> Dict[str, Any]:
+        stmt = self.get_member_statement(member_id)
         txns = self.get_member_passbook_ledger(member_id, year=year)
+        ls = self.get_member_loans_statement(member_id, year=year)
+        sliced = txns[offset:offset + limit]
+        sav = float(stmt.get("savings_balance") or 0.0)
+        shr = float(stmt.get("share_capital") or 0.0)
+        wlf = float(stmt.get("welfare_balance") or 0.0)
+        out_l = float((ls.get("summary") or {}).get("total_outstanding_balance") or 0.0)
         return {
-            "statement": self.get_member_statement(member_id),
-            "transactions": txns[offset:offset + limit],
-            "loans": self.get_member_loans_statement(member_id, year=year),
+            "member": stmt,
+            "balances": {
+                "savings": sav,
+                "shares": shr,
+                "share_units": int(stmt.get("share_units") or 0),
+                "welfare": wlf,
+                "targets": 0.0,
+                "active_loan": out_l,
+                "admin_dues_arrears": 0.0,
+                "net_equity": round(sav + shr + wlf - out_l, 2),
+            },
+            "entries": sliced,
+            "total_count": len(txns),
+            "statement": stmt,
+            "transactions": sliced,
+            "loans": ls.get("loans", []),
         }
 
     def get_member_report_years(self, member_id: int) -> List[int]:
