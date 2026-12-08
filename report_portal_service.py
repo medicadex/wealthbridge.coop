@@ -68,6 +68,8 @@ class ReportPortalService:
           }
         """
         rtype = (report_type or "").strip().upper()
+        if hasattr(db, "fs"):
+            return cls._get_firestore_report_data(db, rtype, params)
         
         if rtype in ("MEMBER_REGISTER", "1"):
             return cls._data_member_register(db, params)
@@ -97,6 +99,32 @@ class ReportPortalService:
             return cls._data_accounting_pack(db, params)
         else:
             raise ValueError(f"Unknown report type: '{report_type}'")
+
+    @classmethod
+    def _get_firestore_report_data(cls, db: Any, rtype: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Firestore NoSQL report extractor mirroring the PostgreSQL report shapes."""
+        period = str(params.get("period") or datetime.now().strftime("%Y-%m"))
+        if rtype in ("MEMBER_REGISTER", "1"):
+            members = db.list_members()
+            rows = [{"member_code": m.get("member_code"), "full_name": f"{m.get('first_name','')} {m.get('last_name','')}".strip(), "email": m.get("email"), "tier": m.get("contribution_tier"), "status": m.get("status")} for m in members]
+            return {"report_type": "MEMBER_REGISTER", "title": "Member Register", "subtitle": "Firestore Live Directory", "period_label": period, "columns": [{"key": "member_code", "label": "Code", "align": "left", "is_numeric": False}, {"key": "full_name", "label": "Full Name", "align": "left", "is_numeric": False}, {"key": "email", "label": "Email", "align": "left", "is_numeric": False}, {"key": "tier", "label": "Tier", "align": "left", "is_numeric": False}, {"key": "status", "label": "Status", "align": "left", "is_numeric": False}], "rows": rows, "kpis": [{"label": "Total Members", "value": str(len(rows))}], "meta": {"engine": "firestore"}}
+        if rtype in ("TRIAL_BALANCE", "11"):
+            tb = db.get_trial_balance(as_of_date=params.get("as_of_date"))
+            return {"report_type": "TRIAL_BALANCE", "title": "General Ledger Trial Balance", "subtitle": "Double-Entry Verification", "period_label": period, "columns": [{"key": "account_code", "label": "GL Code", "align": "left", "is_numeric": False}, {"key": "debit", "label": "Debit (NGN)", "align": "right", "is_numeric": True}, {"key": "credit", "label": "Credit (NGN)", "align": "right", "is_numeric": True}], "rows": tb["rows"], "kpis": [{"label": "Total Debit", "value": f"NGN {tb['total_debit']:,.2f}"}, {"label": "Total Credit", "value": f"NGN {tb['total_credit']:,.2f}"}], "meta": {"balanced": tb["is_balanced"]}}
+        if rtype in ("BALANCE_SHEET", "12"):
+            bs = db.get_balance_sheet(as_of_date=params.get("as_of_date"))
+            rows = [{"section": "ASSET", **r} for r in bs["assets"]] + [{"section": "LIABILITY", **r} for r in bs["liabilities"]] + [{"section": "EQUITY", **r} for r in bs["equity"]]
+            return {"report_type": "BALANCE_SHEET", "title": "Balance Sheet", "subtitle": "Financial Position", "period_label": period, "columns": [{"key": "section", "label": "Class", "align": "left", "is_numeric": False}, {"key": "account_code", "label": "GL Code", "align": "left", "is_numeric": False}, {"key": "account_name", "label": "Account", "align": "left", "is_numeric": False}, {"key": "balance", "label": "Balance (NGN)", "align": "right", "is_numeric": True}], "rows": rows, "kpis": [{"label": "Total Assets", "value": f"NGN {bs['total_assets']:,.2f}"}], "meta": {}}
+        if rtype in ("LOAN_AGING", "LOAN_AGING_ANALYSIS", "8"):
+            loans = db.get_loans_for_review()
+            rows = [{"loan_reference": l.get("loan_reference"), "member_id": l.get("member_id"), "principal_amount": l.get("principal_amount"), "status": l.get("status")} for l in loans]
+            return {"report_type": "LOAN_AGING", "title": "Loan Aging & Portfolio", "subtitle": "Credit Committee Portfolio", "period_label": period, "columns": [{"key": "loan_reference", "label": "Loan Ref", "align": "left", "is_numeric": False}, {"key": "member_id", "label": "Member ID", "align": "right", "is_numeric": True}, {"key": "principal_amount", "label": "Principal (NGN)", "align": "right", "is_numeric": True}, {"key": "status", "label": "Status", "align": "left", "is_numeric": False}], "rows": rows, "kpis": [{"label": "Total Loans", "value": str(len(rows))}], "meta": {}}
+        if rtype in ("MEMBER_BALANCES", "MEMBER_BALANCES_SUMMARY", "9"):
+            members = db.list_members()
+            rows = [db.get_member_statement(int(m["id"])) for m in members]
+            return {"report_type": "MEMBER_BALANCES", "title": "Member Balances Summary", "subtitle": "Savings & Share Capital", "period_label": period, "columns": [{"key": "member_code", "label": "Code", "align": "left", "is_numeric": False}, {"key": "full_name", "label": "Member", "align": "left", "is_numeric": False}, {"key": "savings_balance", "label": "Savings (NGN)", "align": "right", "is_numeric": True}, {"key": "share_capital", "label": "Shares (NGN)", "align": "right", "is_numeric": True}], "rows": rows, "kpis": [{"label": "Members", "value": str(len(rows))}], "meta": {}}
+        txns = db.get_recent_transactions(limit=200)
+        return {"report_type": rtype, "title": f"Cooperative Report ({rtype})", "subtitle": "Firestore Report", "period_label": period, "columns": [{"key": "transaction_ref", "label": "Reference", "align": "left", "is_numeric": False}, {"key": "ledger_category", "label": "Category", "align": "left", "is_numeric": False}, {"key": "amount", "label": "Amount (NGN)", "align": "right", "is_numeric": True}, {"key": "status", "label": "Status", "align": "left", "is_numeric": False}], "rows": txns, "kpis": [{"label": "Records", "value": str(len(txns))}], "meta": {"engine": "firestore"}}
 
     # -------------------------------------------------------------------------
     # 1. MEMBER REGISTER
@@ -1612,6 +1640,8 @@ class ReportPortalService:
         - Returns (xlsx_bytes, filename)
         """
         rtype = (report_type or "").strip().upper()
+        if hasattr(db, "fs"):
+            return cls._get_firestore_report_data(db, rtype, params)
         
         # If Report #13 (Accounting Pack), delegate to multi-tab generator
         if rtype in ("ACCOUNTING_PACK", "13"):

@@ -4291,6 +4291,10 @@ def get_member_exit_record(
     """Retrieves current or historical exit/settlement records for a member."""
     if member_id != user["id"] and not (user.get("is_executive") or "manage_members" in user.get("permissions", [])):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    if hasattr(db, "fs"):
+        rows = db.fs.query_eq("member_exits", "member_id", int(member_id), limit=20)
+        rows.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
+        return {"status": "success" if rows else "none", "data": rows[0] if rows else None}
     try:
         conn = db.get_connection()
         cursor = conn.cursor(dictionary=True)
@@ -4859,6 +4863,18 @@ def get_member_dividend_preference(
     """Retrieves member's surplus distribution payout choice (SAVINGS_CREDIT vs BANK_TRANSFER)."""
     if member_id != user["id"] and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    if hasattr(db, "fs"):
+        m = db.fs.get_doc("members", str(member_id))
+        if not m:
+            raise HTTPException(status_code=404, detail="Member not found.")
+        return {"status": "success", "data": {
+            "id": m.get("id"),
+            "member_code": m.get("member_code"),
+            "dividend_payout_preference": m.get("dividend_payout_preference"),
+            "bank_name": m.get("bank_name"),
+            "bank_account_number": m.get("bank_account_number"),
+            "bank_account_name": m.get("bank_account_name"),
+        }}
     try:
         conn = db.get_connection()
         cur = conn.cursor(dictionary=True)
@@ -5145,12 +5161,15 @@ def evaluate_all_member_tiers(user: Dict[str, Any] = Depends(get_current_user)):
     if user_role not in allowed_roles and not user.get("is_executive") and not user.get("is_admin"):
         raise HTTPException(status_code=403, detail="Insufficient privileges.")
     try:
-        conn = db.get_connection()
-        cursor = conn.cursor(dictionary=True)
-        cursor.execute("SELECT id FROM members WHERE status IN ('ACTIVE', 'PENDING_KYC');")
-        members = cursor.fetchall()
-        cursor.close()
-        conn.close()
+        if hasattr(db, "fs"):
+            members = [m for m in db.list_members() if m.get("status") in ("ACTIVE", "PENDING_KYC")]
+        else:
+            conn = db.get_connection()
+            cursor = conn.cursor(dictionary=True)
+            cursor.execute("SELECT id FROM members WHERE status IN ('ACTIVE', 'PENDING_KYC');")
+            members = cursor.fetchall()
+            cursor.close()
+            conn.close()
 
         results = {"evaluated": 0, "changed": 0, "errors": 0, "changes": []}
         for m in members:
@@ -5425,6 +5444,13 @@ def admin_link_member_on_behalf(target_id: int, payload: LinkMemberRequest, user
     ident = payload.member_code_or_id or payload.member_code
     if not ident:
         raise HTTPException(status_code=400, detail="Member code or ID is required.")
+    if hasattr(db, "fs"):
+        matches = db.list_members(search=str(ident))
+        target_m = next((m for m in matches if str(m.get("member_code", "")).lower() == str(ident).lower() or str(m.get("email", "")).lower() == str(ident).lower() or str(m.get("id")) == str(ident)), None)
+        if not target_m:
+            raise HTTPException(status_code=404, detail="Member not found.")
+        db.link_member_to_admin(target_id, int(target_m["id"]))
+        return {"status": "success", "message": "Member profile linked to executive account by administrator."}
     conn = db.get_connection()
     cur = conn.cursor()
     try:

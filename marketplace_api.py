@@ -99,6 +99,8 @@ def _write(db, query: str, params: tuple = ()) -> Optional[int]:
     The platform's Postgres connection wrapper auto-commits and populates
     `lastrowid` for INSERTs, so this mirrors the existing DB write pattern.
     """
+    if _is_firestore(db):
+        return None
     conn = None
     cur = None
     try:
@@ -1131,6 +1133,13 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
 
     def _admin_set_status(store_id, new_status, action, payload, user):
         _require_admin(user)
+        if _is_firestore(db):
+            note = payload.note if payload else ""
+            try:
+                store = db.mp_set_store_status(store_id, new_status, reason=note or "")
+                return {"status": "SUCCESS", "store_status": new_status, "store": store}
+            except ValueError as ve:
+                raise HTTPException(status_code=404, detail=str(ve))
         store = _one(db, "SELECT * FROM marketplace_merchants WHERE id = %s", (store_id,))
         if not store:
             raise HTTPException(status_code=404, detail="Store not found.")
@@ -1440,6 +1449,8 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
     def admin_list_stores(status_filter: str = "", user: Dict[str, Any] = Depends(get_current_user)):
         """Administrative store register, optionally filtered by status."""
         _require_admin(user)
+        if _is_firestore(db):
+            return {"stores": db.mp_list_stores(status_filter or None)}
         where = []
         params: List[Any] = []
         if status_filter and status_filter.strip():
