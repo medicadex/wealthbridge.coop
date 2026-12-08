@@ -139,7 +139,10 @@ def _decode_doc(raw: Dict[str, Any]) -> Dict[str, Any]:
     fields = raw.get("fields") or {}
     out = {k: _from_fs_value(v) for k, v in fields.items()}
     if "name" in raw:
-        out["_doc_id"] = raw["name"].rsplit("/", 1)[-1]
+        doc_id = raw["name"].rsplit("/", 1)[-1]
+        out["_doc_id"] = doc_id
+        if "id" not in out:
+            out["id"] = int(doc_id) if doc_id.isdigit() else doc_id
     return out
 
 
@@ -453,7 +456,7 @@ class WealthbridgeFirestoreDB(
         shr = self.fs.get_doc("share_accounts", str(member_id)) or {}
         return {
             "member_id": m["id"],
-            "member_code": m["member_code"],
+            "member_code": m.get("member_code", ""),
             "full_name": f"{m.get('first_name', '')} {m.get('last_name', '')}".strip(),
             "email": m.get("email"),
             "contribution_tier": m.get("contribution_tier", "STANDARD"),
@@ -584,7 +587,7 @@ class WealthbridgeFirestoreDB(
             return None
         return {
             "id": m["id"],
-            "member_code": m["member_code"],
+            "member_code": m.get("member_code", ""),
             "email": m.get("email"),
             "first_name": m.get("first_name"),
             "last_name": m.get("last_name"),
@@ -690,14 +693,26 @@ class WealthbridgeFirestoreDB(
     def process_simplified_remittance(
         self,
         member_id: int,
-        total_amount: float,
-        payment_date: str,
-        payment_ref: str,
-        narration: str,
-        allocations: Dict[str, float],
+        source: str = "MANUAL",
+        transaction_type: str = "CREDIT",
+        payment_date: str = "",
+        total_amount: float = 0.0,
+        payment_ref: str = "",
+        narration: str = "",
+        allocations: Optional[Dict[str, float]] = None,
         linked_payment_id: Optional[int] = None,
         officer_id: Optional[int] = None,
+        allow_registration_override: bool = False,
+        _external_cursor=None,
+        debit_category: Optional[str] = None,
+        is_administrative: bool = False,
+        admin_gl_code: Optional[str] = None,
+        transfer_source_account: Optional[str] = None,
+        transfer_dest_account: Optional[str] = None,
         idempotency_key: Optional[str] = None,
+        apply_bank_charges: bool = False,
+        loan_id: Optional[int] = None,
+        **kwargs,
     ) -> Dict[str, Any]:
         """
         ACID Firestore waterfall distribution + balanced double-entry GL posting:
@@ -910,9 +925,11 @@ class WealthbridgeFirestoreDB(
     def get_system_config_full(self) -> List[Dict[str, Any]]:
         return self.fs.list_collection("system_config", page_size=100)
 
-    def update_system_config_item(self, key: str, value: Any, officer_id: Any = None) -> Dict[str, Any]:
-        doc = {"config_key": key, "config_value": str(value), "updated_by": officer_id, "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
-        self.fs.set_doc("system_config", key, doc)
+    def update_system_config_item(self, config_key: str = None, new_value: Any = None, updated_by_user_id: Any = None, key: str = None, value: Any = None, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+        k = config_key or key
+        v = new_value if new_value is not None else value
+        doc = {"config_key": k, "config_value": str(v), "updated_by": updated_by_user_id or officer_id, "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
+        self.fs.set_doc("system_config", k, doc)
         return doc
 
     def get_login_prompts_for_user(self, user_id: Any, member_code: str = "", roles: Optional[List[str]] = None) -> List[Dict[str, Any]]:
@@ -933,33 +950,41 @@ class WealthbridgeFirestoreDB(
             "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         })
 
-    def get_audit_logs(self, limit: int = 100) -> List[Dict[str, Any]]:
-        logs = self.fs.list_collection("audit_logs", page_size=max(50, limit))
+    def get_audit_logs(self, limit: int = 100, offset: int = 0, actor_id: Any = None, action: Optional[str] = None, resource_type: Optional[str] = None, date_from: Optional[str] = None, date_to: Optional[str] = None, **kwargs) -> List[Dict[str, Any]]:
+        logs = self.fs.list_collection("audit_logs", page_size=max(100, limit + offset))
+        if action:
+            logs = [l for l in logs if l.get("action") == action]
+        if resource_type:
+            logs = [l for l in logs if l.get("resource_type") == resource_type]
         logs.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
-        return logs[:limit]
+        return logs[offset:offset + limit]
 
-    def get_notifications(self, member_id: Any) -> List[Dict[str, Any]]:
-        notes = self.fs.query_eq("system_notifications", "member_id", member_id, limit=50)
+    def get_notifications(self, user_id: Any = None, is_admin: bool = False, member_id: Any = None, **kwargs) -> List[Dict[str, Any]]:
+        uid = user_id if user_id is not None else member_id
+        notes = self.fs.query_eq("system_notifications", "member_id", uid, limit=50)
         notes.sort(key=lambda x: str(x.get("created_at", "")), reverse=True)
         return notes
 
-    def mark_notification_as_read(self, notification_id: int, member_id: Any) -> Dict[str, Any]:
+    def mark_notification_as_read(self, notification_id: int, user_id: Any = None, member_id: Any = None, **kwargs) -> Dict[str, Any]:
+        uid = user_id if user_id is not None else member_id
         doc = self.fs.get_doc("system_notifications", str(notification_id))
-        if doc and str(doc.get("member_id")) == str(member_id):
+        if doc and str(doc.get("member_id")) == str(uid):
             self.fs.set_doc("system_notifications", str(notification_id), {"is_read": True})
         return {"status": "success"}
 
-    def get_active_loan_products(self) -> List[Dict[str, Any]]:
+    def get_active_loan_products(self, include_inactive: bool = False, **kwargs) -> List[Dict[str, Any]]:
+        if include_inactive:
+            return self.fs.list_collection("loan_products", page_size=50)
         return self.fs.query_eq("loan_products", "is_active", True, limit=50)
 
-    def get_loans_for_review(self, status_filter: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_loans_for_review(self, officer_role: Optional[str] = None, officer_id: Any = None, is_president: bool = False, status_filter: Optional[str] = None, **kwargs) -> List[Dict[str, Any]]:
         loans = self.fs.list_collection("loans", page_size=200)
         if status_filter:
             loans = [l for l in loans if l.get("status") == status_filter]
         loans.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
         return loans
 
-    def review_loan_application(self, loan_id: int, officer_id: Any, officer_role: str, action: str, comments: str = "") -> Dict[str, Any]:
+    def review_loan_application(self, loan_id: int, officer_id: Any, officer_role: str, action: str, comments: str = "", is_president_override: bool = False, **kwargs) -> Dict[str, Any]:
         loan = self.fs.get_doc("loans", str(loan_id))
         if not loan:
             raise ValueError("Loan application not found.")
@@ -1014,17 +1039,18 @@ class WealthbridgeFirestoreDB(
         return self.fs.query_eq("dividend_allocations", "member_id", member_id, limit=50)
 
     # ── Phase 4: Members, Admin RBAC, Accounting & Marketplace (?since=) ──
-    def get_member_profile(self, member_id: int) -> Dict[str, Any]:
+    def get_member_profile(self, member_id: int, viewer_roles: Optional[List[str]] = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
         if not m:
             raise ValueError("Member not found.")
         return {k: v for k, v in m.items() if k != "password_hash"}
 
-    def update_member_profile(self, member_id: int, updates: Dict[str, Any]) -> Dict[str, Any]:
+    def update_member_profile(self, member_id: int, data: Optional[Dict[str, Any]] = None, updates: Optional[Dict[str, Any]] = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
         if not m:
             raise ValueError("Member not found.")
-        allowed = {k: v for k, v in (updates or {}).items() if k not in ("id", "member_code", "password_hash", "status")}
+        patch_src = data if data is not None else (updates or kwargs)
+        allowed = {k: v for k, v in patch_src.items() if k not in ("id", "member_code", "password_hash", "status")}
         m.update(allowed)
         self.fs.set_doc("members", str(member_id), m)
         return {"status": "success", "data": {k: v for k, v in m.items() if k != "password_hash"}}
@@ -1067,8 +1093,11 @@ class WealthbridgeFirestoreDB(
         rows = self.fs.list_collection("admin_users", page_size=100)
         return [{k: v for k, v in r.items() if k != "password_hash"} for r in rows]
 
-    def get_chart_of_accounts(self) -> List[Dict[str, Any]]:
+    def get_chart_of_accounts(self, account_type: Optional[str] = None, **kwargs) -> List[Dict[str, Any]]:
         rows = self.fs.list_collection("chart_of_accounts", page_size=200)
+        if account_type and str(account_type).strip():
+            at = str(account_type).strip().upper()
+            rows = [r for r in rows if str(r.get("account_type", "")).upper() == at]
         rows.sort(key=lambda x: str(x.get("account_code", "")))
         return rows
 

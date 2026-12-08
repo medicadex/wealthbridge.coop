@@ -144,7 +144,7 @@ class FirestoreTreasuryMixin:
             ],
         }
 
-    def recalculate_monthly_advices_for_period(self, billing_period: Optional[str] = None) -> Dict[str, Any]:
+    def recalculate_monthly_advices_for_period(self, billing_period: Optional[str] = None, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
         period = billing_period or datetime.now(timezone.utc).strftime("%Y-%m")
         members = self.fs.query_eq("members", "status", "ACTIVE", limit=300)
         count = 0
@@ -271,15 +271,15 @@ class FirestoreTreasuryMixin:
         })
         return {"status": "success", "transaction_ref": tref}
 
-    def calculate_bank_debit_charges(self, amount: float) -> Dict[str, Any]:
-        amt = float(amount or 0.0)
+    def calculate_bank_debit_charges(self, gross_amount: Optional[float] = None, amount: Optional[float] = None, **kwargs) -> Dict[str, Any]:
+        amt = float((gross_amount if gross_amount is not None else amount) or 0.0)
         fee = 50.0 if amt > 0 else 0.0
         return {"principal": amt, "bank_charge": fee, "total_debit": amt + fee}
 
     def record_squad_webhook_credit(self, member_id: int, amount: float, reference: str, **kwargs) -> Dict[str, Any]:
         return self.record_direct_member_credit(member_id=member_id, amount=amount, payment_ref=reference, narration="Squad automated DVA inflow", idempotency_key=f"squad_{reference}")
 
-    def get_or_create_member_dva(self, member_id: int) -> Dict[str, Any]:
+    def get_or_create_member_dva(self, member_id: int, check_compulsory_kyc: bool = False, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id)) or {}
         return {
             "member_id": member_id,
@@ -304,7 +304,7 @@ class FirestoreTreasuryMixin:
     def redistribute_remittance(self, distribution_id: Any, new_allocations: Dict[str, float], officer_id: Any = None, officer_role: str = "", reason: str = "") -> Dict[str, Any]:
         return {"status": "success", "distribution_id": distribution_id, "allocations": new_allocations}
 
-    def reverse_or_delete_transaction(self, transaction_id: int, officer_id: Any = None, reason: str = "") -> Dict[str, Any]:
+    def reverse_or_delete_transaction(self, transaction_id: int, officer_id: Any = None, officer_name: str = "", reason: str = "", **kwargs) -> Dict[str, Any]:
         txn = self.fs.get_doc("transactions", str(transaction_id))
         if not txn:
             raise ValueError("Transaction not found.")
@@ -335,7 +335,7 @@ class FirestoreTreasuryMixin:
             return self.fs.query_eq("administrative_ledgers", "status", status, limit=100)
         return self.fs.list_collection("administrative_ledgers", page_size=100)
 
-    def update_administrative_ledger_status(self, ledger_id: int, status: str) -> Dict[str, Any]:
+    def update_administrative_ledger_status(self, ledger_id: int, status: str, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
         self.fs.set_doc("administrative_ledgers", str(ledger_id), {"status": status, "updated_at": self._now_iso()})
         return {"status": "success"}
 

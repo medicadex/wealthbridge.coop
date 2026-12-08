@@ -4181,14 +4181,15 @@ def export_audit_logs_csv(
 
     try:
         logs_data = db.get_audit_logs(limit=2000, offset=0, date_from=date_from, date_to=date_to)
+        logs_rows = logs_data.get("logs", []) if isinstance(logs_data, dict) else (logs_data or [])
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(["ID", "Timestamp", "Actor ID", "Actor Name", "Actor Role", "Action", "Resource Type", "Resource ID", "IP Address", "Summary"])
-        for row in logs_data["logs"]:
+        for row in logs_rows:
             writer.writerow([
-                row["id"], row["created_at"], row.get("user_id", ""),
-                row["actor_name"], row["actor_role"], row["action"],
-                row["resource_type"], row.get("resource_id", ""),
+                row.get("id", ""), row.get("created_at", ""), row.get("user_id", ""),
+                row.get("actor_name", ""), row.get("actor_role", ""), row.get("action", ""),
+                row.get("resource_type", ""), row.get("resource_id", ""),
                 row.get("ip_address", ""), row.get("summary", "")
             ])
 
@@ -4499,7 +4500,7 @@ def list_administrative_ledgers(
         user.get("is_executive")
         or {"manage_accounting", "view_financial_statements", "verify_contributions", "manage_inward_remittances"}.intersection(user.get("permissions", []))
     ):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required to view administrative ledgers.")
+        raise HTTPException(status_code=403, detail="Executive clearance required to view administrative ledgers.")
     try:
         ledgers = db.get_administrative_ledgers(status=status)
         total_billed = sum(float(l.get("total_billed") or 0.0) for l in ledgers)
