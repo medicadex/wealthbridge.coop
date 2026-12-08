@@ -229,21 +229,27 @@ class FirestoreAccountingMixin:
     # ── Financial Statements & Executive Metrics ──────────────────────────
     def get_balance_sheet(self, as_of_date: Optional[str] = None) -> Dict[str, Any]:
         tb = self.get_trial_balance(as_of_date=as_of_date)
-        coa = {c["account_code"]: c for c in self.get_chart_of_accounts()}
+        coa = self.get_chart_of_accounts()
+        tb_map = {str(r["account_code"]): r for r in tb["rows"]}
+        coa_map = {str(c["account_code"]): c for c in coa}
         assets, liabilities, equity = [], [], []
         tot_inc = 0.0
         tot_exp = 0.0
         for row in tb["rows"]:
-            meta = coa.get(row["account_code"], {})
-            atype = meta.get("account_type", "ASSET")
+            meta = coa_map.get(str(row["account_code"]), {})
+            atype = str(meta.get("account_type", "")).upper()
             if atype == "INCOME":
                 tot_inc += float(row["credit"] - row["debit"])
-                continue
-            if atype == "EXPENSE":
+            elif atype == "EXPENSE":
                 tot_exp += float(row["debit"] - row["credit"])
+        for meta in sorted(coa, key=lambda c: str(c.get("account_code", ""))):
+            code = str(meta.get("account_code", ""))
+            atype = str(meta.get("account_type", "ASSET")).upper()
+            if atype not in ("ASSET", "LIABILITY", "EQUITY"):
                 continue
+            row = tb_map.get(code, {"debit": 0.0, "credit": 0.0})
             net = round(row["debit"] - row["credit"], 2) if atype == "ASSET" else round(row["credit"] - row["debit"], 2)
-            item = {"account_code": row["account_code"], "account_name": meta.get("account_name", row["account_code"]), "balance": net}
+            item = {"account_code": code, "account_name": meta.get("account_name", code), "balance": net}
             if atype == "ASSET":
                 assets.append(item)
             elif atype == "LIABILITY":
