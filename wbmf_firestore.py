@@ -217,10 +217,31 @@ class FirestoreRestClient:
         return _decode_doc(r.json())
 
     def set_doc(self, collection: str, doc_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        if not data:
+            return self.get_doc(collection, doc_id) or {}
+        safe_data = dict(data)
+        for k, v in list(safe_data.items()):
+            if isinstance(v, str) and len(v) > 750_000 and v.startswith("data:image/"):
+                try:
+                    import base64, io
+                    from PIL import Image
+                    _, b64 = v.split(",", 1)
+                    img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
+                    img.thumbnail((600, 600))
+                    buf = io.BytesIO()
+                    img.save(buf, format="JPEG", quality=75)
+                    safe_data[k] = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+                except Exception:
+                    pass
+        params = [
+            ("updateMask.fieldPaths", k if str(k).replace("_", "").isalnum() else f"`{k}`")
+            for k in safe_data.keys()
+        ]
         r = requests.patch(
             f"{self.docs_url}/{collection}/{doc_id}",
             headers=self._headers(),
-            json={"fields": _encode_fields(data)},
+            params=params,
+            json={"fields": _encode_fields(safe_data)},
             timeout=15,
         )
         r.raise_for_status()
