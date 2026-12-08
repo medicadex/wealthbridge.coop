@@ -54,4 +54,14 @@ r_mo = client.get("/api/marketplace/orders", headers=hdr)
 print("GET /api/marketplace/orders:", r_mo.status_code, r_mo.json().get("count"))
 assert r_mo.status_code == 200
 
+for ep in ("/api/marketplace/store-categories", "/api/marketplace/product-categories", "/api/marketplace/stores", "/api/marketplace/my-store"):
+    r_ep = client.get(ep, headers=hdr)
+    print(f"GET {ep}:", r_ep.status_code)
+    assert r_ep.status_code == 200
+
+for ep in ("/api/marketplace/admin/settings", "/api/marketplace/admin/reports/summary"):
+    r_ep = client.get(ep, headers=t_hdr)
+    print(f"GET {ep}:", r_ep.status_code)
+    assert r_ep.status_code == 200
+
 print("ALL FASTAPI + FIRESTORE E2E TESTS PASSED!")
