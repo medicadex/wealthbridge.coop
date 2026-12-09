@@ -80,31 +80,117 @@ class FirestoreAccountingMixin:
         self.fs.set_doc("bank_statements", str(statement_id), {"status": "DELETED"})
         return {"status": "success"}
 
-    def process_and_reconcile_statement(self, bank_name: str, rows: List[Dict[str, Any]], officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+    def process_and_reconcile_statement(
+        self,
+        filename: str = "",
+        parsed_rows: Optional[List[Dict[str, Any]]] = None,
+        bank_name: str = "Polaris Bank Limited",
+        account_number: str = "",
+        uploaded_by: Any = 1,
+        rows: Optional[List[Dict[str, Any]]] = None,
+        officer_id: Any = None,
+        **kwargs,
+    ) -> Dict[str, Any]:
+        items = parsed_rows if parsed_rows is not None else (rows or [])
         sid = self.fs.next_seq("bank_statements")
         now_iso = self._now_iso()
-        stmt = {
-            "id": sid,
-            "bank_name": bank_name,
-            "line_count": len(rows or []),
-            "status": "PROCESSED",
-            "uploaded_by": self._clean_officer_id(officer_id),
-            "created_at": now_iso,
-        }
-        self.fs.set_doc("bank_statements", str(sid), stmt)
-        for idx, r in enumerate(rows or [], start=1):
+        clean_off = self._clean_officer_id(uploaded_by if uploaded_by is not None else officer_id) or 1
+
+        members = self.fs.list_collection("members", page_size=300)
+        txns = self.fs.list_collection("transactions", page_size=500)
+        jes = [
+            j for j in self.fs.list_collection("journal_entries", page_size=500)
+            if str(j.get("status", "")).upper() in ("POSTED", "CONFIRMED")
+        ]
+
+        tot_cr = 0.0
+        tot_dr = 0.0
+        rec_cnt = 0
+        line_docs = []
+
+        for idx, r in enumerate(items, start=1):
             lid = self.fs.next_seq("bank_statement_lines")
-            self.fs.set_doc("bank_statement_lines", str(lid), {
+            dep = float(r.get("deposit_amount") if r.get("deposit_amount") is not None else (r.get("amount") or 0.0))
+            wth = float(r.get("withdrawal_amount") or 0.0)
+            t_date = str(r.get("transaction_date") or now_iso[:10])[:10]
+            ref = str(r.get("reference") or r.get("reference_number") or "").strip()
+            narr = str(r.get("narration") or "").strip()
+            tot_cr += dep
+            tot_dr += wth
+
+            match_status = "UNMATCHED"
+            matched_member_id = None
+            matched_ref = None
+            rec_notes = None
+
+            if dep <= 0 and wth > 0:
+                match_status = "DEBIT_OUTFLOW"
+            else:
+                # 1) Check exact ref or same-date+amount in transactions/journal_entries
+                for je in jes:
+                    je_amt = float(je.get("total_debit") or 0.0)
+                    if ref and (je.get("source_reference") == ref or je.get("entry_number") == ref):
+                        match_status = "ALREADY_RECONCILED"
+                        matched_ref = je.get("entry_number") or ref
+                        rec_notes = f"Matched existing JE {matched_ref}"
+                        break
+                    if str(je.get("entry_date") or "")[:10] == t_date and abs(je_amt - dep) < 0.01:
+                        match_status = "ALREADY_RECONCILED"
+                        matched_ref = je.get("entry_number") or je.get("source_reference")
+                        rec_notes = f"Date+amount match with JE {matched_ref}"
+                        break
+                if match_status == "UNMATCHED":
+                    nl = narr.lower()
+                    for m in members:
+                        mc = str(m.get("member_code") or "").lower()
+                        fn = f"{m.get('first_name', '')} {m.get('last_name', '')}".strip().lower()
+                        if (mc and mc in nl) or (len(fn) > 4 and fn in nl):
+                            match_status = "SUGGESTED_MATCH"
+                            matched_member_id = m.get("id")
+                            break
+
+            if match_status in ("ALREADY_RECONCILED", "RECONCILED"):
+                rec_cnt += 1
+
+            doc = {
                 "id": lid,
                 "statement_id": sid,
                 "line_no": idx,
-                "amount": float(r.get("amount") or 0.0),
-                "amount_kobo": self._naira_to_kobo(r.get("amount") or 0.0),
-                "reference": r.get("reference") or "",
-                "narration": r.get("narration") or "",
-                "match_status": "UNMATCHED",
-            })
-        return {"status": "success", "statement_id": sid, "lines_imported": len(rows or [])}
+                "transaction_date": t_date,
+                "reference_number": ref,
+                "reference": ref,
+                "narration": narr,
+                "deposit_amount": round(dep, 2),
+                "withdrawal_amount": round(wth, 2),
+                "amount": round(dep if dep > 0 else wth, 2),
+                "amount_kobo": self._naira_to_kobo(dep if dep > 0 else wth),
+                "balance": float(r.get("balance")) if r.get("balance") is not None else None,
+                "match_status": match_status,
+                "matched_member_id": matched_member_id,
+                "matched_transaction_ref": matched_ref,
+                "reconciliation_notes": rec_notes,
+            }
+            self.fs.set_doc("bank_statement_lines", str(lid), doc)
+            line_docs.append(doc)
+
+        stmt = {
+            "id": sid,
+            "filename": filename or "statement.csv",
+            "bank_name": bank_name,
+            "account_number": account_number,
+            "line_count": len(items),
+            "total_transactions": len(items),
+            "total_credits": round(tot_cr, 2),
+            "total_debits": round(tot_dr, 2),
+            "reconciled_count": rec_cnt,
+            "unreconciled_count": max(0, len(items) - rec_cnt),
+            "status": "PROCESSED",
+            "uploaded_by": clean_off,
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+        self.fs.set_doc("bank_statements", str(sid), stmt)
+        return {"status": "success", "statement_id": sid, "lines_imported": len(items), "statement": stmt}
 
     def get_candidate_ledger_entries_for_line(self, line_id: int) -> Dict[str, Any]:
         line = self.fs.get_doc("bank_statement_lines", str(line_id))
