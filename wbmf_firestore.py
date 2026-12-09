@@ -822,8 +822,9 @@ class WealthbridgeFirestoreDB(
             wlf = self.fs.get_doc("welfare_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "total_contributed_kobo": 0}
 
             writes: List[Dict[str, Any]] = []
+            debit_gl = "2040" if str(source or "").upper() == "SUSPENSE_2040" else "1010"
             gl_lines: List[Dict[str, Any]] = [{
-                "account_code": "1010",
+                "account_code": debit_gl,
                 "entry_type": "DEBIT",
                 "amount_kobo": total_kobo,
                 "amount": kobo_to_naira(total_kobo),
@@ -917,6 +918,28 @@ class WealthbridgeFirestoreDB(
                 })
 
             self.fs.commit_transaction(tx, writes)
+            susp_id = kwargs.get("suspense_deposit_id")
+            if susp_id:
+                try:
+                    susp_doc = self.fs.get_doc("floating_suspense_deposits", str(susp_id)) or {}
+                    m_doc = self.fs.get_doc("members", str(member_id)) or {}
+                    self.fs.set_doc("floating_suspense_deposits", str(susp_id), {
+                        "status": "CLAIMED",
+                        "claimed_by_member_id": member_id,
+                        "allocated_member_id": member_id,
+                        "claimed_by_name": f"{m_doc.get('first_name', '')} {m_doc.get('last_name', '')}".strip(),
+                        "claimed_by_code": m_doc.get("member_code", ""),
+                        "updated_at": now_iso,
+                    })
+                    if susp_doc.get("statement_line_id"):
+                        self.fs.set_doc("bank_statement_lines", str(susp_doc["statement_line_id"]), {
+                            "match_status": "RECONCILED",
+                            "matched_member_id": member_id,
+                            "matched_transaction_ref": payment_ref or je_doc["entry_number"],
+                            "reconciled_at": now_iso,
+                        })
+                except Exception:
+                    pass
             return {"status": "success", "journal_entry": je_doc["entry_number"], "transactions": created_txns}
         except Exception:
             self.fs.rollback_transaction(tx)
