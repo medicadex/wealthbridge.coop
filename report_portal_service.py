@@ -1330,7 +1330,7 @@ class ReportPortalService:
                            COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0 END), 0) as cr
                     FROM journal_entry_lines l
                     JOIN journal_entries j ON j.id = l.journal_entry_id
-                    WHERE j.status = 'POSTED' AND j.entry_date < %s
+                    WHERE j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date < %s
                     GROUP BY l.account_id;
                 """, (date_from,))
                 for r in cur.fetchall() or []:
@@ -1344,7 +1344,7 @@ class ReportPortalService:
                        COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0 END), 0) as cr
                 FROM journal_entry_lines l
                 JOIN journal_entries j ON j.id = l.journal_entry_id
-                WHERE j.status = 'POSTED'
+                WHERE j.status IN ('POSTED', 'CONFIRMED')
             """
             pq_params = []
             if date_from:
@@ -1459,7 +1459,7 @@ class ReportPortalService:
                     COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0 END), 0) as cr
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON l.account_id = c.id
-                LEFT JOIN journal_entries j ON j.id = l.journal_entry_id AND j.status = 'POSTED' AND j.entry_date <= %s
+                LEFT JOIN journal_entries j ON j.id = l.journal_entry_id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date <= %s
                 GROUP BY c.id, c.account_code, c.account_name, c.account_type
                 ORDER BY c.account_code ASC;
             """, (as_at_date,))
@@ -1475,7 +1475,7 @@ class ReportPortalService:
                         COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0 END), 0) as cr
                     FROM chart_of_accounts c
                     LEFT JOIN journal_entry_lines l ON l.account_id = c.id
-                    LEFT JOIN journal_entries j ON j.id = l.journal_entry_id AND j.status = 'POSTED' AND j.entry_date <= %s
+                    LEFT JOIN journal_entries j ON j.id = l.journal_entry_id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date <= %s
                     GROUP BY c.account_code;
                 """, (comp_date,))
                 for r in cur.fetchall() or []:

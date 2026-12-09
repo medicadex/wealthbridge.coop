@@ -106,12 +106,199 @@ class FirestoreAccountingMixin:
             })
         return {"status": "success", "statement_id": sid, "lines_imported": len(rows or [])}
 
-    def approve_statement_match(self, line_id: int, member_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+    def get_candidate_ledger_entries_for_line(self, line_id: int) -> Dict[str, Any]:
         line = self.fs.get_doc("bank_statement_lines", str(line_id))
         if not line:
             raise ValueError("Statement line not found.")
-        self.fs.set_doc("bank_statement_lines", str(line_id), {"match_status": "MATCHED", "matched_member_id": member_id, "approved_by": self._clean_officer_id(officer_id)})
-        return {"status": "success"}
+        dep = float(line.get("deposit_amount") or 0.0)
+        wth = float(line.get("withdrawal_amount") or 0.0)
+        target_amt = dep if dep > 0 else wth
+        if target_amt <= 0:
+            target_amt = float(line.get("amount") or 0.0)
+        t_str = str(line.get("transaction_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d"))[:10]
+        try:
+            t_dt = datetime.strptime(t_str, "%Y-%m-%d").date()
+        except Exception:
+            t_dt = datetime.now(timezone.utc).date()
+
+        entries = [
+            je for je in self.fs.list_collection("journal_entries", page_size=500)
+            if str(je.get("status", "")).upper() in ("POSTED", "CONFIRMED")
+        ]
+        scored = []
+        for je in entries:
+            ed_str = str(je.get("entry_date") or "")[:10]
+            try:
+                ed_dt = datetime.strptime(ed_str, "%Y-%m-%d").date()
+            except Exception:
+                continue
+            day_diff = abs((ed_dt - t_dt).days)
+            if day_diff > 7:
+                continue
+            td = float(je.get("total_debit") or 0.0)
+            amt_diff = abs(td - target_amt)
+            scored.append((0 if amt_diff < 0.01 else 1, day_diff, amt_diff, -int(je.get("id") or 0), {
+                "id": je.get("id"),
+                "entry_number": je.get("entry_number"),
+                "entry_date": ed_str,
+                "source_module": je.get("source_module"),
+                "source_reference": je.get("source_reference"),
+                "narration": je.get("narration"),
+                "total_debit": td,
+                "total_credit": float(je.get("total_credit") or 0.0),
+                "status": je.get("status"),
+            }))
+        scored.sort(key=lambda x: x[:4])
+        return {"line_id": line_id, "target_amount": target_amt, "candidates": [x[4] for x in scored[:50]]}
+
+    def approve_statement_match(
+        self,
+        line_id: int,
+        member_id: Optional[int] = None,
+        officer_id: Any = 1,
+        notes: Optional[str] = None,
+        is_administrative: bool = False,
+        admin_gl_code: Optional[str] = None,
+        is_already_recorded: bool = False,
+        linked_journal_entry_id: Optional[int] = None,
+        linked_reference: Optional[str] = None,
+        **kwargs,
+    ) -> Dict[str, Any]:
+        clean_off = self._clean_officer_id(officer_id) or 1
+        line = self.fs.get_doc("bank_statement_lines", str(line_id))
+        if not line:
+            raise ValueError("Statement line not found.")
+        if line.get("match_status") in ("ALREADY_RECONCILED", "RECONCILED"):
+            raise ValueError(f"Statement line is already {line.get('match_status')}.")
+
+        dep_amt = float(line.get("deposit_amount") or 0.0)
+        wth_amt = float(line.get("withdrawal_amount") or 0.0)
+        if dep_amt <= 0 and wth_amt <= 0:
+            dep_amt = float(line.get("amount") or 0.0)
+        t_date = str(line.get("transaction_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d"))[:10]
+        stmt_id = line.get("statement_id")
+
+        def _bump_stmt():
+            if stmt_id is None:
+                return
+            st = self.fs.get_doc("bank_statements", str(stmt_id)) or {}
+            rec_c = int(st.get("reconciled_count") or 0) + 1
+            unrec_c = max(0, int(st.get("unreconciled_count") or 0) - 1)
+            self.fs.set_doc("bank_statements", str(stmt_id), {"reconciled_count": rec_c, "unreconciled_count": unrec_c, "updated_at": self._now_iso()})
+
+        if is_already_recorded:
+            linked_je = self.fs.get_doc("journal_entries", str(linked_journal_entry_id)) if linked_journal_entry_id else None
+            if not linked_je and not linked_reference:
+                raise ValueError("Please select the existing ledger transaction that matches this bank statement line.")
+            matched_ref = (linked_je.get("entry_number") if linked_je else None) or linked_reference or (linked_je.get("source_reference") if linked_je else None)
+            rec_note = notes or f"Manually confirmed against existing ledger entry ({matched_ref}). Duplicate prevented."
+            self.fs.set_doc("bank_statement_lines", str(line_id), {
+                "match_status": "ALREADY_RECONCILED",
+                "matched_transaction_ref": matched_ref,
+                "reconciliation_notes": rec_note,
+                "reconciled_by": clean_off,
+                "reconciled_at": self._now_iso(),
+            })
+            if linked_je and str(linked_je.get("status", "")).upper() == "POSTED":
+                self.fs.set_doc("journal_entries", str(linked_je["id"]), {"status": "CONFIRMED"})
+            elif matched_ref:
+                for je in self.fs.list_collection("journal_entries", page_size=500):
+                    if str(je.get("status", "")).upper() == "POSTED" and (je.get("entry_number") == matched_ref or je.get("source_reference") == matched_ref):
+                        self.fs.set_doc("journal_entries", str(je["id"]), {"status": "CONFIRMED"})
+            _bump_stmt()
+            return {"status": "success", "line_id": line_id, "is_already_recorded": True, "linked_reference": matched_ref}
+
+        if is_administrative:
+            if not admin_gl_code:
+                raise ValueError("Administrative / GL account code is required.")
+            if dep_amt > 0:
+                ttype, amount, default_ref = "CREDIT", dep_amt, f"STMT-GL-CR-{line_id}"
+            elif wth_amt > 0:
+                ttype, amount, default_ref = "DEBIT", wth_amt, f"STMT-GL-DR-{line_id}"
+            else:
+                raise ValueError("Statement line has zero amount.")
+            ref = (line.get("reference") or "").strip() or default_ref
+            dist_res = self.process_simplified_remittance(
+                member_id=None,
+                source="Polaris Bank Limited",
+                transaction_type=ttype,
+                payment_date=t_date,
+                total_amount=amount,
+                payment_ref=ref,
+                narration=(notes or line.get("narration") or f"Bank statement GL {ttype}")[:200],
+                allocations={},
+                officer_id=clean_off,
+                is_administrative=True,
+                admin_gl_code=admin_gl_code,
+            )
+        else:
+            if not member_id:
+                raise ValueError("Member ID is required for member allocation.")
+            if dep_amt <= 0:
+                raise ValueError("Cannot allocate zero or debit line to member waterfall. Use Administrative / GL matching for debit lines.")
+            amount = dep_amt
+            ref = (line.get("reference") or "").strip() or f"STMT-DEP-{line_id}"
+            dist_res = self.distribute_payment_by_advice(
+                member_id=member_id,
+                total_amount=amount,
+                payment_ref=ref,
+                officer_id=clean_off,
+                payment_date=t_date,
+                payment_method="BANK_TRANSFER",
+                narration=f"Bank statement remittance ({ref}): {str(line.get('narration') or '')[:50]}",
+            )
+
+        rec_note = notes or (f"Posted to Administrative GL {admin_gl_code}." if is_administrative else "Reconciled and allocated via statement match.")
+        self.fs.set_doc("bank_statement_lines", str(line_id), {
+            "match_status": "RECONCILED",
+            "matched_member_id": None if is_administrative else member_id,
+            "matched_transaction_ref": ref,
+            "reconciliation_notes": rec_note,
+            "reconciled_by": clean_off,
+            "reconciled_at": self._now_iso(),
+        })
+        for je in self.fs.query_eq("journal_entries", "source_reference", ref, limit=10):
+            if str(je.get("status", "")).upper() == "POSTED":
+                self.fs.set_doc("journal_entries", str(je["id"]), {"status": "CONFIRMED"})
+        if line.get("matched_payment_id"):
+            self.fs.set_doc("manual_bank_payments", str(line["matched_payment_id"]), {"status": "VERIFIED", "updated_at": self._now_iso()})
+        _bump_stmt()
+        return {
+            "status": "success",
+            "line_id": line_id,
+            "member_id": None if is_administrative else member_id,
+            "is_administrative": is_administrative,
+            "admin_gl_code": admin_gl_code,
+            "amount": amount,
+            "distribution": dist_res,
+        }
+
+    def purge_statement_line(self, line_id: int, officer_id: Any = 1, comment: str = "") -> Dict[str, Any]:
+        clean_comment = str(comment or "").strip()
+        if len(clean_comment) < 3:
+            raise ValueError("Please provide a brief comment/reason (at least 3 characters) to purge this statement line.")
+        line = self.fs.get_doc("bank_statement_lines", str(line_id))
+        if not line:
+            raise ValueError("Statement line not found.")
+        if line.get("match_status") in ("RECONCILED", "BOOKED_TO_SUSPENSE"):
+            raise ValueError(f"Cannot purge line with status '{line.get('match_status')}' because it is already posted to the ledger.")
+        stmt_id = line.get("statement_id")
+        self.fs.delete_doc("bank_statement_lines", str(line_id))
+        if stmt_id is not None:
+            rem = self.fs.query_eq("bank_statement_lines", "statement_id", stmt_id, limit=500)
+            tot_lines = len(rem)
+            tot_cr = round(sum(float(x.get("deposit_amount") or 0.0) for x in rem), 2)
+            tot_dr = round(sum(float(x.get("withdrawal_amount") or 0.0) for x in rem), 2)
+            rec_cnt = sum(1 for x in rem if x.get("match_status") in ("ALREADY_RECONCILED", "RECONCILED"))
+            self.fs.set_doc("bank_statements", str(stmt_id), {
+                "total_transactions": tot_lines,
+                "total_credits": tot_cr,
+                "total_debits": tot_dr,
+                "reconciled_count": rec_cnt,
+                "unreconciled_count": max(0, tot_lines - rec_cnt),
+                "updated_at": self._now_iso(),
+            })
+        return {"status": "success", "line_id": line_id, "statement_id": stmt_id, "comment": clean_comment}
 
     def book_statement_line_to_suspense(self, line_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
         line = self.fs.get_doc("bank_statement_lines", str(line_id))
