@@ -9072,6 +9072,22 @@
         <input type="hidden" id="match-line-id">
         <input type="hidden" id="match-line-mode" value="MEMBER">
 
+        <div class="p-3 rounded-xl bg-amber-50 border border-amber-200">
+          <label class="flex items-center gap-2 cursor-pointer font-bold text-amber-950 text-xs">
+            <input type="checkbox" id="match-line-already-recorded" onchange="toggleMatchAlreadyRecorded(this.checked)" class="w-4 h-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500">
+            <span>🔗 Already Recorded in Ledger (Link without re-posting)</span>
+          </label>
+          <p class="text-[11px] text-amber-800/80 mt-0.5 pl-6">Tick this if this deposit/debit was already entered earlier so it is tagged <strong>CONFIRMED</strong> without creating a duplicate.</p>
+        </div>
+
+        <div id="match-line-existing-group" class="hidden space-y-2">
+          <label class="block font-bold text-slate-700 mb-1">Select Existing Ledger Transaction (±7 Days) *</label>
+          <select id="match-line-existing-select" class="w-full p-2.5 rounded-xl border border-amber-300 bg-white font-mono text-wmcNavy-950 text-[11px] focus:ring-2 focus:ring-amber-500">
+            <option value="">Loading matching transactions...</option>
+          </select>
+        </div>
+
+        <div id="match-line-target-wrapper">
         <div>
           <label class="block font-bold text-slate-700 mb-1.5">Allocation Target *</label>
           <div class="grid grid-cols-2 gap-2">
@@ -9084,18 +9100,19 @@
           </div>
         </div>
 
-        <div id="match-line-member-group">
+        <div id="match-line-member-group" class="mt-3">
           <label class="block font-bold text-slate-700 mb-1">Assign to Member *</label>
           <select id="match-line-member-select" class="w-full p-2.5 rounded-xl border border-slate-300 bg-white font-semibold text-wmcNavy-950 text-xs focus:ring-2 focus:ring-blue-500">
             <option value="">Select Member...</option>
           </select>
         </div>
 
-        <div id="match-line-gl-group" class="hidden">
+        <div id="match-line-gl-group" class="hidden mt-3">
           <label class="block font-bold text-slate-700 mb-1">Select Administrative / GL Account *</label>
           <select id="match-line-gl-select" class="w-full p-2.5 rounded-xl border border-slate-300 bg-white font-semibold text-wmcNavy-950 text-xs focus:ring-2 focus:ring-indigo-500">
             <option value="">Loading GL accounts...</option>
           </select>
+        </div>
         </div>
 
         <div>
@@ -11016,7 +11033,7 @@
   </div>
 
 
-  <script src="app.js?v=20261209-recon-gl-purge-v24"></script>
+  <script src="app.js?v=20261209-recon-confirmed-v25"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER

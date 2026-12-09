@@ -4835,6 +4835,9 @@ class ApproveStatementLineMatchRequest(BaseModel):
     member_id: Optional[int] = Field(None, description="Cooperator to credit this deposit to")
     is_administrative: bool = Field(False, description="True if matching directly to an Administrative / GL account")
     admin_gl_code: Optional[str] = Field(None, description="Chart of Accounts GL code when is_administrative is True")
+    is_already_recorded: bool = Field(False, description="True if linking to an already-recorded ledger entry without re-posting")
+    linked_journal_entry_id: Optional[int] = Field(None, description="Existing journal_entries.id when is_already_recorded is True")
+    linked_reference: Optional[str] = Field(None, description="Existing entry_number/source_reference when is_already_recorded is True")
     notes: Optional[str] = Field(None, description="Reconciliation notes")
 
 class PurgeStatementLineRequest(BaseModel):
@@ -4971,13 +4974,28 @@ def purge_bank_statement(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.get("/api/treasury/bank-statements/lines/{line_id}/candidate-ledger-entries")
+def get_statement_line_candidate_entries(
+    line_id: int,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Returns posted/confirmed journal entries around the statement line date for manual duplicate linking."""
+    if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", []) or "SUPER_ADMIN" in user.get("roles", [])):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    try:
+        return {"status": "success", "data": db.get_candidate_ledger_entries_for_line(line_id)}
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.post("/api/treasury/bank-statements/lines/{line_id}/approve")
 def approve_statement_match(
     line_id: int,
     payload: ApproveStatementLineMatchRequest,
     user: Dict[str, Any] = Depends(get_current_user)
 ):
-    """Approves a confirmed/suggested match and distributes remittance to member via Priority Waterfall."""
+    """Approves a confirmed/suggested match, posts to GL, or links to an already-recorded ledger entry."""
     if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", []) or "SUPER_ADMIN" in user.get("roles", [])):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
     try:
@@ -4987,9 +5005,17 @@ def approve_statement_match(
             officer_id=user.get("id") or 1,
             notes=payload.notes,
             is_administrative=payload.is_administrative,
-            admin_gl_code=payload.admin_gl_code
+            admin_gl_code=payload.admin_gl_code,
+            is_already_recorded=payload.is_already_recorded,
+            linked_journal_entry_id=payload.linked_journal_entry_id,
+            linked_reference=payload.linked_reference
         )
-        msg = "Statement line posted to Administrative GL." if payload.is_administrative else "Statement line reconciled and credited to member."
+        if payload.is_already_recorded:
+            msg = "Statement line linked to existing ledger entry and tagged CONFIRMED (no duplicate posted)."
+        elif payload.is_administrative:
+            msg = "Statement line posted to Administrative GL and tagged CONFIRMED."
+        else:
+            msg = "Statement line reconciled, credited to member, and tagged CONFIRMED."
         return {"status": "success", "message": msg, "data": res}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))

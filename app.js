@@ -3755,6 +3755,47 @@ function setStatementMatchMode(mode) {
 }
 window.setStatementMatchMode = setStatementMatchMode;
 
+async function toggleMatchAlreadyRecorded(checked) {
+  const existingGrp = document.getElementById("match-line-existing-group");
+  const targetWrap = document.getElementById("match-line-target-wrapper");
+  const memberInfo = document.getElementById("match-line-member-info");
+  const glInfo = document.getElementById("match-line-gl-info");
+  const existingSel = document.getElementById("match-line-existing-select");
+  const lineId = parseInt((document.getElementById("match-line-id") || {}).value || "0");
+
+  if (existingGrp) existingGrp.classList.toggle("hidden", !checked);
+  if (targetWrap) targetWrap.classList.toggle("hidden", checked);
+  if (checked) {
+    if (memberInfo) memberInfo.classList.add("hidden");
+    if (glInfo) glInfo.classList.add("hidden");
+    if (existingSel && lineId) {
+      existingSel.innerHTML = '<option value="">Loading ledger transactions around statement date...</option>';
+      try {
+        const res = await fetch(`${API_BASE_URL}/treasury/bank-statements/lines/${lineId}/candidate-ledger-entries`);
+        const data = await res.json();
+        const candidates = (data.data && data.data.candidates) || [];
+        if (candidates.length === 0) {
+          existingSel.innerHTML = '<option value="">No ledger transactions found within ±7 days</option>';
+        } else {
+          existingSel.innerHTML = '<option value="">Select matching ledger transaction...</option>' +
+            candidates.map(c => {
+              const amtStr = formatNaira(c.total_debit);
+              const refStr = c.source_reference ? ` [${c.source_reference}]` : "";
+              const narr = String(c.narration || "").slice(0, 65);
+              return `<option value="${c.id}">${c.entry_date} • ${amtStr} • ${c.entry_number}${refStr} — ${narr} (${c.status})</option>`;
+            }).join("");
+        }
+      } catch (err) {
+        existingSel.innerHTML = `<option value="">Error loading candidates: ${err.message}</option>`;
+      }
+    }
+  } else {
+    const mode = (document.getElementById("match-line-mode") || {}).value || "MEMBER";
+    setStatementMatchMode(mode);
+  }
+}
+window.toggleMatchAlreadyRecorded = toggleMatchAlreadyRecorded;
+
 async function openMatchStatementLineModal(lineId) {
   const line = (cachedActiveStatementLines || []).find(l => l.id === lineId);
   if (!line) return;
@@ -3767,10 +3808,17 @@ async function openMatchStatementLineModal(lineId) {
   const narrEl = document.getElementById("match-line-narration");
   const select = document.getElementById("match-line-member-select");
   const notesInput = document.getElementById("match-line-notes");
+  const alreadyChk = document.getElementById("match-line-already-recorded");
 
   if (!modal) return;
   idInput.value = line.id;
   if (notesInput) notesInput.value = "";
+  if (alreadyChk) alreadyChk.checked = false;
+  const existingGrp = document.getElementById("match-line-existing-group");
+  const targetWrap = document.getElementById("match-line-target-wrapper");
+  if (existingGrp) existingGrp.classList.add("hidden");
+  if (targetWrap) targetWrap.classList.remove("hidden");
+
   const dep = Number((line.deposit_amount !== undefined ? line.deposit_amount : line.credit_amount) || 0);
   const wth = Number((line.withdrawal_amount !== undefined ? line.withdrawal_amount : line.debit_amount) || 0);
   const isDebitLine = dep <= 0 && wth > 0;
@@ -3807,14 +3855,20 @@ window.closeMatchStatementLineModal = closeMatchStatementLineModal;
 async function handleApproveStatementMatchSubmit(e) {
   e.preventDefault();
   const lineId = parseInt(document.getElementById("match-line-id").value);
+  const alreadyRecorded = Boolean((document.getElementById("match-line-already-recorded") || {}).checked);
+  const linkedJeId = parseInt((document.getElementById("match-line-existing-select") || {}).value || "0");
   const mode = (document.getElementById("match-line-mode") || {}).value || "MEMBER";
-  const isAdmin = mode === "ADMIN";
+  const isAdmin = !alreadyRecorded && mode === "ADMIN";
   const memberId = parseInt((document.getElementById("match-line-member-select") || {}).value || "0");
   const glCode = (document.getElementById("match-line-gl-select") || {}).value || "";
   const notes = document.getElementById("match-line-notes").value.trim();
   const btn = document.getElementById("btn-confirm-match-line");
 
-  if (!isAdmin && !memberId) {
+  if (alreadyRecorded && !linkedJeId) {
+    alert("Select the existing ledger transaction that matches this statement line.");
+    return;
+  }
+  if (!alreadyRecorded && !isAdmin && !memberId) {
     alert("Select a member for this payment.");
     return;
   }
@@ -3825,13 +3879,15 @@ async function handleApproveStatementMatchSubmit(e) {
 
   if (btn) {
     btn.disabled = true;
-    btn.innerHTML = `<span>↻</span><span>${isAdmin ? "Posting to GL..." : "Distributing Funds..."}</span>`;
+    btn.innerHTML = `<span>↻</span><span>${alreadyRecorded ? "Linking & Confirming..." : isAdmin ? "Posting to GL..." : "Distributing Funds..."}</span>`;
   }
 
   try {
-    const payload = isAdmin
-      ? { is_administrative: true, admin_gl_code: glCode, notes: notes }
-      : { member_id: memberId, is_administrative: false, notes: notes };
+    const payload = alreadyRecorded
+      ? { is_already_recorded: true, linked_journal_entry_id: linkedJeId, notes: notes }
+      : isAdmin
+        ? { is_administrative: true, admin_gl_code: glCode, notes: notes }
+        : { member_id: memberId, is_administrative: false, notes: notes };
     const res = await fetch(`${API_BASE_URL}/treasury/bank-statements/lines/${lineId}/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -3840,7 +3896,13 @@ async function handleApproveStatementMatchSubmit(e) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Approval failed.");
     closeMatchStatementLineModal();
-    alert(isAdmin ? `✅ Posted statement line to GL ${glCode}!` : "✅ Payment recorded and member accounts updated.");
+    alert(
+      alreadyRecorded
+        ? "🛡️ Linked to existing ledger entry and tagged CONFIRMED (no duplicate posted)!"
+        : isAdmin
+          ? `✅ Posted statement line to GL ${glCode} and tagged CONFIRMED!`
+          : "✅ Payment recorded, member accounts updated, and tagged CONFIRMED!"
+    );
     if (cachedActiveStatement) {
       await loadSelectedStatement(cachedActiveStatement.id);
     }
@@ -16210,8 +16272,8 @@ async function loadJournalEntries() {
         <td class="p-3 text-right font-mono text-slate-700 font-bold">${formatNaira(e.total_debit)}</td>
         <td class="p-3 text-right font-mono text-slate-700 font-bold">${formatNaira(e.total_credit)}</td>
         <td class="p-3">
-          <span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${e.status === 'POSTED' ? 'bg-emerald-100 text-emerald-800' : e.status === 'DRAFT' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'}">
-            ${e.status}
+          <span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${e.status === 'CONFIRMED' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : e.status === 'POSTED' ? 'bg-blue-100 text-blue-800' : e.status === 'DRAFT' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'}">
+            ${e.status === 'CONFIRMED' ? '🛡️ CONFIRMED' : e.status}
           </span>
         </td>
       </tr>

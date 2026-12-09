@@ -10904,7 +10904,7 @@ class WealthbridgeDB:
             SELECT j.id as jid, l.account_id, l.line_type, l.amount, l.memo
             FROM journal_entries j
             JOIN journal_entry_lines l ON l.journal_entry_id = j.id
-            WHERE j.source_module = %s AND j.source_reference = %s AND j.status = 'POSTED'
+            WHERE j.source_module = %s AND j.source_reference = %s AND j.status IN ('POSTED', 'CONFIRMED')
             ORDER BY j.id ASC, l.id ASC;
         """, (source_module, source_reference))
         rows = cursor.fetchall() or []
@@ -11327,8 +11327,8 @@ class WealthbridgeDB:
                 SELECT 
                     c.id, c.account_code, c.account_name, c.account_type, c.description,
                     c.is_active, c.is_system_controlled,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' AND j.status = 'POSTED' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' AND j.status = 'POSTED' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
+                    COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' AND j.status IN ('POSTED', 'CONFIRMED') THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
+                    COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' AND j.status IN ('POSTED', 'CONFIRMED') THEN l.amount ELSE 0.00 END), 0.00) as total_credit
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON c.id = l.account_id
                 LEFT JOIN journal_entries j ON l.journal_entry_id = j.id
@@ -12291,7 +12291,7 @@ class WealthbridgeDB:
                     COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON c.id = l.account_id
-                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date <= %s
+                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date <= %s
                 GROUP BY c.id, c.account_code, c.account_name, c.account_type
                 ORDER BY c.account_code ASC;
             """, (target_date,))
@@ -12369,7 +12369,7 @@ class WealthbridgeDB:
                     COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON c.id = l.account_id
-                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date >= %s AND j.entry_date <= %s
+                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date >= %s AND j.entry_date <= %s
                 WHERE c.account_type IN ('INCOME', 'EXPENSE')
                 GROUP BY c.id, c.account_code, c.account_name, c.account_type
                 ORDER BY c.account_code ASC;
@@ -12440,7 +12440,7 @@ class WealthbridgeDB:
                     COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON c.id = l.account_id
-                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date <= %s
+                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date <= %s
                 WHERE c.account_type IN ('ASSET', 'LIABILITY', 'EQUITY')
                 GROUP BY c.id, c.account_code, c.account_name, c.account_type
                 ORDER BY c.account_code ASC;
@@ -12453,7 +12453,7 @@ class WealthbridgeDB:
                     COALESCE(SUM(CASE WHEN c.account_type = 'EXPENSE' THEN l.amount * (CASE WHEN l.line_type = 'DEBIT' THEN 1 ELSE -1 END) ELSE 0.00 END), 0.00) as total_expense
                 FROM chart_of_accounts c
                 JOIN journal_entry_lines l ON c.id = l.account_id
-                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date <= %s
+                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date <= %s
                 WHERE c.account_type IN ('INCOME', 'EXPENSE');
             """, (target_date,))
             ie_res = cursor.fetchone()
@@ -12523,7 +12523,7 @@ class WealthbridgeDB:
                 SELECT 
                     COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' THEN l.amount ELSE -l.amount END), 0.00) as opening_cash
                 FROM journal_entry_lines l
-                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date < %s
+                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date < %s
                 JOIN chart_of_accounts c ON l.account_id = c.id
                 WHERE c.account_code IN ('1010', '1020');
             """, (d_from,))
@@ -12536,7 +12536,7 @@ class WealthbridgeDB:
                     COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_cash_in,
                     COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_cash_out
                 FROM journal_entry_lines l
-                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date >= %s AND j.entry_date <= %s
+                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date >= %s AND j.entry_date <= %s
                 JOIN chart_of_accounts c ON l.account_id = c.id
                 WHERE c.account_code IN ('1010', '1020')
                 GROUP BY j.source_module;
@@ -14101,7 +14101,7 @@ class WealthbridgeDB:
             cursor.execute("""
                 SELECT id, entry_number, entry_date, source_reference, narration, total_debit, total_credit
                 FROM journal_entries
-                WHERE status = 'POSTED';
+                WHERE status IN ('POSTED', 'CONFIRMED');
             """)
             posted_jes = cursor.fetchall()
             posted_je_refs = {str(je["source_reference"]).strip().upper(): je for je in posted_jes if je.get("source_reference")}
@@ -14299,6 +14299,14 @@ class WealthbridgeDB:
                     matched_tx_ref, notes
                 ))
 
+                if match_status == "ALREADY_RECONCILED" and matched_tx_ref:
+                    cursor.execute("""
+                        UPDATE journal_entries
+                        SET status = 'CONFIRMED'
+                        WHERE status = 'POSTED'
+                          AND (entry_number = %s OR source_reference = %s);
+                    """, (matched_tx_ref, matched_tx_ref))
+
             cursor.execute("""
                 UPDATE bank_statements
                 SET reconciled_count = %s, unreconciled_count = %s
@@ -14342,6 +14350,49 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+    def get_candidate_ledger_entries_for_line(self, line_id: int) -> Dict[str, Any]:
+        """
+        Fetches posted/confirmed journal entries around a bank statement line's date (±7 days),
+        prioritizing entries with matching amount so officers can link an already-recorded transaction.
+        """
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT * FROM bank_statement_lines WHERE id = %s;", (line_id,))
+            line = cursor.fetchone()
+            if not line:
+                raise ValueError("Statement line not found.")
+
+            dep = float(line.get("deposit_amount") or 0.0)
+            wth = float(line.get("withdrawal_amount") or 0.0)
+            target_amt = dep if dep > 0 else wth
+            target_date = line.get("transaction_date") or date.today()
+
+            cursor.execute("""
+                SELECT id, entry_number, entry_date, source_module, source_reference,
+                       narration, total_debit, total_credit, status
+                FROM journal_entries
+                WHERE status IN ('POSTED', 'CONFIRMED')
+                  AND entry_date BETWEEN (%s::date - INTERVAL '7 days') AND (%s::date + INTERVAL '7 days')
+                ORDER BY
+                    CASE WHEN ABS(total_debit - %s) < 0.01 THEN 0 ELSE 1 END ASC,
+                    ABS(entry_date - %s::date) ASC,
+                    ABS(total_debit - %s) ASC,
+                    id DESC
+                LIMIT 50;
+            """, (target_date, target_date, target_amt, target_date, target_amt))
+            candidates = cursor.fetchall()
+            for c in candidates:
+                c["total_debit"] = float(c.get("total_debit") or 0.0)
+                c["total_credit"] = float(c.get("total_credit") or 0.0)
+                if c.get("entry_date") and hasattr(c["entry_date"], "strftime"):
+                    c["entry_date"] = c["entry_date"].strftime("%Y-%m-%d")
+
+            return {"line_id": line_id, "target_amount": target_amt, "candidates": candidates}
+        finally:
+            cursor.close()
+            conn.close()
+
     def approve_statement_match(
         self,
         line_id: int,
@@ -14349,13 +14400,16 @@ class WealthbridgeDB:
         officer_id: Optional[int] = 1,
         notes: Optional[str] = None,
         is_administrative: bool = False,
-        admin_gl_code: Optional[str] = None
+        admin_gl_code: Optional[str] = None,
+        is_already_recorded: bool = False,
+        linked_journal_entry_id: Optional[int] = None,
+        linked_reference: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Approves a statement line match:
-        - If is_administrative=True: posts a balanced GL entry (Credit or Debit) against admin_gl_code.
-        - Otherwise: allocates the deposit to the member via statutory Priority Waterfall.
-        Marks the statement line RECONCILED and avoids double-entry if previously verified.
+        - If is_already_recorded=True: links to existing journal entry without re-posting and tags JE CONFIRMED.
+        - If is_administrative=True: posts a balanced GL entry (Credit or Debit) against admin_gl_code and tags JE CONFIRMED.
+        - Otherwise: allocates the deposit to the member via statutory Priority Waterfall and tags JE CONFIRMED.
         """
         officer_id = self._clean_officer_id(officer_id)
         conn = self.get_connection()
@@ -14372,6 +14426,60 @@ class WealthbridgeDB:
             dep_amt = float(line.get("deposit_amount") or 0.0)
             wth_amt = float(line.get("withdrawal_amount") or 0.0)
             t_date = str(line["transaction_date"])
+
+            if is_already_recorded:
+                linked_je = None
+                if linked_journal_entry_id:
+                    cursor.execute("SELECT id, entry_number, source_reference, total_debit, narration FROM journal_entries WHERE id = %s;", (linked_journal_entry_id,))
+                    linked_je = cursor.fetchone()
+                if not linked_je and not linked_reference:
+                    raise ValueError("Please select the existing ledger transaction that matches this bank statement line.")
+
+                matched_ref = (linked_je.get("entry_number") if linked_je else None) or linked_reference or (linked_je.get("source_reference") if linked_je else None)
+                rec_note = notes or f"Manually confirmed against existing ledger entry ({matched_ref}). Duplicate prevented."
+
+                cursor.execute("""
+                    UPDATE bank_statement_lines
+                    SET match_status = 'ALREADY_RECONCILED',
+                        matched_transaction_ref = %s,
+                        reconciliation_notes = %s,
+                        reconciled_by = %s,
+                        reconciled_at = NOW()
+                    WHERE id = %s;
+                """, (matched_ref, rec_note, officer_id or 1, line_id))
+
+                if linked_je:
+                    cursor.execute("UPDATE journal_entries SET status = 'CONFIRMED' WHERE id = %s AND status = 'POSTED';", (linked_je["id"],))
+                elif matched_ref:
+                    cursor.execute("UPDATE journal_entries SET status = 'CONFIRMED' WHERE (entry_number = %s OR source_reference = %s) AND status = 'POSTED';", (matched_ref, matched_ref))
+
+                cursor.execute("""
+                    UPDATE bank_statements
+                    SET reconciled_count = reconciled_count + 1,
+                        unreconciled_count = GREATEST(0, unreconciled_count - 1),
+                        updated_at = NOW()
+                    WHERE id = %s;
+                """, (line["statement_id"],))
+
+                conn.commit()
+
+                self.log_audit_event(
+                    user_id=officer_id or 1,
+                    actor_name="Treasury Operations",
+                    actor_role="EXECUTIVE",
+                    action="BANK_STATEMENT_LINE_CONFIRMED_EXISTING",
+                    resource_type="BANK_STATEMENT_LINE",
+                    resource_id=str(line_id),
+                    details_before={"match_status": line["match_status"]},
+                    details_after={"match_status": "ALREADY_RECONCILED", "linked_ref": matched_ref, "je_status": "CONFIRMED"},
+                    summary=f"Confirmed statement line #{line_id} against existing ledger entry {matched_ref} (tagged CONFIRMED)."
+                )
+                return {
+                    "status": "success",
+                    "line_id": line_id,
+                    "is_already_recorded": True,
+                    "linked_reference": matched_ref
+                }
 
             if is_administrative:
                 if not admin_gl_code:
@@ -14447,6 +14555,13 @@ class WealthbridgeDB:
                 officer_id or 1,
                 line_id
             ))
+
+            # Tag the newly posted journal entry as CONFIRMED (bank-statement verified)
+            cursor.execute("""
+                UPDATE journal_entries
+                SET status = 'CONFIRMED'
+                WHERE source_reference = %s AND status = 'POSTED';
+            """, (ref,))
 
             # If there was a pending manual payment receipt, mark it verified
             if line.get("matched_payment_id"):
@@ -15823,7 +15938,7 @@ class WealthbridgeDB:
             if _external_cursor is None:
                 if user_supplied_ref:
                     cursor.execute(
-                        "SELECT id FROM journal_entries WHERE source_reference = %s AND status = 'POSTED' LIMIT 1;",
+                        "SELECT id FROM journal_entries WHERE source_reference = %s AND status IN ('POSTED', 'CONFIRMED') LIMIT 1;",
                         (user_supplied_ref,)
                     )
                     if cursor.fetchone():
@@ -15831,7 +15946,7 @@ class WealthbridgeDB:
                 if idempotency_key:
                     idem_tag = f"[IDEM:{str(idempotency_key).strip()}]"
                     cursor.execute(
-                        "SELECT id FROM journal_entries WHERE narration LIKE %s AND status = 'POSTED' LIMIT 1;",
+                        "SELECT id FROM journal_entries WHERE narration LIKE %s AND status IN ('POSTED', 'CONFIRMED') LIMIT 1;",
                         (f"%{idem_tag}%",)
                     )
                     if cursor.fetchone():
@@ -16166,8 +16281,8 @@ class WealthbridgeDB:
             if ttype == "CREDIT":
                 if is_suspense_clearing:
                     cursor.execute("""
-                        SELECT COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' AND j.status = 'POSTED' THEN l.amount ELSE 0 END), 0) -
-                               COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' AND j.status = 'POSTED' THEN l.amount ELSE 0 END), 0) AS susp_bal
+                        SELECT COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' AND j.status IN ('POSTED', 'CONFIRMED') THEN l.amount ELSE 0 END), 0) -
+                               COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' AND j.status IN ('POSTED', 'CONFIRMED') THEN l.amount ELSE 0 END), 0) AS susp_bal
                         FROM chart_of_accounts c
                         LEFT JOIN journal_entry_lines l ON c.id = l.account_id
                         LEFT JOIN journal_entries j ON l.journal_entry_id = j.id
