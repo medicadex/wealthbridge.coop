@@ -768,6 +768,33 @@ class WealthbridgeFirestoreDB(
         if total_kobo <= 0:
             raise ValueError("Total remittance amount must be greater than zero.")
 
+        if is_administrative and admin_gl_code:
+            ttype = str(transaction_type or "CREDIT").upper()
+            amt = kobo_to_naira(total_kobo)
+            lines = (
+                [
+                    {"account_code": "1010", "entry_type": "DEBIT", "amount": amt},
+                    {"account_code": str(admin_gl_code), "entry_type": "CREDIT", "amount": amt},
+                ]
+                if ttype == "CREDIT"
+                else [
+                    {"account_code": str(admin_gl_code), "entry_type": "DEBIT", "amount": amt},
+                    {"account_code": "1010", "entry_type": "CREDIT", "amount": amt},
+                ]
+            )
+            je = self._post_journal_entry_with_cursor(
+                None,
+                entry_date=payment_date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                source_module="ADMIN_GL_MATCH",
+                source_reference=payment_ref or f"ADM-GL-{secrets.token_hex(4).upper()}",
+                narration=narration or f"Administrative GL {ttype} ({admin_gl_code})",
+                lines=lines,
+                created_by=officer_id,
+                approved_by=officer_id,
+                status="POSTED",
+            )
+            return {"status": "success", "journal_entry_id": je["id"], "payment_ref": je["source_reference"], "is_administrative": True, "admin_gl_code": admin_gl_code}
+
         alloc_kobo = {k: naira_to_kobo(v) for k, v in (allocations or {}).items() if naira_to_kobo(v) > 0}
         if sum(alloc_kobo.values()) != total_kobo:
             raise ValueError("Allocation breakdown total does not match total remittance amount.")
@@ -931,7 +958,10 @@ class WealthbridgeFirestoreDB(
         return self.fs.list_collection("loan_appeals", page_size=100)
 
     def get_trial_balance(self, as_of_date: Optional[str] = None) -> Dict[str, Any]:
-        entries = self.fs.query_eq("journal_entries", "status", "POSTED", limit=500)
+        entries = [
+            je for je in self.fs.list_collection("journal_entries", page_size=500)
+            if str(je.get("status", "")).upper() in ("POSTED", "CONFIRMED")
+        ]
         coa = self.fs.list_collection("chart_of_accounts", page_size=200)
         by_acc: Dict[str, Dict[str, int]] = {}
         total_debit_kobo = 0
@@ -1189,7 +1219,10 @@ class WealthbridgeFirestoreDB(
 
     def get_chart_of_accounts(self, account_type: Optional[str] = None, **kwargs) -> List[Dict[str, Any]]:
         rows = self.fs.list_collection("chart_of_accounts", page_size=200)
-        entries = self.fs.query_eq("journal_entries", "status", "POSTED", limit=500)
+        entries = [
+            je for je in self.fs.list_collection("journal_entries", page_size=500)
+            if str(je.get("status", "")).upper() in ("POSTED", "CONFIRMED")
+        ]
         totals: Dict[str, Dict[str, int]] = {}
         for je in entries:
             for line in je.get("lines") or []:

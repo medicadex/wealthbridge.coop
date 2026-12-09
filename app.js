@@ -3586,10 +3586,15 @@ function renderStatementLinesTable() {
           <span>🛡️</span><span>Verified Receipt &bull; Duplicate Prevented</span>
         </span>
         <div class="text-[10px] text-slate-600 font-medium mt-0.5">
-          ${line.matched_cooperator_name || 'Member'} (${line.matched_cooperator_code || ''})
+          ${line.matched_cooperator_name ? `${line.matched_cooperator_name} (${line.matched_cooperator_code || ''})` : (line.reconciliation_notes || 'Already recorded in ledger')}
         </div>
       `;
-      actionBtn = `<span class="text-[10px] text-slate-400 font-mono italic">Safe &amp; Protected</span>`;
+      actionBtn = `
+        <div class="flex items-center gap-1.5 justify-end">
+          <span class="text-[10px] text-slate-400 font-mono italic">Safe &amp; Protected</span>
+          <button onclick="purgeStatementLineWithComment(${line.id})" title="Purge line with comment" class="px-2 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold text-[10px] transition">🗑️</button>
+        </div>
+      `;
     } else if (status === "CONFIRMED_MATCH") {
       statusBadge = `
         <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-100 text-blue-900 border border-blue-200">
@@ -3600,9 +3605,12 @@ function renderStatementLinesTable() {
         </div>
       `;
       actionBtn = `
-        <button onclick="approveStatementLineFast(${line.id}, ${line.matched_member_id})" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] transition shadow-sm active:scale-95">
-          ✅ 1-Click Reconcile
-        </button>
+        <div class="flex items-center gap-1 justify-end">
+          <button onclick="approveStatementLineFast(${line.id}, ${line.matched_member_id})" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] transition shadow-sm active:scale-95">
+            ✅ 1-Click Reconcile
+          </button>
+          <button onclick="purgeStatementLineWithComment(${line.id})" title="Purge line with comment" class="px-2 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold text-[10px] transition">🗑️</button>
+        </div>
       `;
     } else if (status === "SUGGESTED_MATCH") {
       statusBadge = `
@@ -3614,9 +3622,12 @@ function renderStatementLinesTable() {
         </div>
       `;
       actionBtn = `
-        <button onclick="openMatchStatementLineModal(${line.id})" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10px] transition shadow-sm active:scale-95">
-          🔍 Review &amp; Match
-        </button>
+        <div class="flex items-center gap-1 justify-end">
+          <button onclick="openMatchStatementLineModal(${line.id})" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10px] transition shadow-sm active:scale-95">
+            🔍 Review &amp; Match
+          </button>
+          <button onclick="purgeStatementLineWithComment(${line.id})" title="Purge line with comment" class="px-2 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold text-[10px] transition">🗑️</button>
+        </div>
       `;
     } else if (status === "UNMATCHED") {
       statusBadge = `
@@ -3632,6 +3643,21 @@ function renderStatementLinesTable() {
           <button onclick="openMatchStatementLineModal(${line.id})" class="px-2.5 py-1 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-[10px] transition">
             👤 Match
           </button>
+          <button onclick="purgeStatementLineWithComment(${line.id})" title="Purge line with comment" class="px-2 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold text-[10px] transition">🗑️</button>
+        </div>
+      `;
+    } else if (status === "DEBIT_OUTFLOW") {
+      statusBadge = `
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-slate-200 text-slate-800 border border-slate-300">
+          <span>🔴</span><span>Debit / Bank Charge</span>
+        </span>
+      `;
+      actionBtn = `
+        <div class="flex items-center gap-1 justify-end">
+          <button onclick="openMatchStatementLineModal(${line.id})" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] transition shadow-sm">
+            🏛️ Match GL
+          </button>
+          <button onclick="purgeStatementLineWithComment(${line.id})" title="Purge line with comment" class="px-2 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold text-[10px] transition">🗑️</button>
         </div>
       `;
     } else if (status === "BOOKED_TO_SUSPENSE") {
@@ -3708,7 +3734,117 @@ async function bookLineToSuspenseFast(lineId) {
 }
 window.bookLineToSuspenseFast = bookLineToSuspenseFast;
 
-function openMatchStatementLineModal(lineId) {
+async function purgeStatementLineWithComment(lineId) {
+  const comment = prompt("Enter a reason/comment for purging this statement row (recorded in Audit Log):");
+  if (comment === null) return;
+  const cleanComment = comment.trim();
+  if (cleanComment.length < 3) {
+    alert("Please enter a comment of at least 3 characters.");
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE_URL}/treasury/bank-statements/lines/${lineId}/purge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ comment: cleanComment })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to purge statement line.");
+    if (cachedActiveStatement) {
+      await loadSelectedStatement(cachedActiveStatement.id);
+    }
+  } catch (err) {
+    alert(`⚠️ Purge Error: ${err.message}`);
+  }
+}
+window.purgeStatementLineWithComment = purgeStatementLineWithComment;
+
+async function loadStatementMatchGlAccounts() {
+  const glSelect = document.getElementById("match-line-gl-select");
+  if (!glSelect) return;
+  if (!window._cachedCoaAccounts) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/accounting/chart-of-accounts`);
+      const data = await res.json();
+      if (res.ok) window._cachedCoaAccounts = data.data || data.accounts || [];
+    } catch (e) {
+      console.warn("Failed to load COA accounts:", e);
+    }
+  }
+  const accounts = (window._cachedCoaAccounts || []).filter(a => a.account_code !== "1010");
+  glSelect.innerHTML = '<option value="">Select Administrative / GL Account...</option>' +
+    accounts.map(a => `<option value="${a.account_code}">${a.account_code} — ${a.account_name} (${a.account_type})</option>`).join("");
+}
+
+function setStatementMatchMode(mode) {
+  const modeInput = document.getElementById("match-line-mode");
+  const btnMember = document.getElementById("btn-match-mode-member");
+  const btnAdmin = document.getElementById("btn-match-mode-admin");
+  const memberGrp = document.getElementById("match-line-member-group");
+  const glGrp = document.getElementById("match-line-gl-group");
+  const memberInfo = document.getElementById("match-line-member-info");
+  const glInfo = document.getElementById("match-line-gl-info");
+
+  if (modeInput) modeInput.value = mode;
+  const isAdmin = mode === "ADMIN";
+  if (memberGrp) memberGrp.classList.toggle("hidden", isAdmin);
+  if (memberInfo) memberInfo.classList.toggle("hidden", isAdmin);
+  if (glGrp) glGrp.classList.toggle("hidden", !isAdmin);
+  if (glInfo) glInfo.classList.toggle("hidden", !isAdmin);
+
+  if (btnMember && btnAdmin) {
+    btnMember.className = !isAdmin
+      ? "p-2.5 rounded-xl border-2 border-blue-600 bg-blue-50 text-blue-950 font-bold text-xs transition"
+      : "p-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 font-bold text-xs transition";
+    btnAdmin.className = isAdmin
+      ? "p-2.5 rounded-xl border-2 border-indigo-600 bg-indigo-50 text-indigo-950 font-bold text-xs transition"
+      : "p-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 font-bold text-xs transition";
+  }
+}
+window.setStatementMatchMode = setStatementMatchMode;
+
+async function toggleMatchAlreadyRecorded(checked) {
+  const existingGrp = document.getElementById("match-line-existing-group");
+  const targetWrap = document.getElementById("match-line-target-wrapper");
+  const memberInfo = document.getElementById("match-line-member-info");
+  const glInfo = document.getElementById("match-line-gl-info");
+  const existingSel = document.getElementById("match-line-existing-select");
+  const lineId = parseInt((document.getElementById("match-line-id") || {}).value || "0");
+
+  if (existingGrp) existingGrp.classList.toggle("hidden", !checked);
+  if (targetWrap) targetWrap.classList.toggle("hidden", checked);
+  if (checked) {
+    if (memberInfo) memberInfo.classList.add("hidden");
+    if (glInfo) glInfo.classList.add("hidden");
+    if (existingSel && lineId) {
+      existingSel.innerHTML = '<option value="">Loading ledger transactions around statement date...</option>';
+      try {
+        const res = await fetch(`${API_BASE_URL}/treasury/bank-statements/lines/${lineId}/candidate-ledger-entries`);
+        const data = await res.json();
+        const candidates = (data.data && data.data.candidates) || [];
+        if (candidates.length === 0) {
+          existingSel.innerHTML = '<option value="">No ledger transactions found within ±7 days</option>';
+        } else {
+          existingSel.innerHTML = '<option value="">Select matching ledger transaction...</option>' +
+            candidates.map(c => {
+              const amtStr = formatNaira(c.total_debit);
+              const refStr = c.source_reference ? ` [${c.source_reference}]` : "";
+              const narr = String(c.narration || "").slice(0, 65);
+              return `<option value="${c.id}">${c.entry_date} • ${amtStr} • ${c.entry_number}${refStr} — ${narr} (${c.status})</option>`;
+            }).join("");
+        }
+      } catch (err) {
+        existingSel.innerHTML = `<option value="">Error loading candidates: ${err.message}</option>`;
+      }
+    }
+  } else {
+    const mode = (document.getElementById("match-line-mode") || {}).value || "MEMBER";
+    setStatementMatchMode(mode);
+  }
+}
+window.toggleMatchAlreadyRecorded = toggleMatchAlreadyRecorded;
+
+async function openMatchStatementLineModal(lineId) {
   const line = (cachedActiveStatementLines || []).find(l => l.id === lineId);
   if (!line) return;
 
@@ -3719,12 +3855,28 @@ function openMatchStatementLineModal(lineId) {
   const amtEl = document.getElementById("match-line-amount");
   const narrEl = document.getElementById("match-line-narration");
   const select = document.getElementById("match-line-member-select");
+  const notesInput = document.getElementById("match-line-notes");
+  const alreadyChk = document.getElementById("match-line-already-recorded");
 
   if (!modal) return;
   idInput.value = line.id;
+  if (notesInput) notesInput.value = "";
+  if (alreadyChk) alreadyChk.checked = false;
+  const existingGrp = document.getElementById("match-line-existing-group");
+  const targetWrap = document.getElementById("match-line-target-wrapper");
+  if (existingGrp) existingGrp.classList.add("hidden");
+  if (targetWrap) targetWrap.classList.remove("hidden");
+
+  const dep = Number((line.deposit_amount !== undefined ? line.deposit_amount : line.credit_amount) || 0);
+  const wth = Number((line.withdrawal_amount !== undefined ? line.withdrawal_amount : line.debit_amount) || 0);
+  const isDebitLine = dep <= 0 && wth > 0;
+
   if (dateEl) dateEl.textContent = line.transaction_date;
-  if (refEl) refEl.textContent = line.reference_number || "--";
-  if (amtEl) amtEl.textContent = formatNaira((line.deposit_amount !== undefined ? line.deposit_amount : line.credit_amount) || 0);
+  if (refEl) refEl.textContent = line.reference_number || line.reference || "--";
+  if (amtEl) {
+    amtEl.textContent = isDebitLine ? `- ${formatNaira(wth)} (DEBIT)` : formatNaira(dep);
+    amtEl.className = isDebitLine ? "text-base font-black text-rose-700 font-mono" : "text-base font-black text-emerald-800 font-mono";
+  }
   if (narrEl) narrEl.textContent = line.narration;
 
   if (select) {
@@ -3734,6 +3886,9 @@ function openMatchStatementLineModal(lineId) {
         return `<option value="${m.id}" ${isSelected}>${m.first_name} ${m.last_name} (${m.member_code})</option>`;
       }).join("");
   }
+
+  await loadStatementMatchGlAccounts();
+  setStatementMatchMode(isDebitLine ? "ADMIN" : "MEMBER");
 
   modal.classList.remove("hidden");
 }
@@ -3748,30 +3903,54 @@ window.closeMatchStatementLineModal = closeMatchStatementLineModal;
 async function handleApproveStatementMatchSubmit(e) {
   e.preventDefault();
   const lineId = parseInt(document.getElementById("match-line-id").value);
-  const memberId = parseInt(document.getElementById("match-line-member-select").value);
+  const alreadyRecorded = Boolean((document.getElementById("match-line-already-recorded") || {}).checked);
+  const linkedJeId = parseInt((document.getElementById("match-line-existing-select") || {}).value || "0");
+  const mode = (document.getElementById("match-line-mode") || {}).value || "MEMBER";
+  const isAdmin = !alreadyRecorded && mode === "ADMIN";
+  const memberId = parseInt((document.getElementById("match-line-member-select") || {}).value || "0");
+  const glCode = (document.getElementById("match-line-gl-select") || {}).value || "";
   const notes = document.getElementById("match-line-notes").value.trim();
   const btn = document.getElementById("btn-confirm-match-line");
 
-  if (!memberId) {
+  if (alreadyRecorded && !linkedJeId) {
+    alert("Select the existing ledger transaction that matches this statement line.");
+    return;
+  }
+  if (!alreadyRecorded && !isAdmin && !memberId) {
     alert("Select a member for this payment.");
+    return;
+  }
+  if (isAdmin && !glCode) {
+    alert("Select an Administrative / GL Account.");
     return;
   }
 
   if (btn) {
     btn.disabled = true;
-    btn.innerHTML = `<span>↻</span><span>Distributing Funds...</span>`;
+    btn.innerHTML = `<span>↻</span><span>${alreadyRecorded ? "Linking & Confirming..." : isAdmin ? "Posting to GL..." : "Distributing Funds..."}</span>`;
   }
 
   try {
+    const payload = alreadyRecorded
+      ? { is_already_recorded: true, linked_journal_entry_id: linkedJeId, notes: notes }
+      : isAdmin
+        ? { is_administrative: true, admin_gl_code: glCode, notes: notes }
+        : { member_id: memberId, is_administrative: false, notes: notes };
     const res = await fetch(`${API_BASE_URL}/treasury/bank-statements/lines/${lineId}/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ member_id: memberId, notes: notes })
+      body: JSON.stringify(payload)
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Approval failed.");
     closeMatchStatementLineModal();
-    alert("✅ Payment recorded and member accounts updated.");
+    alert(
+      alreadyRecorded
+        ? "🛡️ Linked to existing ledger entry and tagged CONFIRMED (no duplicate posted)!"
+        : isAdmin
+          ? `✅ Posted statement line to GL ${glCode} and tagged CONFIRMED!`
+          : "✅ Payment recorded, member accounts updated, and tagged CONFIRMED!"
+    );
     if (cachedActiveStatement) {
       await loadSelectedStatement(cachedActiveStatement.id);
     }
@@ -3842,7 +4021,7 @@ async function requestStatementPreview() {
     if (!res.ok) throw new Error(data.detail || "Failed to parse headers.");
 
     const headers = data.headers || [];
-    const suggested = data.suggested_mapping || {};
+    const suggested = data.suggested_mapping || data.detected_mapping || {};
     const previewRows = data.preview_rows || [];
 
     // Populate selects
@@ -3867,8 +4046,9 @@ async function requestStatementPreview() {
       }).join("");
     }
 
+    const rowCount = data.total_raw_rows ?? data.total_extracted ?? 0;
     const infoEl = document.getElementById("stmt-detected-file-info");
-    if (infoEl) infoEl.textContent = `${data.filename} (${data.total_raw_rows} rows detected)`;
+    if (infoEl) infoEl.textContent = `${data.filename} (${rowCount} rows detected)`;
 
     if (loading) loading.classList.add("hidden");
     if (mapContainer) mapContainer.classList.remove("hidden");
@@ -14847,25 +15027,28 @@ function openAuditDiffModal(logId) {
   const modal = document.getElementById("modal-view-audit-diff");
   if (!modal) return;
 
-  const log = cachedAuditLogs.find(l => l.id === logId);
+  const log = (cachedAuditLogs || []).find(l => Number(l.id) === Number(logId));
   if (!log) return;
 
-  const metaEl = document.getElementById("modal-diff-meta");
-  const beforeEl = document.getElementById("modal-diff-before");
-  const afterEl = document.getElementById("modal-diff-after");
+  const summaryEl = document.getElementById("audit-diff-summary");
+  const actionEl = document.getElementById("audit-diff-action");
+  const actorEl = document.getElementById("audit-diff-actor");
+  const resourceEl = document.getElementById("audit-diff-resource");
+  const timestampEl = document.getElementById("audit-diff-timestamp");
+  const beforeEl = document.getElementById("audit-diff-before");
+  const afterEl = document.getElementById("audit-diff-after");
 
-  if (metaEl) {
-    metaEl.innerHTML = `
-      <div><strong>Action:</strong> <span class="font-mono text-indigo-700">${log.action}</span></div>
-      <div><strong>Resource:</strong> <span class="font-mono">${log.resource_type} #${log.resource_id || ''}</span></div>
-      <div><strong>Actor:</strong> ${log.actor_name || 'System'} (${log.actor_role || 'ADMIN'})</div>
-      <div><strong>Timestamp:</strong> ${(log.created_at || '').substring(0, 19).replace('T', ' ')}</div>
-      <div><strong>Summary:</strong> <span class="text-slate-600">${log.summary || 'N/A'}</span></div>
-    `;
+  if (summaryEl) summaryEl.textContent = log.summary || "No summary recorded.";
+  if (actionEl) actionEl.textContent = log.action || "--";
+  if (actorEl) actorEl.textContent = `${log.actor_name || "System"} (${log.actor_role || "ADMIN"})`;
+  if (resourceEl) resourceEl.textContent = `${log.resource_type || "--"}${log.resource_id ? " #" + log.resource_id : ""}`;
+  if (timestampEl) {
+    const ts = log.created_at ? String(log.created_at).substring(0, 19).replace("T", " ") : "--";
+    timestampEl.textContent = ts;
   }
 
   const formatJson = (val) => {
-    if (!val) return "null";
+    if (val === null || val === undefined || val === "") return "null";
     try {
       if (typeof val === "string") val = JSON.parse(val);
       return JSON.stringify(val, null, 2);
@@ -14874,16 +15057,20 @@ function openAuditDiffModal(logId) {
     }
   };
 
-  if (beforeEl) beforeEl.textContent = formatJson(log.details_before || log.before_state_json);
-  if (afterEl) afterEl.textContent = formatJson(log.details_after || log.after_state_json);
+  if (beforeEl) beforeEl.textContent = formatJson(log.details_before ?? log.before_state_json);
+  if (afterEl) afterEl.textContent = formatJson(log.details_after ?? log.after_state_json);
 
   modal.classList.remove("hidden");
+  modal.style.display = "flex";
 }
 window.openAuditDiffModal = openAuditDiffModal;
 
 function closeAuditDiffModal() {
   const modal = document.getElementById("modal-view-audit-diff");
-  if (modal) modal.classList.add("hidden");
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.style.display = "none";
+  }
 }
 window.closeAuditDiffModal = closeAuditDiffModal;
 
@@ -16237,8 +16424,8 @@ async function loadJournalEntries() {
         <td class="p-3 text-right font-mono text-slate-700 font-bold">${formatNaira(e.total_debit)}</td>
         <td class="p-3 text-right font-mono text-slate-700 font-bold">${formatNaira(e.total_credit)}</td>
         <td class="p-3">
-          <span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${e.status === 'POSTED' ? 'bg-emerald-100 text-emerald-800' : e.status === 'DRAFT' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'}">
-            ${e.status}
+          <span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${e.status === 'CONFIRMED' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : e.status === 'POSTED' ? 'bg-blue-100 text-blue-800' : e.status === 'DRAFT' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'}">
+            ${e.status === 'CONFIRMED' ? '🛡️ CONFIRMED' : e.status}
           </span>
         </td>
       </tr>
