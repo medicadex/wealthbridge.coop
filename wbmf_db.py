@@ -13914,6 +13914,7 @@ class WealthbridgeDB:
         Safely purges/deletes an uploaded bank statement and its non-locked lines.
         Cleans up unallocated floating suspense deposits linked to this statement.
         """
+        officer_id = self._clean_officer_id(officer_id)
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -14044,6 +14045,7 @@ class WealthbridgeDB:
         if not parsed_rows:
             raise ValueError("No transaction lines provided in statement.")
 
+        uploaded_by = self._clean_officer_id(uploaded_by)
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -14253,6 +14255,7 @@ class WealthbridgeDB:
         Allocates the deposit to the member via statutory Priority Waterfall,
         marks the statement line RECONCILED, and avoids double-entry if previously verified.
         """
+        officer_id = self._clean_officer_id(officer_id)
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -14354,6 +14357,7 @@ class WealthbridgeDB:
         Books an unidentifiable bank deposit into the Floating Suspense Ledger (GL 2040).
         Posts balanced double-entry: Dr 1010 Polaris Escrow / Cr 2040 Suspense.
         """
+        officer_id = self._clean_officer_id(officer_id)
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
