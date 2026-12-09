@@ -353,9 +353,49 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _session_signing_key() -> bytes:
+    secret = (
+        os.getenv("SESSION_SECRET")
+        or os.getenv("SECRET_KEY")
+        or (db.fs._sa.get("private_key") if hasattr(db, "fs") and getattr(db.fs, "_sa", None) else None)
+        or os.getenv("SUPABASE_DB_URL")
+        or "wealthbridge-coop-fallback-session-key"
+    )
+    return hashlib.sha256(str(secret).encode("utf-8")).digest()
+
+
+def _sign_session_token(member_id: Any, expires_at: float) -> str:
+    import base64
+    import hmac
+    payload = json.dumps({"m": member_id, "e": int(expires_at), "n": secrets.token_hex(8)}, separators=(",", ":")).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    sig = hmac.new(_session_signing_key(), b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+
+def _verify_signed_session_token(token: str, now: float) -> Optional[Dict[str, Any]]:
+    import base64
+    import hmac
+    if "." not in token:
+        return None
+    try:
+        b64, sig = token.split(".", 1)
+        expected = hmac.new(_session_signing_key(), b64.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        pad = "=" * (-len(b64) % 4)
+        data = json.loads(base64.urlsafe_b64decode(b64 + pad).decode("utf-8"))
+        exp = float(data.get("e", 0))
+        if exp <= now:
+            return None
+        return {"member_id": data["m"], "expires_at": exp}
+    except Exception:
+        return None
+
+
 def _create_session(member_id: Any) -> str:
-    token = secrets.token_urlsafe(48)
     expires_at = time.time() + SESSION_TTL_SECONDS
+    token = _sign_session_token(member_id, expires_at)
     with _auth_lock:
         _sessions[token] = {"member_id": member_id, "expires_at": expires_at}
         _save_sessions()
@@ -393,18 +433,33 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Secur
         if not session:
             _sessions.update(_load_sessions())
             session = _sessions.get(credentials.credentials)
-    if not session and hasattr(db, "fs"):
-        try:
-            fs_sess = db.fs.get_doc("auth_sessions", _token_hash(credentials.credentials))
-            if fs_sess and float(fs_sess.get("expires_at") or 0) > now:
-                session = {
-                    "member_id": fs_sess["member_id"],
-                    "expires_at": float(fs_sess["expires_at"]),
-                }
+    if not session:
+        signed_sess = _verify_signed_session_token(credentials.credentials, now)
+        if signed_sess:
+            revoked = False
+            if hasattr(db, "fs"):
+                try:
+                    fs_sess = db.fs.get_doc("auth_sessions", _token_hash(credentials.credentials))
+                    if fs_sess is not None and float(fs_sess.get("expires_at") or 0) <= now:
+                        revoked = True
+                except Exception:
+                    pass
+            if not revoked:
+                session = signed_sess
                 with _auth_lock:
                     _sessions[credentials.credentials] = session
-        except Exception:
-            pass
+        elif hasattr(db, "fs"):
+            try:
+                fs_sess = db.fs.get_doc("auth_sessions", _token_hash(credentials.credentials))
+                if fs_sess and float(fs_sess.get("expires_at") or 0) > now:
+                    session = {
+                        "member_id": fs_sess["member_id"],
+                        "expires_at": float(fs_sess["expires_at"]),
+                    }
+                    with _auth_lock:
+                        _sessions[credentials.credentials] = session
+            except Exception:
+                pass
     with _auth_lock:
         if not session or session["expires_at"] <= now:
             _sessions.pop(credentials.credentials, None)
