@@ -3415,15 +3415,6 @@ def review_loan_application(
             comments=payload.comments,
             is_president_override=bool(payload.is_president_override)
         )
-        # Marketplace purchase-financing sync (Stage 5, spec §11): when the
-        # reviewed loan is a MARKETPLACE_PURCHASE, propagate the decision back
-        # into the linked marketplace request and purchase. Best-effort and
-        # fully isolated from the loan approval result.
-        try:
-            from marketplace_api import sync_marketplace_financing_for_loan
-            sync_marketplace_financing_for_loan(db, loan_id)
-        except Exception as sync_err:
-            logger.warning(f"[MARKETPLACE] financing sync skipped for loan {loan_id}: {sync_err}")
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -4862,13 +4853,32 @@ async def preview_bank_statement(
     try:
         content = await file.read()
         records, detected_mapping, headers = UniversalStatementParser.parse(file.filename, content)
+        preview_rows = []
+        for rec in records[:5]:
+            row_dict = {}
+            if detected_mapping.get("date"):
+                row_dict[detected_mapping["date"]] = rec.get("transaction_date", "")
+            if detected_mapping.get("reference"):
+                row_dict[detected_mapping["reference"]] = rec.get("reference", "")
+            if detected_mapping.get("narration"):
+                row_dict[detected_mapping["narration"]] = rec.get("narration", "")
+            if detected_mapping.get("credit"):
+                row_dict[detected_mapping["credit"]] = f"{rec.get('deposit_amount', 0):,.2f}"
+            if detected_mapping.get("debit"):
+                row_dict[detected_mapping["debit"]] = f"{rec.get('withdrawal_amount', 0):,.2f}"
+            if detected_mapping.get("balance") and rec.get("balance") is not None:
+                row_dict[detected_mapping["balance"]] = f"{rec.get('balance', 0):,.2f}"
+            preview_rows.append(row_dict)
         return {
             "status": "success",
             "filename": file.filename,
             "headers": headers,
             "detected_mapping": detected_mapping,
+            "suggested_mapping": detected_mapping,
             "sample_records": records[:5],
-            "total_extracted": len(records)
+            "preview_rows": preview_rows,
+            "total_extracted": len(records),
+            "total_raw_rows": len(records)
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to parse statement: {str(e)}")
@@ -5372,13 +5382,6 @@ def admin_link_member_on_behalf(target_id: int, payload: LinkMemberRequest, user
         cur.close()
         conn.close()
 
-
-# --- CO-CARE Marketplace (Stage 1 Foundation) ---
-# Mounted before the catch-all static mount so /api/marketplace/* routes resolve.
-# Reuses the shared DB engine and the existing bearer-token auth dependency.
-from marketplace_api import build_marketplace_router
-
-app.include_router(build_marketplace_router(db, get_current_user))
 
 app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="static")
 app.mount("/", StaticFiles(directory=os.path.dirname(__file__), html=True), name="web")

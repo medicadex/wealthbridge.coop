@@ -31,10 +31,15 @@ def parse_date_string(val: Any) -> Optional[str]:
     if not s:
         return None
 
+    # Normalize wrapped PDF dates (e.g. "18-NOV-\n26", non-breaking hyphens, replacement chars)
+    s = re.sub(r"[\u2010-\u2015\u2212\ufffd]+", "-", s)
+    s = re.sub(r"\s*-\s*", "-", s)
+    s = re.sub(r"\s+", " ", s).strip()
+
     # Handle ISO datetime with T or spaces
     if "T" in s:
         s = s.split("T")[0]
-    elif " " in s and len(s) > 10 and not any(m in s for m in ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]):
+    elif " " in s and len(s) > 10 and not any(m in s.lower() for m in ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]):
         s = s.split(" ")[0]
 
     for fmt in ["%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d/%m/%y", "%d-%b-%Y", "%d-%b-%y", "%d %b %Y", "%m/%d/%Y"]:
@@ -49,7 +54,7 @@ def parse_money_amount(val: Any) -> float:
         return 0.0
     if isinstance(val, (int, float)):
         return float(val)
-    s = str(val).strip().replace(",", "").replace("₦", "").replace("NGN", "").replace("$", "").replace(" ", "")
+    s = str(val).strip().replace(",", "").replace("₦", "").replace("NGN", "").replace("$", "").replace(" ", "").replace("\n", "").replace("\r", "")
     # Check for negative format e.g. (100.00) or -100.00
     if s.startswith("(") and s.endswith(")"):
         s = "-" + s[1:-1]
@@ -99,18 +104,11 @@ def detect_column_headers(headers: List[str]) -> Dict[str, str]:
 
 class UniversalStatementParser:
     @staticmethod
-    def parse_csv(content_bytes: bytes, mapping: Optional[Dict[str, str]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, str], List[str]]:
-        text = content_bytes.decode("utf-8", errors="replace")
-        # Detect delimiter (comma or semicolon or tab)
-        first_lines = text[:2048]
-        delimiter = ","
-        if ";" in first_lines and first_lines.count(";") > first_lines.count(","):
-            delimiter = ";"
-        elif "\t" in first_lines and first_lines.count("\t") > first_lines.count(","):
-            delimiter = "\t"
-
-        reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-        raw_rows = [row for row in reader if any(cell.strip() for cell in row)]
+    def _extract_from_rows(
+        raw_rows: List[List[str]],
+        mapping: Optional[Dict[str, str]] = None,
+        default_narration: str = "Direct bank transfer"
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, str], List[str]]:
         if not raw_rows:
             return [], {}, []
 
@@ -122,12 +120,25 @@ class UniversalStatementParser:
                 header_idx = i
                 break
 
-        headers = [str(c).strip() for c in raw_rows[header_idx]]
+        headers = [re.sub(r"\s+", " ", str(c)).strip() for c in raw_rows[header_idx]]
         detected_mapping = detect_column_headers(headers)
         active_mapping = mapping if mapping else detected_mapping
 
         data_rows = raw_rows[header_idx + 1:]
         parsed_records = []
+
+        col_indices = {h: idx for idx, h in enumerate(headers)}
+        col_indices_lower = {h.lower(): idx for idx, h in enumerate(headers)}
+
+        def get_val(row: List[str], col_name: Optional[str]):
+            if not col_name:
+                return None
+            idx = col_indices.get(col_name)
+            if idx is None:
+                idx = col_indices_lower.get(str(col_name).strip().lower())
+            if idx is not None and idx < len(row):
+                return row[idx]
+            return None
 
         date_col = active_mapping.get("date")
         ref_col = active_mapping.get("reference")
@@ -136,28 +147,20 @@ class UniversalStatementParser:
         dr_col = active_mapping.get("debit")
         bal_col = active_mapping.get("balance")
 
-        col_indices = {h: idx for idx, h in enumerate(headers)}
-
         for r in data_rows:
-            if not r or len(r) == 0:
+            if not r:
                 continue
 
-            def get_val(col_name):
-                if col_name and col_name in col_indices and col_indices[col_name] < len(r):
-                    return r[col_indices[col_name]]
-                return None
-
-            t_date = parse_date_string(get_val(date_col))
+            t_date = parse_date_string(get_val(r, date_col))
             if not t_date:
                 continue  # Skip header repetitions or non-transaction summary lines
 
-            ref = str(get_val(ref_col) or "").strip()
-            narration = str(get_val(narr_col) or "").strip()
-            credit = parse_money_amount(get_val(cr_col))
-            debit = parse_money_amount(get_val(dr_col))
-            balance = parse_money_amount(get_val(bal_col)) if bal_col else None
+            ref = re.sub(r"\s+", " ", str(get_val(r, ref_col) or "")).strip()
+            narration = re.sub(r"\s+", " ", str(get_val(r, narr_col) or "")).strip()
+            credit = parse_money_amount(get_val(r, cr_col))
+            debit = parse_money_amount(get_val(r, dr_col))
+            balance = parse_money_amount(get_val(r, bal_col)) if bal_col else None
 
-            # Ignore rows where both credit and debit are zero
             if credit == 0 and debit == 0:
                 continue
 
@@ -165,7 +168,7 @@ class UniversalStatementParser:
                 "transaction_date": t_date,
                 "value_date": t_date,
                 "reference": ref,
-                "narration": narration or "Direct bank transfer",
+                "narration": narration or default_narration,
                 "deposit_amount": credit,
                 "withdrawal_amount": debit,
                 "balance": balance
@@ -173,8 +176,22 @@ class UniversalStatementParser:
 
         return parsed_records, active_mapping, headers
 
-    @staticmethod
-    def parse_excel(content_bytes: bytes, mapping: Optional[Dict[str, str]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, str], List[str]]:
+    @classmethod
+    def parse_csv(cls, content_bytes: bytes, mapping: Optional[Dict[str, str]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, str], List[str]]:
+        text = content_bytes.decode("utf-8", errors="replace")
+        first_lines = text[:2048]
+        delimiter = ","
+        if ";" in first_lines and first_lines.count(";") > first_lines.count(","):
+            delimiter = ";"
+        elif "\t" in first_lines and first_lines.count("\t") > first_lines.count(","):
+            delimiter = "\t"
+
+        reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+        raw_rows = [row for row in reader if any(cell.strip() for cell in row)]
+        return cls._extract_from_rows(raw_rows, mapping, default_narration="Direct bank transfer")
+
+    @classmethod
+    def parse_excel(cls, content_bytes: bytes, mapping: Optional[Dict[str, str]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, str], List[str]]:
         import openpyxl
         wb = openpyxl.load_workbook(io.BytesIO(content_bytes), data_only=True)
         sheet = wb.active
@@ -183,58 +200,10 @@ class UniversalStatementParser:
             if any(cell is not None and str(cell).strip() != "" for cell in row):
                 raw_rows.append([str(c) if c is not None else "" for c in row])
 
-        if not raw_rows:
-            return [], {}, []
+        return cls._extract_from_rows(raw_rows, mapping, default_narration="Direct bank transfer")
 
-        # Find header row
-        header_idx = 0
-        for i, row in enumerate(raw_rows[:15]):
-            row_str = " ".join(str(c).lower() for c in row)
-            if any(k in row_str for k in ["date", "description", "narration", "particulars", "credit", "amount"]):
-                header_idx = i
-                break
-
-        headers = [str(c).strip() for c in raw_rows[header_idx]]
-        detected_mapping = detect_column_headers(headers)
-        active_mapping = mapping if mapping else detected_mapping
-
-        data_rows = raw_rows[header_idx + 1:]
-        parsed_records = []
-        col_indices = {h: idx for idx, h in enumerate(headers)}
-
-        for r in data_rows:
-            def get_val(col_name):
-                if col_name and col_name in col_indices and col_indices[col_name] < len(r):
-                    return r[col_indices[col_name]]
-                return None
-
-            t_date = parse_date_string(get_val(active_mapping.get("date")))
-            if not t_date:
-                continue
-
-            ref = str(get_val(active_mapping.get("reference")) or "").strip()
-            narration = str(get_val(active_mapping.get("narration")) or "").strip()
-            credit = parse_money_amount(get_val(active_mapping.get("credit")))
-            debit = parse_money_amount(get_val(active_mapping.get("debit")))
-            balance = parse_money_amount(get_val(active_mapping.get("balance"))) if active_mapping.get("balance") else None
-
-            if credit == 0 and debit == 0:
-                continue
-
-            parsed_records.append({
-                "transaction_date": t_date,
-                "value_date": t_date,
-                "reference": ref,
-                "narration": narration or "Direct bank transfer",
-                "deposit_amount": credit,
-                "withdrawal_amount": debit,
-                "balance": balance
-            })
-
-        return parsed_records, active_mapping, headers
-
-    @staticmethod
-    def parse_pdf(content_bytes: bytes, mapping: Optional[Dict[str, str]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, str], List[str]]:
+    @classmethod
+    def parse_pdf(cls, content_bytes: bytes, mapping: Optional[Dict[str, str]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, str], List[str]]:
         import pdfplumber
         raw_rows = []
         with pdfplumber.open(io.BytesIO(content_bytes)) as pdf:
@@ -245,54 +214,7 @@ class UniversalStatementParser:
                         if any(cell is not None and str(cell).strip() != "" for cell in row):
                             raw_rows.append([str(c or "").strip() for c in row])
 
-        if not raw_rows:
-            return [], {}, []
-
-        header_idx = 0
-        for i, row in enumerate(raw_rows[:15]):
-            row_str = " ".join(str(c).lower() for c in row)
-            if any(k in row_str for k in ["date", "description", "narration", "credit", "amount"]):
-                header_idx = i
-                break
-
-        headers = [str(c).strip() for c in raw_rows[header_idx]]
-        detected_mapping = detect_column_headers(headers)
-        active_mapping = mapping if mapping else detected_mapping
-
-        data_rows = raw_rows[header_idx + 1:]
-        parsed_records = []
-        col_indices = {h: idx for idx, h in enumerate(headers)}
-
-        for r in data_rows:
-            def get_val(col_name):
-                if col_name and col_name in col_indices and col_indices[col_name] < len(r):
-                    return r[col_indices[col_name]]
-                return None
-
-            t_date = parse_date_string(get_val(active_mapping.get("date")))
-            if not t_date:
-                continue
-
-            ref = str(get_val(active_mapping.get("reference")) or "").strip()
-            narration = str(get_val(active_mapping.get("narration")) or "").strip()
-            credit = parse_money_amount(get_val(active_mapping.get("credit")))
-            debit = parse_money_amount(get_val(active_mapping.get("debit")))
-            balance = parse_money_amount(get_val(active_mapping.get("balance"))) if active_mapping.get("balance") else None
-
-            if credit == 0 and debit == 0:
-                continue
-
-            parsed_records.append({
-                "transaction_date": t_date,
-                "value_date": t_date,
-                "reference": ref,
-                "narration": narration or "Bank credit remittance",
-                "deposit_amount": credit,
-                "withdrawal_amount": debit,
-                "balance": balance
-            })
-
-        return parsed_records, active_mapping, headers
+        return cls._extract_from_rows(raw_rows, mapping, default_narration="Bank credit remittance")
 
     @classmethod
     def parse(cls, filename: str, content_bytes: bytes, mapping: Optional[Dict[str, str]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, str], List[str]]:

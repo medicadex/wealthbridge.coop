@@ -3794,7 +3794,7 @@ async function requestStatementPreview() {
     if (!res.ok) throw new Error(data.detail || "Failed to parse headers.");
 
     const headers = data.headers || [];
-    const suggested = data.suggested_mapping || {};
+    const suggested = data.suggested_mapping || data.detected_mapping || {};
     const previewRows = data.preview_rows || [];
 
     // Populate selects
@@ -3819,8 +3819,9 @@ async function requestStatementPreview() {
       }).join("");
     }
 
+    const rowCount = data.total_raw_rows ?? data.total_extracted ?? 0;
     const infoEl = document.getElementById("stmt-detected-file-info");
-    if (infoEl) infoEl.textContent = `${data.filename} (${data.total_raw_rows} rows detected)`;
+    if (infoEl) infoEl.textContent = `${data.filename} (${rowCount} rows detected)`;
 
     if (loading) loading.classList.add("hidden");
     if (mapContainer) mapContainer.classList.remove("hidden");
