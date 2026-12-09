@@ -386,36 +386,141 @@ class FirestoreAccountingMixin:
             })
         return {"status": "success", "line_id": line_id, "statement_id": stmt_id, "comment": clean_comment}
 
-    def book_statement_line_to_suspense(self, line_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+    def book_statement_line_to_suspense(self, line_id: int, officer_id: Any = None, notes: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+        clean_off = self._clean_officer_id(officer_id) or 1
         line = self.fs.get_doc("bank_statement_lines", str(line_id))
         if not line:
             raise ValueError("Statement line not found.")
+        if line.get("match_status") in ("RECONCILED", "ALREADY_RECONCILED", "BOOKED_TO_SUSPENSE"):
+            raise ValueError(f"Statement line is already {line.get('match_status')}.")
+        amt = float(line.get("deposit_amount") or line.get("amount") or 0.0)
+        if amt <= 0:
+            raise ValueError("Only positive deposit lines can be booked to suspense.")
+        stmt_id = line.get("statement_id")
+        stmt = self.fs.get_doc("bank_statements", str(stmt_id)) if stmt_id else {}
+        bank_name = (stmt or {}).get("bank_name") or "Polaris Bank Limited"
+        dep_date = str(line.get("transaction_date") or self._now_iso()[:10])[:10]
         fid = self.fs.next_seq("floating_suspense_deposits")
+        ref_num = (line.get("reference_number") or line.get("reference") or "").strip() or f"SUSP-{fid}"
+        narr = line.get("narration") or "Unallocated suspense deposit"
         doc = {
             "id": fid,
             "statement_line_id": line_id,
-            "amount": float(line.get("amount") or 0.0),
-            "amount_kobo": int(line.get("amount_kobo") or 0),
-            "reference": line.get("reference") or f"SUSP-{fid}",
-            "narration": line.get("narration") or "Unallocated suspense deposit",
-            "status": "UNALLOCATED",
+            "deposit_date": dep_date,
+            "bank_name": bank_name,
+            "reference_number": ref_num,
+            "reference": ref_num,
+            "narration": narr,
+            "amount": round(amt, 2),
+            "amount_kobo": self._naira_to_kobo(amt),
+            "status": "FLOATING",
+            "notes": notes or "Booked to GL 2040 Floating Suspense",
+            "booked_by": clean_off,
             "created_at": self._now_iso(),
         }
         self.fs.set_doc("floating_suspense_deposits", str(fid), doc)
-        self.fs.set_doc("bank_statement_lines", str(line_id), {"match_status": "SUSPENSE"})
+        self._post_journal_entry_with_cursor(
+            None,
+            entry_date=dep_date,
+            source_module="FLOATING_SUSPENSE",
+            source_reference=f"SUSP-{fid}",
+            narration=f"Unallocated deposit booked to GL 2040 Suspense: {narr[:80]}",
+            lines=[
+                {"account_code": "1010", "entry_type": "DEBIT", "amount": round(amt, 2)},
+                {"account_code": "2040", "entry_type": "CREDIT", "amount": round(amt, 2)},
+            ],
+            created_by=clean_off,
+            approved_by=clean_off,
+            status="CONFIRMED",
+        )
+        self.fs.set_doc("bank_statement_lines", str(line_id), {
+            "match_status": "BOOKED_TO_SUSPENSE",
+            "reconciliation_notes": notes or f"Booked to Floating Suspense ({ref_num})",
+            "reconciled_by": clean_off,
+            "reconciled_at": self._now_iso(),
+        })
+        if stmt_id is not None and stmt:
+            self.fs.set_doc("bank_statements", str(stmt_id), {
+                "reconciled_count": int(stmt.get("reconciled_count") or 0) + 1,
+                "unreconciled_count": max(0, int(stmt.get("unreconciled_count") or 0) - 1),
+                "updated_at": self._now_iso(),
+            })
         return {"status": "success", "data": doc}
 
-    def get_floating_suspense_deposits(self, status: Optional[str] = "UNALLOCATED", **kwargs) -> List[Dict[str, Any]]:
-        if status:
-            return self.fs.query_eq("floating_suspense_deposits", "status", status, limit=200)
-        return self.fs.list_collection("floating_suspense_deposits", page_size=200)
+    def get_floating_suspense_deposits(self, status: Optional[str] = "FLOATING", **kwargs) -> List[Dict[str, Any]]:
+        rows = self.fs.list_collection("floating_suspense_deposits", page_size=200)
+        members = {str(m.get("id")): m for m in self.fs.list_collection("members", page_size=300)}
+        out = []
+        for r in rows:
+            st = str(r.get("status") or "FLOATING").upper()
+            if st == "UNALLOCATED":
+                st = "FLOATING"
+            elif st == "ALLOCATED":
+                st = "CLAIMED"
+            if status and str(status).upper() != "ALL" and st != str(status).upper():
+                continue
+            r["status"] = st
+            r.setdefault("deposit_date", str(r.get("created_at") or "")[:10])
+            r.setdefault("bank_name", "Polaris Bank Limited")
+            r.setdefault("reference_number", r.get("reference") or f"SUSP-{r.get('id')}")
+            cid = r.get("claimed_by_member_id") or r.get("allocated_member_id")
+            if cid and str(cid) in members:
+                cm = members[str(cid)]
+                r.setdefault("claimed_by_name", f"{cm.get('first_name', '')} {cm.get('last_name', '')}".strip())
+                r.setdefault("claimed_by_code", cm.get("member_code", ""))
+            out.append(r)
+        out.sort(key=lambda x: int(x.get("id") or 0), reverse=True)
+        return out
 
-    def allocate_floating_suspense_deposit(self, suspense_id: int, member_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+    def allocate_floating_suspense_deposit(self, suspense_id: int, member_id: int, officer_id: Any = None, notes: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+        clean_off = self._clean_officer_id(officer_id) or 1
         susp = self.fs.get_doc("floating_suspense_deposits", str(suspense_id))
         if not susp:
             raise ValueError("Suspense deposit not found.")
-        res = self.record_direct_member_credit(member_id=member_id, amount=float(susp["amount"]), narration=f"Suspense allocation ({susp['reference']})", officer_id=officer_id, idempotency_key=f"susp_{suspense_id}")
-        self.fs.set_doc("floating_suspense_deposits", str(suspense_id), {"status": "ALLOCATED", "allocated_member_id": member_id, "updated_at": self._now_iso()})
+        if str(susp.get("status") or "").upper() not in ("FLOATING", "UNALLOCATED"):
+            raise ValueError("This suspense deposit has already been claimed.")
+        amt = float(susp.get("amount") or 0.0)
+        ref = susp.get("reference_number") or susp.get("reference") or f"SUSP-{suspense_id}"
+        res = self.distribute_payment_by_advice(
+            member_id=member_id,
+            total_amount=amt,
+            payment_ref=f"ALLOC-{ref}",
+            officer_id=clean_off,
+            payment_date=str(susp.get("deposit_date") or self._now_iso()[:10])[:10],
+            narration=notes or f"Claimed from GL 2040 Suspense ({ref})",
+            idempotency_key=f"susp_{suspense_id}",
+        )
+        # Clear GL 2040 Suspense against 1010 (since distribute_payment_by_advice debited 1010)
+        self._post_journal_entry_with_cursor(
+            None,
+            entry_date=str(susp.get("deposit_date") or self._now_iso()[:10])[:10],
+            source_module="FLOATING_SUSPENSE_CLAIM",
+            source_reference=f"SUSP-CLR-{suspense_id}",
+            narration=f"Clear GL 2040 Suspense on allocation to Member #{member_id} ({ref})",
+            lines=[
+                {"account_code": "2040", "entry_type": "DEBIT", "amount": round(amt, 2)},
+                {"account_code": "1010", "entry_type": "CREDIT", "amount": round(amt, 2)},
+            ],
+            created_by=clean_off,
+            approved_by=clean_off,
+            status="CONFIRMED",
+        )
+        m = self.fs.get_doc("members", str(member_id)) or {}
+        self.fs.set_doc("floating_suspense_deposits", str(suspense_id), {
+            "status": "CLAIMED",
+            "claimed_by_member_id": member_id,
+            "allocated_member_id": member_id,
+            "claimed_by_name": f"{m.get('first_name', '')} {m.get('last_name', '')}".strip(),
+            "claimed_by_code": m.get("member_code", ""),
+            "updated_at": self._now_iso(),
+        })
+        if susp.get("statement_line_id"):
+            self.fs.set_doc("bank_statement_lines", str(susp["statement_line_id"]), {
+                "match_status": "RECONCILED",
+                "matched_member_id": member_id,
+                "reconciled_by": clean_off,
+                "reconciled_at": self._now_iso(),
+            })
         return res
 
     # ── Chart of Accounts, Fee Rules & Journal Entries ────────────────────
