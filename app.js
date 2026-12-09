@@ -1151,6 +1151,9 @@ document.addEventListener("DOMContentLoaded", () => {
   fetchAllMembers();
   initMarketplaceHotkey();
   window.addEventListener("hashchange", handleRoute);
+  if (window.location.hash && window.location.hash !== "#/landing") {
+    history.replaceState(null, "", "#/landing");
+  }
   handleRoute();
 });
 
