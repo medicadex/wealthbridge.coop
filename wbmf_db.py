@@ -14094,9 +14094,42 @@ class WealthbridgeDB:
             verified_manual_pmts = cursor.fetchall()
             verified_refs = {str(vp["payment_reference"]).strip().upper(): vp for vp in verified_manual_pmts if vp.get("payment_reference")}
 
-            cursor.execute("SELECT transaction_ref, channel_reference, amount, member_id FROM transactions WHERE channel_reference IS NOT NULL;")
+            cursor.execute("SELECT transaction_ref, channel_reference, transaction_type, amount, transaction_date, narration, member_id FROM transactions WHERE status = 'VERIFIED';")
             existing_txs = cursor.fetchall()
             existing_channel_refs = {str(tx["channel_reference"]).strip().upper(): tx for tx in existing_txs if tx.get("channel_reference")}
+
+            cursor.execute("""
+                SELECT id, entry_number, entry_date, source_reference, narration, total_debit, total_credit
+                FROM journal_entries
+                WHERE status = 'POSTED';
+            """)
+            posted_jes = cursor.fetchall()
+            posted_je_refs = {str(je["source_reference"]).strip().upper(): je for je in posted_jes if je.get("source_reference")}
+
+            def _parse_dt(val):
+                if not val:
+                    return None
+                if isinstance(val, datetime):
+                    return val.date()
+                if isinstance(val, date):
+                    return val
+                try:
+                    return datetime.strptime(str(val)[:10], "%Y-%m-%d").date()
+                except Exception:
+                    return None
+
+            _STOP_WORDS = {
+                "NIBSS", "TRANSFER", "FROM", "WEALTHBRIDGE", "SOCIETY", "POLARIS",
+                "BANK", "LIMITED", "PAYMENT", "REMITTANCE", "COOPERATIVE", "SAVINGS",
+                "ACCOUNT", "OUTWARD", "INWARD", "NONE", "ACCT", "VULTE", "MOB",
+                "DIRECT", "BANKING", "CHARGES", "CHARGE", "MONTHLY", "CONTRIBUTION"
+            }
+
+            def _meaningful_tokens(text):
+                if not text:
+                    return set()
+                words = re.findall(r"[A-Z0-9]{3,}", str(text).upper())
+                return {w for w in words if w not in _STOP_WORDS and not w.isdigit()}
 
             already_rec_count = 0
             confirmed_count = 0
@@ -14118,67 +14151,133 @@ class WealthbridgeDB:
                 matched_tx_ref = None
                 notes = None
 
-                # Only match credits (inflows)
-                if dep_amt > 0:
-                    clean_ref = ref.upper() if ref else ""
-                    norm_narration = narration.upper()
+                clean_ref = ref.upper() if ref else ""
+                norm_narration = narration.upper()
+                line_dt = _parse_dt(t_date)
+                line_amt = dep_amt if dep_amt > 0 else wth_amt
+                line_dir = "CREDIT" if dep_amt > 0 else "DEBIT"
+                line_tokens = _meaningful_tokens(narration)
 
-                    # 1. Anti-Duplication Check: Has this transaction already been verified?
-                    if clean_ref and (clean_ref in verified_refs or clean_ref in existing_channel_refs):
-                        match_status = "ALREADY_RECONCILED"
-                        vp = verified_refs.get(clean_ref) or existing_channel_refs.get(clean_ref)
-                        matched_member_id = vp.get("member_id")
-                        matched_tx_ref = clean_ref
-                        notes = "Transaction already verified and posted from prior bank alert/receipt."
-                        already_rec_count += 1
+                # Pre-identify member from narration for accurate duplicate & match checks
+                detected_member = None
+                for m in active_members:
+                    m_code = str(m.get("member_code") or "").upper()
+                    first = str(m.get("first_name") or "").upper()
+                    last = str(m.get("last_name") or "").upper()
+                    if m_code and m_code in norm_narration:
+                        detected_member = m
+                        break
+                    elif first and last and (first in norm_narration and last in norm_narration):
+                        detected_member = m
+                        break
 
-                    # 2. Match Level 1: Match against pending manual bank payment receipts
-                    elif clean_ref:
+                # 1. Anti-Duplication Check (Credits & Debits): Exact ref, embedded ref in narration, or Date+Amount+Narration/Member
+                if clean_ref and (clean_ref in verified_refs or clean_ref in existing_channel_refs or clean_ref in posted_je_refs):
+                    match_status = "ALREADY_RECONCILED"
+                    vp = verified_refs.get(clean_ref) or existing_channel_refs.get(clean_ref) or posted_je_refs.get(clean_ref)
+                    matched_member_id = vp.get("member_id")
+                    matched_tx_ref = clean_ref
+                    notes = f"Already recorded (Ref: {clean_ref}). Duplicate prevented."
+                    already_rec_count += 1
+
+                if match_status == "UNMATCHED" and line_amt > 0:
+                    # 1b. Check if any known channel/payment/JE reference (>= 5 chars) appears inside narration with same amount
+                    for ref_key, rec in list(existing_channel_refs.items()) + list(verified_refs.items()) + list(posted_je_refs.items()):
+                        if len(ref_key) >= 5 and ref_key in norm_narration:
+                            rec_amt = float(rec.get("amount") or rec.get("total_debit") or 0.0)
+                            if abs(rec_amt - line_amt) < 0.01:
+                                match_status = "ALREADY_RECONCILED"
+                                matched_member_id = rec.get("member_id") or (detected_member["id"] if detected_member else None)
+                                matched_tx_ref = rec.get("entry_number") or rec.get("transaction_ref") or ref_key
+                                notes = f"Matched existing record by reference '{ref_key}'. Duplicate prevented."
+                                already_rec_count += 1
+                                break
+
+                if match_status == "UNMATCHED" and line_amt > 0 and line_dt is not None:
+                    # 1c. Check transactions by Date (±3 days) + Amount + (Member OR Narration overlap)
+                    for tx in existing_txs:
+                        if str(tx.get("transaction_type") or "").upper() != line_dir:
+                            continue
+                        if abs(float(tx.get("amount") or 0.0) - line_amt) >= 0.01:
+                            continue
+                        tx_dt = _parse_dt(tx.get("transaction_date"))
+                        if tx_dt is None or abs((tx_dt - line_dt).days) > 3:
+                            continue
+                        tx_ch_ref = str(tx.get("channel_reference") or "").strip().upper()
+                        same_member = detected_member is not None and tx.get("member_id") == detected_member["id"]
+                        tx_tokens = _meaningful_tokens(tx.get("narration"))
+                        token_overlap = len(line_tokens & tx_tokens) >= 1
+                        ch_in_narr = bool(tx_ch_ref and len(tx_ch_ref) >= 4 and tx_ch_ref in norm_narration)
+                        if same_member or ch_in_narr or token_overlap:
+                            match_status = "ALREADY_RECONCILED"
+                            matched_member_id = tx.get("member_id")
+                            matched_tx_ref = tx.get("channel_reference") or tx.get("transaction_ref")
+                            notes = f"Already recorded in ledger on {tx_dt} (Ref: {matched_tx_ref}). Duplicate prevented."
+                            already_rec_count += 1
+                            break
+
+                if match_status == "UNMATCHED" and line_amt > 0 and line_dt is not None:
+                    # 1d. Check posted journal_entries by Date (±3 days) + Amount + Narration/Reference overlap (catches GL/SMS/Admin entries)
+                    for je in posted_jes:
+                        je_amt = float(je.get("total_debit") or 0.0)
+                        if abs(je_amt - line_amt) >= 0.01:
+                            continue
+                        je_dt = _parse_dt(je.get("entry_date"))
+                        if je_dt is None or abs((je_dt - line_dt).days) > 3:
+                            continue
+                        je_src = str(je.get("source_reference") or "").strip().upper()
+                        je_tokens = _meaningful_tokens(je.get("narration")) | _meaningful_tokens(je_src)
+                        src_in_narr = bool(je_src and len(je_src) >= 4 and je_src in norm_narration)
+                        # Check for keyword/name overlap (including stem prefix e.g. 'SMS' or 'CHARG')
+                        overlap = len(line_tokens & je_tokens) >= 1 or any(
+                            (len(lt) >= 4 and len(jt) >= 4 and (lt[:4] == jt[:4]))
+                            for lt in line_tokens for jt in je_tokens
+                        )
+                        if src_in_narr or overlap:
+                            match_status = "ALREADY_RECONCILED"
+                            matched_member_id = detected_member["id"] if detected_member else None
+                            matched_tx_ref = je.get("entry_number") or je.get("source_reference")
+                            notes = f"Already posted in GL on {je_dt} ({je.get('entry_number')}: {je.get('source_reference') or ''}). Duplicate prevented."
+                            already_rec_count += 1
+                            break
+
+                if match_status == "UNMATCHED":
+                    if dep_amt > 0:
+                        # 2. Match Level 1: Match against pending manual bank payment receipts
                         for pmp in pending_manual_pmts:
-                            if clean_ref == str(pmp.get("payment_reference") or "").strip().upper() or (
+                            if (clean_ref and clean_ref == str(pmp.get("payment_reference") or "").strip().upper()) or (
                                 abs(float(pmp["amount"]) - dep_amt) < 0.01 and str(pmp.get("payment_date")) == str(t_date)
+                                and (detected_member is None or pmp.get("member_id") == detected_member["id"])
                             ):
                                 match_status = "CONFIRMED_MATCH"
                                 matched_payment_id = pmp["id"]
                                 matched_member_id = pmp["member_id"]
-                                matched_tx_ref = clean_ref
+                                matched_tx_ref = clean_ref or str(pmp.get("payment_reference") or "")
                                 notes = f"Matched pending manual payment receipt #{pmp['id']}."
                                 confirmed_count += 1
                                 break
 
-                    # 3. Match Level 2: Match member code or full name inside narration
-                    if match_status == "UNMATCHED":
-                        matched_m = None
-                        for m in active_members:
-                            m_code = str(m.get("member_code") or "").upper()
-                            first = str(m.get("first_name") or "").upper()
-                            last = str(m.get("last_name") or "").upper()
-
-                            if m_code and m_code in norm_narration:
-                                matched_m = m
-                                break
-                            elif first and last and (first in norm_narration and last in norm_narration):
-                                matched_m = m
-                                break
-
-                        if matched_m:
-                            match_status = "CONFIRMED_MATCH"
-                            matched_member_id = matched_m["id"]
-                            notes = f"Matched cooperator {matched_m['first_name']} {matched_m['last_name']} ({matched_m['member_code']}) in narration."
-                            confirmed_count += 1
-                        else:
-                            # 4. Check for fuzzy suggested matches
-                            candidates = [m for m in active_members if str(m.get("last_name") or "").upper() in norm_narration]
-                            if candidates:
-                                match_status = "SUGGESTED_MATCH"
-                                matched_member_id = candidates[0]["id"]
-                                notes = f"Candidate match on surname: {candidates[0]['first_name']} {candidates[0]['last_name']}."
-                                suggested_count += 1
+                        # 3. Match Level 2: Match member code or full name inside narration
+                        if match_status == "UNMATCHED":
+                            if detected_member:
+                                match_status = "CONFIRMED_MATCH"
+                                matched_member_id = detected_member["id"]
+                                notes = f"Matched cooperator {detected_member['first_name']} {detected_member['last_name']} ({detected_member['member_code']}) in narration."
+                                confirmed_count += 1
                             else:
-                                unmatched_count += 1
-                else:
-                    # Debits (bank charges, disbursements)
-                    match_status = "DEBIT_OUTFLOW"
+                                # 4. Check for fuzzy suggested matches
+                                candidates = [m for m in active_members if str(m.get("last_name") or "").upper() and str(m.get("last_name") or "").upper() in norm_narration]
+                                if candidates:
+                                    match_status = "SUGGESTED_MATCH"
+                                    matched_member_id = candidates[0]["id"]
+                                    notes = f"Candidate match on surname: {candidates[0]['first_name']} {candidates[0]['last_name']}."
+                                    suggested_count += 1
+                                else:
+                                    unmatched_count += 1
+                    else:
+                        # Debits (bank charges, WHT, disbursements) not already in GL
+                        match_status = "DEBIT_OUTFLOW"
+                        unmatched_count += 1
 
                 cursor.execute("""
                     INSERT INTO bank_statement_lines (
@@ -14246,14 +14345,17 @@ class WealthbridgeDB:
     def approve_statement_match(
         self,
         line_id: int,
-        member_id: int,
+        member_id: Optional[int] = None,
         officer_id: Optional[int] = 1,
-        notes: Optional[str] = None
+        notes: Optional[str] = None,
+        is_administrative: bool = False,
+        admin_gl_code: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Approves a confirmed or suggested statement line match.
-        Allocates the deposit to the member via statutory Priority Waterfall,
-        marks the statement line RECONCILED, and avoids double-entry if previously verified.
+        Approves a statement line match:
+        - If is_administrative=True: posts a balanced GL entry (Credit or Debit) against admin_gl_code.
+        - Otherwise: allocates the deposit to the member via statutory Priority Waterfall.
+        Marks the statement line RECONCILED and avoids double-entry if previously verified.
         """
         officer_id = self._clean_officer_id(officer_id)
         conn = self.get_connection()
@@ -14267,30 +14369,68 @@ class WealthbridgeDB:
             if line["match_status"] in ("ALREADY_RECONCILED", "RECONCILED"):
                 raise ValueError(f"Statement line is already {line['match_status']}.")
 
-            amount = float(line["deposit_amount"])
-            if amount <= 0:
-                raise ValueError("Cannot allocate zero or negative deposit.")
-
-            ref = line["reference"] or f"STMT-DEP-{line['id']}"
+            dep_amt = float(line.get("deposit_amount") or 0.0)
+            wth_amt = float(line.get("withdrawal_amount") or 0.0)
             t_date = str(line["transaction_date"])
 
-            # 1. Distribute remittance to member via Priority Waterfall
+            if is_administrative:
+                if not admin_gl_code:
+                    raise ValueError("Administrative / GL account code is required.")
+                if dep_amt > 0:
+                    ttype = "CREDIT"
+                    amount = dep_amt
+                    default_ref = f"STMT-GL-CR-{line['id']}"
+                elif wth_amt > 0:
+                    ttype = "DEBIT"
+                    amount = wth_amt
+                    default_ref = f"STMT-GL-DR-{line['id']}"
+                else:
+                    raise ValueError("Statement line has zero amount.")
+                ref = (line.get("reference") or "").strip() or default_ref
+            else:
+                if not member_id:
+                    raise ValueError("Member ID is required for member allocation.")
+                if dep_amt <= 0:
+                    raise ValueError("Cannot allocate zero or debit line to member waterfall. Use Administrative / GL matching for debit lines.")
+                amount = dep_amt
+                ref = (line.get("reference") or "").strip() or f"STMT-DEP-{line['id']}"
+
+            # 1. Post to GL / Member Ledger
             cursor.close()
             conn.close()
 
-            dist_res = self.distribute_payment_by_advice(
-                member_id=member_id,
-                amount_paid=amount,
-                payment_method="BANK_TRANSFER",
-                payment_ref=ref,
-                narration=f"Bank statement remittance ({ref}): {line['narration'][:50]}",
-                payment_date=t_date
-            )
+            if is_administrative:
+                dist_res = self.process_simplified_remittance(
+                    member_id=None,
+                    source="Polaris Bank Limited",
+                    transaction_type=ttype,
+                    payment_date=t_date,
+                    total_amount=amount,
+                    payment_ref=ref,
+                    narration=(notes or line["narration"] or f"Bank statement GL {ttype}")[:200],
+                    allocations={},
+                    officer_id=officer_id,
+                    is_administrative=True,
+                    admin_gl_code=admin_gl_code
+                )
+            else:
+                dist_res = self.distribute_payment_by_advice(
+                    member_id=member_id,
+                    amount_paid=amount,
+                    payment_method="BANK_TRANSFER",
+                    payment_ref=ref,
+                    narration=f"Bank statement remittance ({ref}): {line['narration'][:50]}",
+                    payment_date=t_date
+                )
 
             # 2. Update statement line and statement counter
             conn = self.get_connection()
             cursor = conn.cursor(dictionary=True)
 
+            rec_note = notes or (
+                f"Posted to Administrative GL {admin_gl_code} ({ttype})." if is_administrative
+                else "Reconciled and allocated via statement match."
+            )
             cursor.execute("""
                 UPDATE bank_statement_lines
                 SET match_status = 'RECONCILED',
@@ -14301,9 +14441,11 @@ class WealthbridgeDB:
                     reconciled_at = NOW()
                 WHERE id = %s;
             """, (
-                member_id, ref,
-                notes or f"Reconciled and allocated via statement match.",
-                officer_id or 1, line_id
+                None if is_administrative else member_id,
+                ref,
+                rec_note,
+                officer_id or 1,
+                line_id
             ))
 
             # If there was a pending manual payment receipt, mark it verified
@@ -14324,6 +14466,7 @@ class WealthbridgeDB:
 
             conn.commit()
 
+            target_desc = f"Administrative GL {admin_gl_code}" if is_administrative else f"Member #{member_id}"
             self.log_audit_event(
                 user_id=officer_id or 1,
                 actor_name="Treasury Operations",
@@ -14332,17 +14475,112 @@ class WealthbridgeDB:
                 resource_type="BANK_STATEMENT_LINE",
                 resource_id=str(line_id),
                 details_before={"match_status": line["match_status"]},
-                details_after={"match_status": "RECONCILED", "member_id": member_id, "amount": amount},
-                summary=f"Reconciled statement line #{line_id} (Ref: {ref}) to Member #{member_id} for NGN {amount:,.2f}."
+                details_after={
+                    "match_status": "RECONCILED",
+                    "member_id": None if is_administrative else member_id,
+                    "is_administrative": is_administrative,
+                    "admin_gl_code": admin_gl_code,
+                    "amount": amount
+                },
+                summary=f"Reconciled statement line #{line_id} (Ref: {ref}) to {target_desc} for NGN {amount:,.2f}."
             )
 
             return {
                 "status": "success",
                 "line_id": line_id,
-                "member_id": member_id,
+                "member_id": None if is_administrative else member_id,
+                "is_administrative": is_administrative,
+                "admin_gl_code": admin_gl_code,
                 "amount": amount,
                 "distribution": dist_res
             }
+        finally:
+            cursor.close()
+            conn.close()
+
+    def purge_statement_line(
+        self,
+        line_id: int,
+        officer_id: Optional[int] = 1,
+        comment: str = ""
+    ) -> Dict[str, Any]:
+        """
+        Purges a single bank statement line with a mandatory audit comment and recalculates statement totals.
+        Blocks purging lines already posted by this statement (RECONCILED / BOOKED_TO_SUSPENSE).
+        """
+        clean_comment = str(comment or "").strip()
+        if len(clean_comment) < 3:
+            raise ValueError("Please provide a brief comment/reason (at least 3 characters) to purge this statement line.")
+
+        officer_id = self._clean_officer_id(officer_id)
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT * FROM bank_statement_lines WHERE id = %s;", (line_id,))
+            line = cursor.fetchone()
+            if not line:
+                raise ValueError("Statement line not found.")
+
+            if line["match_status"] in ("RECONCILED", "BOOKED_TO_SUSPENSE"):
+                raise ValueError(f"Cannot purge line with status '{line['match_status']}' because it is already posted to the ledger.")
+
+            stmt_id = line["statement_id"]
+            cursor.execute("DELETE FROM bank_statement_lines WHERE id = %s;", (line_id,))
+
+            cursor.execute("""
+                SELECT
+                    COUNT(*) AS total_lines,
+                    COALESCE(SUM(deposit_amount), 0) AS total_credits,
+                    COALESCE(SUM(withdrawal_amount), 0) AS total_debits,
+                    COUNT(*) FILTER (WHERE match_status IN ('ALREADY_RECONCILED', 'RECONCILED')) AS reconciled_cnt
+                FROM bank_statement_lines
+                WHERE statement_id = %s;
+            """, (stmt_id,))
+            stats = cursor.fetchone()
+            tot_lines = int(stats["total_lines"] or 0)
+            rec_cnt = int(stats["reconciled_cnt"] or 0)
+            unrec_cnt = max(0, tot_lines - rec_cnt)
+
+            cursor.execute("""
+                UPDATE bank_statements
+                SET total_transactions = %s,
+                    total_credits = %s,
+                    total_debits = %s,
+                    reconciled_count = %s,
+                    unreconciled_count = %s,
+                    updated_at = NOW()
+                WHERE id = %s;
+            """, (
+                tot_lines,
+                stats["total_credits"],
+                stats["total_debits"],
+                rec_cnt,
+                unrec_cnt,
+                stmt_id
+            ))
+
+            conn.commit()
+
+            self.log_audit_event(
+                user_id=officer_id or 1,
+                actor_name="Treasury Operations",
+                actor_role="EXECUTIVE",
+                action="BANK_STATEMENT_LINE_PURGED",
+                resource_type="BANK_STATEMENT_LINE",
+                resource_id=str(line_id),
+                details_before={
+                    "statement_id": stmt_id,
+                    "transaction_date": str(line.get("transaction_date")),
+                    "narration": line.get("narration"),
+                    "deposit_amount": float(line.get("deposit_amount") or 0),
+                    "withdrawal_amount": float(line.get("withdrawal_amount") or 0),
+                    "match_status": line.get("match_status")
+                },
+                details_after={"purged": True, "comment": clean_comment},
+                summary=f"Purged statement line #{line_id} ({line.get('narration', '')[:50]}): {clean_comment}"
+            )
+
+            return {"status": "success", "line_id": line_id, "statement_id": stmt_id, "comment": clean_comment}
         finally:
             cursor.close()
             conn.close()

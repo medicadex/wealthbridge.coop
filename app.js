@@ -3538,10 +3538,15 @@ function renderStatementLinesTable() {
           <span>🛡️</span><span>Verified Receipt &bull; Duplicate Prevented</span>
         </span>
         <div class="text-[10px] text-slate-600 font-medium mt-0.5">
-          ${line.matched_cooperator_name || 'Member'} (${line.matched_cooperator_code || ''})
+          ${line.matched_cooperator_name ? `${line.matched_cooperator_name} (${line.matched_cooperator_code || ''})` : (line.reconciliation_notes || 'Already recorded in ledger')}
         </div>
       `;
-      actionBtn = `<span class="text-[10px] text-slate-400 font-mono italic">Safe &amp; Protected</span>`;
+      actionBtn = `
+        <div class="flex items-center gap-1.5 justify-end">
+          <span class="text-[10px] text-slate-400 font-mono italic">Safe &amp; Protected</span>
+          <button onclick="purgeStatementLineWithComment(${line.id})" title="Purge line with comment" class="px-2 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold text-[10px] transition">🗑️</button>
+        </div>
+      `;
     } else if (status === "CONFIRMED_MATCH") {
       statusBadge = `
         <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-100 text-blue-900 border border-blue-200">
@@ -3552,9 +3557,12 @@ function renderStatementLinesTable() {
         </div>
       `;
       actionBtn = `
-        <button onclick="approveStatementLineFast(${line.id}, ${line.matched_member_id})" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] transition shadow-sm active:scale-95">
-          ✅ 1-Click Reconcile
-        </button>
+        <div class="flex items-center gap-1 justify-end">
+          <button onclick="approveStatementLineFast(${line.id}, ${line.matched_member_id})" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] transition shadow-sm active:scale-95">
+            ✅ 1-Click Reconcile
+          </button>
+          <button onclick="purgeStatementLineWithComment(${line.id})" title="Purge line with comment" class="px-2 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold text-[10px] transition">🗑️</button>
+        </div>
       `;
     } else if (status === "SUGGESTED_MATCH") {
       statusBadge = `
@@ -3566,9 +3574,12 @@ function renderStatementLinesTable() {
         </div>
       `;
       actionBtn = `
-        <button onclick="openMatchStatementLineModal(${line.id})" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10px] transition shadow-sm active:scale-95">
-          🔍 Review &amp; Match
-        </button>
+        <div class="flex items-center gap-1 justify-end">
+          <button onclick="openMatchStatementLineModal(${line.id})" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10px] transition shadow-sm active:scale-95">
+            🔍 Review &amp; Match
+          </button>
+          <button onclick="purgeStatementLineWithComment(${line.id})" title="Purge line with comment" class="px-2 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold text-[10px] transition">🗑️</button>
+        </div>
       `;
     } else if (status === "UNMATCHED") {
       statusBadge = `
@@ -3584,6 +3595,21 @@ function renderStatementLinesTable() {
           <button onclick="openMatchStatementLineModal(${line.id})" class="px-2.5 py-1 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-[10px] transition">
             👤 Match
           </button>
+          <button onclick="purgeStatementLineWithComment(${line.id})" title="Purge line with comment" class="px-2 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold text-[10px] transition">🗑️</button>
+        </div>
+      `;
+    } else if (status === "DEBIT_OUTFLOW") {
+      statusBadge = `
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-slate-200 text-slate-800 border border-slate-300">
+          <span>🔴</span><span>Debit / Bank Charge</span>
+        </span>
+      `;
+      actionBtn = `
+        <div class="flex items-center gap-1 justify-end">
+          <button onclick="openMatchStatementLineModal(${line.id})" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] transition shadow-sm">
+            🏛️ Match GL
+          </button>
+          <button onclick="purgeStatementLineWithComment(${line.id})" title="Purge line with comment" class="px-2 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold text-[10px] transition">🗑️</button>
         </div>
       `;
     } else if (status === "BOOKED_TO_SUSPENSE") {
@@ -3660,7 +3686,76 @@ async function bookLineToSuspenseFast(lineId) {
 }
 window.bookLineToSuspenseFast = bookLineToSuspenseFast;
 
-function openMatchStatementLineModal(lineId) {
+async function purgeStatementLineWithComment(lineId) {
+  const comment = prompt("Enter a reason/comment for purging this statement row (recorded in Audit Log):");
+  if (comment === null) return;
+  const cleanComment = comment.trim();
+  if (cleanComment.length < 3) {
+    alert("Please enter a comment of at least 3 characters.");
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE_URL}/treasury/bank-statements/lines/${lineId}/purge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ comment: cleanComment })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to purge statement line.");
+    if (cachedActiveStatement) {
+      await loadSelectedStatement(cachedActiveStatement.id);
+    }
+  } catch (err) {
+    alert(`⚠️ Purge Error: ${err.message}`);
+  }
+}
+window.purgeStatementLineWithComment = purgeStatementLineWithComment;
+
+async function loadStatementMatchGlAccounts() {
+  const glSelect = document.getElementById("match-line-gl-select");
+  if (!glSelect) return;
+  if (!window._cachedCoaAccounts) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/accounting/chart-of-accounts`);
+      const data = await res.json();
+      if (res.ok) window._cachedCoaAccounts = data.data || data.accounts || [];
+    } catch (e) {
+      console.warn("Failed to load COA accounts:", e);
+    }
+  }
+  const accounts = (window._cachedCoaAccounts || []).filter(a => a.account_code !== "1010");
+  glSelect.innerHTML = '<option value="">Select Administrative / GL Account...</option>' +
+    accounts.map(a => `<option value="${a.account_code}">${a.account_code} — ${a.account_name} (${a.account_type})</option>`).join("");
+}
+
+function setStatementMatchMode(mode) {
+  const modeInput = document.getElementById("match-line-mode");
+  const btnMember = document.getElementById("btn-match-mode-member");
+  const btnAdmin = document.getElementById("btn-match-mode-admin");
+  const memberGrp = document.getElementById("match-line-member-group");
+  const glGrp = document.getElementById("match-line-gl-group");
+  const memberInfo = document.getElementById("match-line-member-info");
+  const glInfo = document.getElementById("match-line-gl-info");
+
+  if (modeInput) modeInput.value = mode;
+  const isAdmin = mode === "ADMIN";
+  if (memberGrp) memberGrp.classList.toggle("hidden", isAdmin);
+  if (memberInfo) memberInfo.classList.toggle("hidden", isAdmin);
+  if (glGrp) glGrp.classList.toggle("hidden", !isAdmin);
+  if (glInfo) glInfo.classList.toggle("hidden", !isAdmin);
+
+  if (btnMember && btnAdmin) {
+    btnMember.className = !isAdmin
+      ? "p-2.5 rounded-xl border-2 border-blue-600 bg-blue-50 text-blue-950 font-bold text-xs transition"
+      : "p-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 font-bold text-xs transition";
+    btnAdmin.className = isAdmin
+      ? "p-2.5 rounded-xl border-2 border-indigo-600 bg-indigo-50 text-indigo-950 font-bold text-xs transition"
+      : "p-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 font-bold text-xs transition";
+  }
+}
+window.setStatementMatchMode = setStatementMatchMode;
+
+async function openMatchStatementLineModal(lineId) {
   const line = (cachedActiveStatementLines || []).find(l => l.id === lineId);
   if (!line) return;
 
@@ -3671,12 +3766,21 @@ function openMatchStatementLineModal(lineId) {
   const amtEl = document.getElementById("match-line-amount");
   const narrEl = document.getElementById("match-line-narration");
   const select = document.getElementById("match-line-member-select");
+  const notesInput = document.getElementById("match-line-notes");
 
   if (!modal) return;
   idInput.value = line.id;
+  if (notesInput) notesInput.value = "";
+  const dep = Number((line.deposit_amount !== undefined ? line.deposit_amount : line.credit_amount) || 0);
+  const wth = Number((line.withdrawal_amount !== undefined ? line.withdrawal_amount : line.debit_amount) || 0);
+  const isDebitLine = dep <= 0 && wth > 0;
+
   if (dateEl) dateEl.textContent = line.transaction_date;
-  if (refEl) refEl.textContent = line.reference_number || "--";
-  if (amtEl) amtEl.textContent = formatNaira((line.deposit_amount !== undefined ? line.deposit_amount : line.credit_amount) || 0);
+  if (refEl) refEl.textContent = line.reference_number || line.reference || "--";
+  if (amtEl) {
+    amtEl.textContent = isDebitLine ? `- ${formatNaira(wth)} (DEBIT)` : formatNaira(dep);
+    amtEl.className = isDebitLine ? "text-base font-black text-rose-700 font-mono" : "text-base font-black text-emerald-800 font-mono";
+  }
   if (narrEl) narrEl.textContent = line.narration;
 
   if (select) {
@@ -3686,6 +3790,9 @@ function openMatchStatementLineModal(lineId) {
         return `<option value="${m.id}" ${isSelected}>${m.first_name} ${m.last_name} (${m.member_code})</option>`;
       }).join("");
   }
+
+  await loadStatementMatchGlAccounts();
+  setStatementMatchMode(isDebitLine ? "ADMIN" : "MEMBER");
 
   modal.classList.remove("hidden");
 }
@@ -3700,30 +3807,40 @@ window.closeMatchStatementLineModal = closeMatchStatementLineModal;
 async function handleApproveStatementMatchSubmit(e) {
   e.preventDefault();
   const lineId = parseInt(document.getElementById("match-line-id").value);
-  const memberId = parseInt(document.getElementById("match-line-member-select").value);
+  const mode = (document.getElementById("match-line-mode") || {}).value || "MEMBER";
+  const isAdmin = mode === "ADMIN";
+  const memberId = parseInt((document.getElementById("match-line-member-select") || {}).value || "0");
+  const glCode = (document.getElementById("match-line-gl-select") || {}).value || "";
   const notes = document.getElementById("match-line-notes").value.trim();
   const btn = document.getElementById("btn-confirm-match-line");
 
-  if (!memberId) {
+  if (!isAdmin && !memberId) {
     alert("Select a member for this payment.");
+    return;
+  }
+  if (isAdmin && !glCode) {
+    alert("Select an Administrative / GL Account.");
     return;
   }
 
   if (btn) {
     btn.disabled = true;
-    btn.innerHTML = `<span>↻</span><span>Distributing Funds...</span>`;
+    btn.innerHTML = `<span>↻</span><span>${isAdmin ? "Posting to GL..." : "Distributing Funds..."}</span>`;
   }
 
   try {
+    const payload = isAdmin
+      ? { is_administrative: true, admin_gl_code: glCode, notes: notes }
+      : { member_id: memberId, is_administrative: false, notes: notes };
     const res = await fetch(`${API_BASE_URL}/treasury/bank-statements/lines/${lineId}/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ member_id: memberId, notes: notes })
+      body: JSON.stringify(payload)
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Approval failed.");
     closeMatchStatementLineModal();
-    alert("✅ Payment recorded and member accounts updated.");
+    alert(isAdmin ? `✅ Posted statement line to GL ${glCode}!` : "✅ Payment recorded and member accounts updated.");
     if (cachedActiveStatement) {
       await loadSelectedStatement(cachedActiveStatement.id);
     }

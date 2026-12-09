@@ -4832,8 +4832,13 @@ def get_member_dividend_history(
 from statement_parser import UniversalStatementParser
 
 class ApproveStatementLineMatchRequest(BaseModel):
-    member_id: int = Field(..., description="Cooperator to credit this deposit to")
+    member_id: Optional[int] = Field(None, description="Cooperator to credit this deposit to")
+    is_administrative: bool = Field(False, description="True if matching directly to an Administrative / GL account")
+    admin_gl_code: Optional[str] = Field(None, description="Chart of Accounts GL code when is_administrative is True")
     notes: Optional[str] = Field(None, description="Reconciliation notes")
+
+class PurgeStatementLineRequest(BaseModel):
+    comment: str = Field(..., min_length=3, description="Mandatory audit comment explaining why this statement line is being purged")
 
 class BookToSuspenseRequest(BaseModel):
     notes: Optional[str] = Field(None, description="Notes on why deposit is unallocated")
@@ -4980,9 +4985,33 @@ def approve_statement_match(
             line_id=line_id,
             member_id=payload.member_id,
             officer_id=user.get("id") or 1,
-            notes=payload.notes
+            notes=payload.notes,
+            is_administrative=payload.is_administrative,
+            admin_gl_code=payload.admin_gl_code
         )
-        return {"status": "success", "message": "Statement line reconciled and credited to member.", "data": res}
+        msg = "Statement line posted to Administrative GL." if payload.is_administrative else "Statement line reconciled and credited to member."
+        return {"status": "success", "message": msg, "data": res}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/treasury/bank-statements/lines/{line_id}/purge")
+def purge_statement_line_endpoint(
+    line_id: int,
+    payload: PurgeStatementLineRequest,
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Purges a single unreconciled/duplicate statement line with a mandatory audit comment."""
+    if not (user.get("is_executive") or "manage_accounting" in user.get("permissions", []) or "SUPER_ADMIN" in user.get("roles", [])):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive clearance required.")
+    try:
+        res = db.purge_statement_line(
+            line_id=line_id,
+            officer_id=user.get("id") or 1,
+            comment=payload.comment
+        )
+        return {"status": "success", "message": "Statement line purged with audit comment.", "data": res}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
