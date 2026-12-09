@@ -863,6 +863,7 @@ class ProcessSimplifiedRemittanceRequest(BaseModel):
     idempotency_key: Optional[str] = Field(default=None, description="Client-generated idempotency key to prevent duplicate posting")
     apply_bank_charges: bool = Field(default=False, description="Bill statutory bank charges (CAMF, Stamp Duty, VAT, NIP) to member (GL 1035 / 4018)")
     loan_id: Optional[int] = Field(default=None, description="Specific APPROVED loan ID to disburse for LOAN_DISBURSEMENT")
+    suspense_deposit_id: Optional[int] = Field(default=None, description="Optional floating_suspense_deposits ID when clearing GL 2040")
 
 class ModifyRemittanceRequest(BaseModel):
     member_id: int = Field(..., description="Cooperator member ID")
@@ -3804,7 +3805,8 @@ def process_simplified_remittance_endpoint(payload: ProcessSimplifiedRemittanceR
             transfer_dest_account=payload.transfer_dest_account,
             idempotency_key=payload.idempotency_key,
             apply_bank_charges=payload.apply_bank_charges,
-            loan_id=payload.loan_id
+            loan_id=payload.loan_id,
+            suspense_deposit_id=payload.suspense_deposit_id
         )
         return res
     except ValueError as ve:

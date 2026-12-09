@@ -13464,12 +13464,17 @@ function handleRemittanceChannelOrModeChange() {
   const adminGlBox = document.getElementById("remit-admin-gl-box");
   const debitCatBox = document.getElementById("remit-debit-category-box");
   const internalBox = document.getElementById("remit-internal-transfer-box");
+  const suspensePickerBox = document.getElementById("remit-suspense-picker-box");
   const memberBox = document.getElementById("remit-member-box");
   const memberSel = document.getElementById("remit-member");
   const adviceContainer = document.getElementById("remit-advice-container");
 
   if (adminGlBox) adminGlBox.classList.toggle("hidden", !isAdmin);
   if (internalBox) internalBox.classList.toggle("hidden", !isInternal);
+  if (suspensePickerBox) suspensePickerBox.classList.toggle("hidden", !isSuspenseClearing);
+  if (isSuspenseClearing) {
+    loadRemitSuspenseOptions();
+  }
   if (debitCatBox) debitCatBox.classList.toggle("hidden", isInternal || isAdmin || type !== "DEBIT");
   if (memberBox) memberBox.classList.toggle("hidden", !needsMember);
   if (memberSel) memberSel.required = needsMember;
@@ -13797,6 +13802,74 @@ function recalculateRemittanceBalance() {
 }
 window.recalculateRemittanceBalance = recalculateRemittanceBalance;
 
+async function loadRemitSuspenseOptions() {
+  const sel = document.getElementById("remit-suspense-select");
+  const countEl = document.getElementById("remit-suspense-match-count");
+  if (!sel) return;
+  const targetDate = (document.getElementById("remit-date")?.value || "").trim();
+  sel.innerHTML = '<option value="">Loading floating suspense deposits...</option>';
+  try {
+    const res = await fetch(`${API_BASE_URL}/treasury/floating-suspense?status=FLOATING`, { headers: getAuthHeaders() });
+    const data = await res.json();
+    const allItems = (res.ok ? (data.data || []) : []).filter(d => d.status === "FLOATING");
+    window._cachedRemitSuspenseItems = allItems;
+
+    const exactMatches = targetDate
+      ? allItems.filter(d => String(d.deposit_date || "").slice(0, 10) === targetDate)
+      : allItems;
+    const otherItems = targetDate
+      ? allItems.filter(d => String(d.deposit_date || "").slice(0, 10) !== targetDate)
+      : [];
+
+    if (countEl) {
+      countEl.textContent = targetDate
+        ? `${exactMatches.length} on ${targetDate} (${allItems.length} total)`
+        : `${allItems.length} floating`;
+    }
+
+    if (allItems.length === 0) {
+      sel.innerHTML = '<option value="">No floating deposits in GL 2040 Suspense</option>';
+      return;
+    }
+
+    const fmtOpt = (d) => `<option value="${d.id}">${d.deposit_date || "--"} • ${formatNaira(d.amount)} • ${d.reference_number || "SUSP-" + d.id} — ${String(d.narration || "").slice(0, 55)}</option>`;
+    let html = '<option value="">Select Suspense Transaction...</option>';
+    if (exactMatches.length > 0) {
+      html += `<optgroup label="Matching Date (${targetDate || 'All'})">` + exactMatches.map(fmtOpt).join("") + "</optgroup>";
+    } else if (targetDate) {
+      html += `<option value="" disabled>No floating deposits on ${targetDate} — showing other dates below</option>`;
+    }
+    if (otherItems.length > 0) {
+      html += `<optgroup label="Other Dates in Suspense">` + otherItems.map(fmtOpt).join("") + "</optgroup>";
+    }
+    sel.innerHTML = html;
+  } catch (e) {
+    sel.innerHTML = `<option value="">Error loading suspense: ${e.message}</option>`;
+  }
+}
+window.loadRemitSuspenseOptions = loadRemitSuspenseOptions;
+
+function handleRemitSuspenseSelection() {
+  const sel = document.getElementById("remit-suspense-select");
+  if (!sel || !sel.value) return;
+  const item = (window._cachedRemitSuspenseItems || []).find(d => String(d.id) === String(sel.value));
+  if (!item) return;
+
+  const amtEl = document.getElementById("remit-total-amount");
+  const refEl = document.getElementById("remit-reference");
+  const narrEl = document.getElementById("remit-narration");
+  const dateEl = document.getElementById("remit-date");
+
+  if (dateEl && item.deposit_date && !dateEl.value) dateEl.value = String(item.deposit_date).slice(0, 10);
+  if (amtEl) {
+    amtEl.value = parseFloat(item.amount || 0).toFixed(2);
+    amtEl.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  if (refEl) refEl.value = item.reference_number || item.reference || `SUSP-${item.id}`;
+  if (narrEl) narrEl.value = item.narration || `Cleared from GL 2040 Suspense (${item.reference_number || item.id})`;
+}
+window.handleRemitSuspenseSelection = handleRemitSuspenseSelection;
+
 async function handleSimplifiedRemittanceSubmit(e) {
   e.preventDefault();
   const submitBtn = document.getElementById("btn-submit-simplified-remittance");
@@ -13834,6 +13907,14 @@ async function handleSimplifiedRemittanceSubmit(e) {
   const transferDest = (isInternal && document.getElementById("remit-transfer-dest"))
     ? document.getElementById("remit-transfer-dest").value
     : null;
+
+  const suspenseDepositId = (source === "SUSPENSE_2040" && document.getElementById("remit-suspense-select")?.value)
+    ? parseInt(document.getElementById("remit-suspense-select").value, 10)
+    : null;
+  if (source === "SUSPENSE_2040" && (window._cachedRemitSuspenseItems || []).length > 0 && !suspenseDepositId && !isModify) {
+    alert("Please select a Suspense transaction from the dropdown to link and clear GL 2040.");
+    return;
+  }
 
   if (needsMember && !memberId) {
     alert("Please select a member.");
@@ -13907,6 +13988,7 @@ async function handleSimplifiedRemittanceSubmit(e) {
           narration: narration,
           allocations: allocations,
           linked_payment_id: linkedPaymentId,
+          suspense_deposit_id: suspenseDepositId,
           debit_category: debitCategory,
           loan_id: loanId,
           is_administrative: isAdmin,
