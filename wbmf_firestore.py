@@ -421,19 +421,14 @@ class WealthbridgeFirestoreDB(
                     raise ValueError("This executive account is disabled.")
                 if not verify_password(password, au.get("password_hash")):
                     raise ValueError("Incorrect password. Please verify your credentials.")
+                ctx = self.get_member_authorization_context(f"admin-{au['id']}") or {}
                 return {
                     "token": None,
                     "user": {
-                        "id": f"admin-{au['id']}",
-                        "admin_id": au["id"],
+                        **ctx,
                         "username": au["username"],
                         "role": au.get("role", "SUPER_ADMIN"),
-                        "member_code": "ADMIN",
-                        "full_name": au.get("full_name", "Executive Officer"),
-                        "email": au.get("email"),
                         "must_change_password": bool(au.get("must_change_password", False)),
-                        "is_executive": True,
-                        "permissions": au.get("permissions") or [],
                     },
                 }
 
@@ -452,20 +447,14 @@ class WealthbridgeFirestoreDB(
             raise ValueError("Incorrect password. Please verify your credentials.")
 
         is_default = bool(password in ("Wealthbridge@2026", "Pass123*") or member.get("must_change_password", False))
+        ctx = self.get_member_authorization_context(member["id"]) or {}
         return {
             "token": None,
             "user": {
-                "id": member["id"],
-                "member_code": member["member_code"],
-                "first_name": member.get("first_name"),
-                "last_name": member.get("last_name"),
-                "full_name": f"{member.get('first_name', '')} {member.get('last_name', '')}".strip(),
-                "email": member.get("email"),
-                "phone": member.get("phone"),
+                **ctx,
                 "contribution_tier": member.get("contribution_tier", "STANDARD"),
-                "membership_status": member.get("status"),
+                "phone": member.get("phone"),
                 "must_change_password": is_default,
-                "is_executive": False,
             },
         }
 
@@ -607,38 +596,117 @@ class WealthbridgeFirestoreDB(
         return self.fs.query_eq("loans", "member_id", member_id, limit=100)
 
     def get_member_authorization_context(self, member_id: Any) -> Optional[Dict[str, Any]]:
+        from wbmf_db import ROLE_PERMISSIONS, ROLE_DESK_MAP
         if isinstance(member_id, str) and member_id.startswith("admin-"):
             aid = member_id.split("-", 1)[1]
             au = self.fs.get_doc("admin_users", aid)
             if not au or not au.get("is_active", True):
                 return None
+            raw_role = str(au.get("role") or "SUPER_ADMIN").upper()
+            is_super = raw_role in ("SUPER_ADMIN", "TECHNOLOGY_SYSTEMS_LEAD")
+            admin_roles = (
+                [
+                    "SUPER_ADMIN", "PRESIDENT", "GENERAL_SECRETARY",
+                    "FINANCIAL_SECRETARY", "TREASURER",
+                    "TECHNOLOGY_SYSTEMS_LEAD", "LEGAL_COMPLIANCE_LEAD",
+                ]
+                if is_super
+                else [raw_role]
+            )
+            perms_set = set()
+            for r_name in admin_roles:
+                perms_set.update(ROLE_PERMISSIONS.get(r_name, []))
+            custom_perms = au.get("permissions") or []
+            if isinstance(custom_perms, str):
+                custom_perms = json.loads(custom_perms)
+            for cp in custom_perms:
+                perms_set.add(cp)
+            if raw_role in ("SUPER_ADMIN", "PRESIDENT"):
+                perms_set.add("manage_admin_users")
+                perms_set.add("manage_officers")
+
+            linked_member = None
+            if au.get("linked_member_id"):
+                lm = self.fs.get_doc("members", str(au["linked_member_id"]))
+                if lm:
+                    linked_member = {
+                        "id": lm.get("id"),
+                        "member_code": lm.get("member_code"),
+                        "first_name": lm.get("first_name"),
+                        "last_name": lm.get("last_name"),
+                        "email": lm.get("email"),
+                        "status": lm.get("status"),
+                    }
+
+            authorized_desks = list(ROLE_DESK_MAP.get(raw_role, ["governance"]))
+            for cp in custom_perms:
+                if isinstance(cp, str) and cp.startswith("desk:"):
+                    d_name = cp.split(":", 1)[1]
+                    if d_name not in authorized_desks:
+                        authorized_desks.append(d_name)
+
+            fn_parts = (au.get("full_name") or "").split()
             return {
                 "id": f"admin-{au['id']}",
                 "admin_id": au["id"],
-                "username": au["username"],
+                "username": au.get("username"),
                 "member_code": "ADMIN",
                 "email": au.get("email"),
+                "first_name": fn_parts[0] if fn_parts else "Executive",
+                "last_name": " ".join(fn_parts[1:]) if len(fn_parts) > 1 else "Officer",
                 "full_name": au.get("full_name"),
                 "membership_status": "SYSTEM_ADMINISTRATOR",
+                "is_admin_only": True,
+                "primary_role": raw_role,
                 "must_change_password": bool(au.get("must_change_password", False)),
                 "is_executive": True,
-                "roles": [au.get("role", "SUPER_ADMIN")],
-                "permissions": au.get("permissions") or [],
+                "roles": sorted(set(admin_roles)),
+                "authorized_desks": authorized_desks,
+                "linked_member": linked_member,
+                "permissions": sorted(perms_set),
             }
+
         m = self.fs.get_doc("members", str(member_id))
         if not m:
             return None
+        role_docs = {str(r.get("id")): r for r in self.fs.list_collection("roles", page_size=100)}
+        raw_roles = m.get("roles") or ["MEMBER"]
+        norm_roles = []
+        perms_set = set(ROLE_PERMISSIONS.get("MEMBER", []))
+        auth_desks: List[str] = []
+        for rr in raw_roles:
+            rr_str = str(rr)
+            if rr_str.isdigit() and rr_str in role_docs:
+                rname = str(role_docs[rr_str].get("role_name") or "MEMBER").upper()
+            else:
+                rname = rr_str.upper()
+            norm_roles.append(rname)
+            perms_set.update(ROLE_PERMISSIONS.get(rname, []))
+            for cp in (role_docs.get(rr_str, {}).get("permissions") or []):
+                perms_set.add(cp)
+            for dk in ROLE_DESK_MAP.get(rname, []):
+                if dk not in auth_desks:
+                    auth_desks.append(dk)
+        if "MEMBER" not in norm_roles:
+            norm_roles.append("MEMBER")
+        exec_roles = [r for r in norm_roles if r != "MEMBER"]
+        primary_role = exec_roles[0] if exec_roles else "MEMBER"
         return {
             "id": m["id"],
             "member_code": m.get("member_code", ""),
             "email": m.get("email"),
             "first_name": m.get("first_name"),
             "last_name": m.get("last_name"),
+            "full_name": f"{m.get('first_name', '')} {m.get('last_name', '')}".strip(),
             "membership_status": m.get("status"),
             "must_change_password": bool(m.get("must_change_password", False)),
-            "is_executive": False,
-            "roles": m.get("roles") or ["MEMBER"],
-            "permissions": m.get("permissions") or (["view_marketplace", "view_own_statement", "apply_loan"] if m.get("status") == "ACTIVE" else []),
+            "is_executive": bool(exec_roles),
+            "is_admin_only": False,
+            "primary_role": primary_role,
+            "authorized_desks": auth_desks,
+            "executive_portfolio": None,
+            "roles": sorted(set(norm_roles)),
+            "permissions": sorted(perms_set) if m.get("status") == "ACTIVE" else [],
         }
 
     def change_password(self, member_id: Any, old_password: str, new_password: str) -> Dict[str, Any]:
