@@ -364,8 +364,91 @@ class FirestoreTreasuryMixin:
         fee = 50.0 if amt > 0 else 0.0
         return {"principal": amt, "bank_charge": fee, "total_debit": amt + fee}
 
-    def record_squad_webhook_credit(self, member_id: int, amount: float, reference: str, **kwargs) -> Dict[str, Any]:
-        return self.record_direct_member_credit(member_id=member_id, amount=amount, payment_ref=reference, narration="Squad automated DVA inflow", idempotency_key=f"squad_{reference}")
+    def record_squad_webhook_credit(self, event_type: Any, data: Optional[Dict[str, Any]] = None, reference: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+        # Support legacy 3-arg call (member_id, amount, reference) as well as (event_type, data)
+        if isinstance(event_type, int) and not isinstance(data, dict):
+            member_id = int(event_type)
+            amount_ngn = float(data or 0.0)
+            ref = str(reference or f"SQD-REF-{int(time.time() * 1000)}")
+            return self.record_direct_member_credit(
+                member_id=member_id,
+                amount=amount_ngn,
+                payment_ref=ref,
+                narration="Squad automated DVA inflow",
+                idempotency_key=f"squad_{ref}",
+            )
+
+        payload = data if isinstance(data, dict) else {}
+        ref = str(payload.get("transaction_reference") or payload.get("reference") or f"SQD-REF-{int(time.time() * 1000)}")
+        existing = self.fs.get_doc("paystack_webhook_logs", ref)
+        if existing:
+            return {
+                "status": "ALREADY_PROCESSED",
+                "message": f"Webhook reference '{ref}' was already processed.",
+                "reference": ref,
+            }
+
+        amount_kobo = float(payload.get("amount") or payload.get("transaction_amount") or 0)
+        amount_ngn = amount_kobo / 100.0
+        customer = payload.get("customer") or {}
+        cust_email = str(customer.get("email") or "").strip().lower()
+        dedicated = payload.get("dedicated_account") or {}
+        dva_num = dedicated.get("account_number") if isinstance(dedicated, dict) else None
+        metadata = payload.get("metadata") or payload.get("meta") or {}
+
+        member_id = None
+        member_code = "UNKNOWN"
+        if isinstance(metadata, dict) and metadata.get("member_id"):
+            try:
+                m = self.fs.get_doc("members", str(int(metadata["member_id"])))
+                if m:
+                    member_id = int(m.get("id", metadata["member_id"]))
+                    member_code = m.get("member_code") or "UNKNOWN"
+            except Exception:
+                pass
+
+        if member_id is None and dva_num:
+            matches = self.fs.query_eq("members", "paystack_dva_account_number", str(dva_num), limit=1)
+            if matches:
+                member_id = int(matches[0]["id"])
+                member_code = matches[0].get("member_code") or "UNKNOWN"
+
+        if member_id is None and cust_email:
+            matches = self.fs.query_eq("members", "email", cust_email, limit=1)
+            if matches:
+                member_id = int(matches[0]["id"])
+                member_code = matches[0].get("member_code") or "UNKNOWN"
+
+        self.fs.set_doc("paystack_webhook_logs", ref, {
+            "event_type": str(event_type),
+            "reference": ref,
+            "member_id": member_id,
+            "amount": amount_ngn,
+            "channel": "squad_dva",
+            "status": "PROCESSED",
+            "created_at": self._now_iso(),
+        })
+
+        dist_res = None
+        if member_id is not None and amount_ngn > 0:
+            dist_res = self.distribute_payment_by_advice(
+                member_id=member_id,
+                total_amount=amount_ngn,
+                payment_ref=ref,
+                idempotency_key=f"squad_{ref}",
+            )
+
+        return {
+            "status": "SUCCESS",
+            "reference": ref,
+            "amount_ngn": amount_ngn,
+            "member_id": member_id,
+            "member_code": member_code,
+            "distribution": dist_res,
+            "message": f"Processed Squad credit of NGN {amount_ngn:,.2f} for member {member_code}.",
+        }
+
+    record_paystack_webhook_credit = record_squad_webhook_credit
 
     def get_or_create_member_dva(self, member_id: int, check_compulsory_kyc: bool = False, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id)) or {}
