@@ -27,6 +27,7 @@ load_dotenv(override=True)
 SQUAD_SECRET_KEY = os.getenv("SQUAD_SECRET_KEY", "")
 SQUAD_PUBLIC_KEY = os.getenv("SQUAD_PUBLIC_KEY", "")
 SQUAD_BASE_URL = os.getenv("SQUAD_BASE_URL", "https://sandbox-api-d.squadco.com")
+SQUAD_BENEFICIARY_ACCOUNT = os.getenv("SQUAD_BENEFICIARY_ACCOUNT", "").strip()
 TIMEOUT = 25
 
 # In-memory bank list cache
@@ -317,6 +318,19 @@ class SquadService:
                     "note": f"Complete {', '.join(missing)} in your profile to activate your personal GTBank DVA. Use Pay Online or Polaris Bank (1140591312) meanwhile.",
                 }
 
+            if not SQUAD_BENEFICIARY_ACCOUNT:
+                return {
+                    "account_number": "",
+                    "bank_name": "Guaranty Trust Bank (Squad DVA)",
+                    "account_name": account_display_name,
+                    "customer_code": cust_id,
+                    "is_new": False,
+                    "is_live": False,
+                    "provider": "GTSQUAD_GTBANK_DVA",
+                    "public_key": SQUAD_PUBLIC_KEY,
+                    "note": "GTBank settlement account (SQUAD_BENEFICIARY_ACCOUNT) is not yet configured on the server. Use Pay Online or Polaris Bank (1140591312) meanwhile.",
+                }
+
             payload: Dict[str, Any] = {
                 "first_name": first,
                 "last_name": last,
@@ -327,6 +341,7 @@ class SquadService:
                 "gender": gender,
                 "address": address,
                 "customer_identifier": cust_id,
+                "beneficiary_account": SQUAD_BENEFICIARY_ACCOUNT,
             }
             if middle:
                 payload["middle_name"] = middle
