@@ -360,19 +360,95 @@ class FirestoreMembersMixin:
         self.fs.set_doc("roles", str(role_id), {"permissions": perms, "updated_by": updated_by})
         return {"status": "success"}
 
-    def get_member_roles(self, member_id: int, **kwargs) -> List[str]:
+    def get_member_roles(self, member_id: int, **kwargs) -> List[Dict[str, Any]]:
         m = self.fs.get_doc("members", str(member_id)) or {}
-        return m.get("roles") or ["MEMBER"]
+        raw_roles = m.get("roles") or []
+        role_docs = self.fs.list_collection("roles", page_size=100)
+        by_id: Dict[str, Dict[str, Any]] = {}
+        by_key: Dict[str, Dict[str, Any]] = {}
+        for r in role_docs:
+            if r.get("id") is not None:
+                by_id[str(r["id"])] = r
+            for field in ("role_code", "role_name"):
+                val = str(r.get(field) or "").strip().upper()
+                if val:
+                    by_key[val] = r
+                    by_key[val.replace("_", " ")] = r
+                    by_key[val.replace(" ", "_")] = r
+
+        result: List[Dict[str, Any]] = []
+        seen_ids = set()
+        for rr in raw_roles:
+            key = str(rr).strip()
+            ukey = key.upper()
+            if not key or ukey == "MEMBER":
+                continue
+            r = by_id.get(key) or by_key.get(ukey) or by_key.get(ukey.replace("_", " "))
+            if r and r.get("id") is not None:
+                rid = int(r["id"])
+                if rid in seen_ids:
+                    continue
+                seen_ids.add(rid)
+                result.append({
+                    "id": rid,
+                    "role_code": r.get("role_code", ""),
+                    "role_name": r.get("role_name", ""),
+                    "description": r.get("description", ""),
+                    "is_system_role": bool(r.get("is_system_role", True)),
+                    "assigned_at": str(r.get("assigned_at") or ""),
+                })
+        return result
 
     def assign_role_to_member(self, member_id: int, role_id: Any = None, assigned_by: Any = None, role_name: str = "", **kwargs) -> Dict[str, Any]:
-        rlabel = str(role_name or role_id).strip().upper()
-        roles = set(self.get_member_roles(member_id))
-        roles.add(rlabel)
-        self.fs.set_doc("members", str(member_id), {"roles": sorted(roles)})
-        return {"status": "success", "roles": sorted(roles)}
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        role = self.fs.get_doc("roles", str(role_id)) if role_id is not None else None
+        rlabel = str(role["id"]) if (role and role.get("id") is not None) else str(role_name or role_id).strip().upper()
+        raw_roles = [str(r).strip() for r in (m.get("roles") or ["MEMBER"]) if str(r).strip()]
+        if "MEMBER" not in [r.upper() for r in raw_roles]:
+            raw_roles.append("MEMBER")
+        if rlabel not in raw_roles:
+            raw_roles.append(rlabel)
+        self.fs.set_doc("members", str(member_id), {"roles": raw_roles})
+        return {
+            "status": "SUCCESS",
+            "member_id": member_id,
+            "role_id": int(role["id"]) if (role and role.get("id") is not None) else role_id,
+            "role_code": (role or {}).get("role_code", ""),
+            "role_name": (role or {}).get("role_name", rlabel),
+            "roles": raw_roles,
+            "message": f"Role '{(role or {}).get('role_name', rlabel)}' assigned successfully.",
+        }
 
     def revoke_role_from_member(self, member_id: int, role_id: Any = None, revoked_by: Any = None, role_name: str = "", **kwargs) -> Dict[str, Any]:
-        rlabel = str(role_name or role_id).strip().upper()
-        roles = [r for r in self.get_member_roles(member_id) if r != rlabel]
-        self.fs.set_doc("members", str(member_id), {"roles": roles or ["MEMBER"]})
-        return {"status": "success", "roles": roles or ["MEMBER"]}
+        m = self.fs.get_doc("members", str(member_id)) or {}
+        role = self.fs.get_doc("roles", str(role_id)) if role_id is not None else None
+        targets = set()
+        for candidate in (
+            role_id,
+            role_name,
+            (role or {}).get("id"),
+            (role or {}).get("role_code"),
+            (role or {}).get("role_name"),
+        ):
+            if candidate is not None and str(candidate).strip():
+                u = str(candidate).strip().upper()
+                targets.add(u)
+                targets.add(u.replace("_", " "))
+                targets.add(u.replace(" ", "_"))
+
+        kept = []
+        for r in (m.get("roles") or ["MEMBER"]):
+            u = str(r).strip().upper()
+            if not u or u in targets or u.replace("_", " ") in targets:
+                continue
+            kept.append(str(r).strip())
+        if "MEMBER" not in [r.upper() for r in kept]:
+            kept.append("MEMBER")
+        self.fs.set_doc("members", str(member_id), {"roles": kept})
+        return {
+            "status": "SUCCESS",
+            "message": "Role assignment revoked successfully.",
+            "roles": kept,
+        }
