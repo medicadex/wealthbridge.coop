@@ -233,10 +233,16 @@ class FirestoreMembersMixin:
 
     def get_registration_payment_status(self, member_id: int) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id)) or {}
+        is_active = (m.get("status") == "ACTIVE")
+        reg_status = m.get("registration_verification_status")
+        reg_paid = bool(
+            m.get("registration_fee_paid", False)
+            or (is_active and reg_status not in ("UNPAID", "REJECTED", "RECEIPT_UPLOADED"))
+        )
         return {
             "member_id": member_id,
-            "registration_fee_paid": bool(m.get("registration_fee_paid", False)),
-            "registration_verification_status": m.get("registration_verification_status") or "UNPAID",
+            "registration_fee_paid": reg_paid,
+            "registration_verification_status": reg_status or ("CONFIRMED" if reg_paid else "UNPAID"),
             "registration_receipt_url": m.get("registration_receipt_url"),
         }
 

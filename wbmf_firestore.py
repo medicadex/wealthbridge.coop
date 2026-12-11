@@ -691,6 +691,13 @@ class WealthbridgeFirestoreDB(
             norm_roles.append("MEMBER")
         exec_roles = [r for r in norm_roles if r != "MEMBER"]
         primary_role = exec_roles[0] if exec_roles else "MEMBER"
+        is_active = (m.get("status") == "ACTIVE")
+        reg_status = m.get("registration_verification_status")
+        reg_paid = bool(
+            m.get("registration_fee_paid", False)
+            or (is_active and reg_status not in ("UNPAID", "REJECTED", "RECEIPT_UPLOADED"))
+        )
+        kyc_pct = int(m.get("kyc_completion_percent") or (100 if is_active else 0))
         return {
             "id": m["id"],
             "member_code": m.get("member_code", ""),
@@ -699,6 +706,8 @@ class WealthbridgeFirestoreDB(
             "last_name": m.get("last_name"),
             "full_name": f"{m.get('first_name', '')} {m.get('last_name', '')}".strip(),
             "membership_status": m.get("status"),
+            "registration_fee_paid": reg_paid,
+            "kyc_completion_percent": kyc_pct,
             "must_change_password": bool(m.get("must_change_password", False)),
             "is_executive": bool(exec_roles),
             "is_admin_only": False,
@@ -706,7 +715,7 @@ class WealthbridgeFirestoreDB(
             "authorized_desks": auth_desks,
             "executive_portfolio": None,
             "roles": sorted(set(norm_roles)),
-            "permissions": sorted(perms_set) if m.get("status") == "ACTIVE" else [],
+            "permissions": sorted(perms_set) if is_active else [],
         }
 
     def change_password(self, member_id: Any, old_password: str, new_password: str) -> Dict[str, Any]:
