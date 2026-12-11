@@ -10634,6 +10634,35 @@ async function handleSquadPaymentSubmit(event) {
   }
 
   try {
+    // If Squad inline widget is loaded, fetch live public key and open widget directly
+    // (avoiding /squad/initialize pre-registering the same transaction_ref, which causes [Duplicate reference])
+    if (typeof window.squad !== "undefined") {
+      let squadKey = (window.appConfig && window.appConfig.squad_public_key) || "";
+      if (!squadKey) {
+        try {
+          const pkRes = await fetch(`${API_BASE_URL}/squad/public-key`);
+          if (pkRes.ok) {
+            const pkData = await pkRes.json();
+            squadKey = pkData.public_key || "";
+          }
+        } catch (pkErr) {
+          console.warn("Could not fetch Squad public key:", pkErr);
+        }
+      }
+      if (statusEl) {
+        statusEl.className = "p-3 rounded-xl text-xs font-semibold bg-orange-50 text-orange-900 border border-orange-200 block";
+        statusEl.textContent = "Launching GTSquad secure checkout modal...";
+        statusEl.classList.remove("hidden");
+      }
+      SquadPay({
+        key: squadKey || undefined,
+        amount: amount,
+        purpose: purpose,
+        email: (typeof currentUser !== "undefined" && currentUser && currentUser.email) || "wealthbridge.coopsociety@gmail.com"
+      });
+      return;
+    }
+
     const res = await fetch(`${API_BASE_URL}/squad/initialize`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...getAuthHeaders() },
@@ -10646,27 +10675,7 @@ async function handleSquadPaymentSubmit(event) {
 
     const data = await res.json();
     if (res.ok && data.status === "success" && data.data) {
-      const transRef = data.data.reference || data.data.transaction_ref;
       const checkoutUrl = data.data.authorization_url || data.data.checkout_url;
-      const squadKey = data.data.public_key || "sandbox_pk_cf923d803400b5fc734105f22bad087f2209b10ef359";
-
-      // If Squad inline widget is loaded in window
-      if (typeof window.squad !== "undefined") {
-        if (statusEl) {
-          statusEl.className = "p-3 rounded-xl text-xs font-semibold bg-orange-50 text-orange-900 border border-orange-200 block";
-          statusEl.textContent = "Launching GTSquad secure checkout modal...";
-          statusEl.classList.remove("hidden");
-        }
-        SquadPay({
-          key: squadKey,
-          amount: amount,
-          transaction_ref: transRef,
-          email: (typeof currentUser !== "undefined" && currentUser && currentUser.email) || "wealthbridge.coopsociety@gmail.com"
-        });
-        return;
-      }
-
-      // Fallback: Redirect to checkout URL
       if (checkoutUrl) {
         if (statusEl) {
           statusEl.className = "p-3 rounded-xl text-xs font-semibold bg-orange-50 text-orange-900 border border-orange-200 block";
