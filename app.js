@@ -10364,7 +10364,22 @@ async function loadAdminTargetSavings() {
 // GTSQUAD PAYMENT GATEWAY & DEDICATED VIRTUAL ACCOUNTS (DVA)
 // =============================================================================
 
-async function loadMemberDedicatedAccount(memberId) {
+const DVA_KYC_FIELD_LABELS = {
+  bvn: "BVN (Bank Verification Number)",
+  date_of_birth: "Date of Birth",
+  gender: "Gender",
+  residential_address: "Residential Address",
+  phone: "Phone Number",
+  first_name: "Legal First Name",
+  last_name: "Legal Surname",
+};
+
+function _isValidLiveNuban(acct) {
+  const s = String(acct || "").trim();
+  return /^\d{10}$/.test(s) && s !== "0000000000" && !s.startsWith("9926");
+}
+
+async function loadMemberDedicatedAccount(memberId, showGenerateFeedback = false) {
   if (!memberId) {
     if (currentUser && currentUser.id) memberId = currentUser.id;
     else return;
@@ -10385,12 +10400,23 @@ async function loadMemberDedicatedAccount(memberId) {
   const meterScore = document.getElementById("dva-compulsory-score");
   const meterBar = document.getElementById("dva-compulsory-progress-bar");
   const checklistEl = document.getElementById("dva-compulsory-checklist");
+  const statusBadge = document.getElementById("dva-status-badge");
+  const numberBadge = document.getElementById("dva-number-badge");
+  const copyIcon = document.getElementById("dva-copy-icon");
+  const copyText = document.getElementById("dva-copy-text");
+  const warnBox = document.getElementById("dva-warning-box");
+  const warnIcon = document.getElementById("dva-warning-icon");
+  const warnText = document.getElementById("dva-warning-text");
+  const genBtn = document.getElementById("dva-generate-btn");
 
   try {
-    const res = await fetch(`${API_BASE_URL}/members/${memberId}/dedicated-account`);
+    const res = await fetch(`${API_BASE_URL}/members/${memberId}/dedicated-account`, {
+      headers: { ...getAuthHeaders() }
+    });
     if (res.ok) {
       const json = await res.json();
       if (json.is_locked) {
+        window._liveMemberDvaAccount = null;
         if (unlockedView) unlockedView.classList.add("hidden");
         if (lockedView) lockedView.classList.remove("hidden");
         const pct = json.kyc_completion_percent ?? (currentUser ? currentUser.kyc_completion_percent : 0);
@@ -10399,7 +10425,9 @@ async function loadMemberDedicatedAccount(memberId) {
 
         // Load detailed compulsory KYC checklist
         try {
-          const kycRes = await fetch(`${API_BASE_URL}/members/${memberId}/kyc-compulsory-status`);
+          const kycRes = await fetch(`${API_BASE_URL}/members/${memberId}/kyc-compulsory-status`, {
+            headers: { ...getAuthHeaders() }
+          });
           if (kycRes.ok) {
             const kycData = await kycRes.json();
             const chk = kycData.compulsory_fields_status || kycData.checklist || {};
@@ -10426,22 +10454,75 @@ async function loadMemberDedicatedAccount(memberId) {
         } catch (e) {
           console.warn("Could not load kyc checklist:", e);
         }
+        if (showGenerateFeedback) {
+          alert(`⚠️ Incomplete KYC: ${json.message || 'Please update your profile KYC before generating a DVA.'}`);
+        }
       } else {
         if (lockedView) lockedView.classList.add("hidden");
         if (unlockedView) unlockedView.classList.remove("hidden");
         const dva = json.data || {};
-        if (numEl) {
-          numEl.textContent = "•••• •••• ••";
-          numEl.className = "font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300/60 select-none filter blur-[3px]";
-          numEl.setAttribute("title", "Sandbox test account - direct transfers disabled");
+        const isLiveDva = Boolean(dva.is_live) && _isValidLiveNuban(dva.account_number);
+        if (isLiveDva) {
+          window._liveMemberDvaAccount = String(dva.account_number).trim();
+          window._liveMemberDvaBank = dva.bank_name || "Guaranty Trust Bank (Squad DVA)";
+          if (numEl) {
+            numEl.textContent = window._liveMemberDvaAccount;
+            numEl.className = "font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300 select-all";
+            numEl.setAttribute("title", "Your live GTBank Dedicated Virtual Account");
+          }
+          if (bankEl) bankEl.textContent = window._liveMemberDvaBank;
+          if (nameEl) nameEl.textContent = dva.account_name || `Wealthbridge / ${currentUser ? currentUser.full_name : 'Member'}`;
+          if (statusBadge) {
+            statusBadge.textContent = "✅ Live — Instant Auto-Credit";
+            statusBadge.className = "px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
+          }
+          if (numberBadge) {
+            numberBadge.textContent = "Live DVA";
+            numberBadge.className = "px-2 py-0.5 rounded text-[9px] font-black uppercase bg-emerald-500/30 text-emerald-300 border border-emerald-500/40";
+          }
+          if (copyIcon) copyIcon.textContent = "📋";
+          if (copyText) copyText.textContent = "Copy";
+          if (genBtn) genBtn.classList.add("hidden");
+          if (warnBox) {
+            warnBox.className = "mt-2 p-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-200 leading-tight flex items-start gap-1.5";
+          }
+          if (warnIcon) warnIcon.textContent = "✅";
+          if (warnText) warnText.innerHTML = `<strong>Live GTBank DVA Active:</strong> Transfers to this account credit your Wealthbridge ledger automatically.`;
+          if (showGenerateFeedback) {
+            alert(`✅ Dedicated Virtual Account generated!\n\nBank: ${window._liveMemberDvaBank}\nAccount Number: ${window._liveMemberDvaAccount}`);
+          }
+        } else {
+          window._liveMemberDvaAccount = null;
+          if (numEl) {
+            numEl.textContent = "•••• •••• ••";
+            numEl.className = "font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300/60 select-none filter blur-[3px]";
+            numEl.setAttribute("title", "Click Generate DVA to provision your GTBank NUBAN");
+          }
+          if (bankEl) bankEl.textContent = dva.bank_name || "Guaranty Trust Bank (Squad DVA)";
+          if (nameEl) nameEl.textContent = dva.account_name || `Wealthbridge / ${currentUser ? currentUser.full_name : 'Member'}`;
+          if (genBtn) genBtn.classList.remove("hidden");
+          if (copyIcon) copyIcon.textContent = "🔒";
+          if (copyText) copyText.textContent = "Polaris";
+          const missing = Array.isArray(dva.missing_dva_fields) ? dva.missing_dva_fields : [];
+          const missingLabels = missing.map(f => DVA_KYC_FIELD_LABELS[f] || f);
+          const msg = missingLabels.length
+            ? `Incomplete KYC: Please update your ${missingLabels.join(", ")} in your Profile to generate your GTBank DVA.`
+            : (dva.note || "Click Generate DVA to provision your GTBank NUBAN, or remit live payments to Polaris Bank (1140591312).");
+          if (warnText) warnText.innerHTML = `<strong>DVA Pending:</strong> ${escapeHTML(msg)}`;
+          if (showGenerateFeedback) {
+            alert(`⚠️ ${msg}`);
+          }
         }
-        if (bankEl) bankEl.textContent = "Guaranty Trust Bank (Squad DVA - Test)";
-        if (nameEl) nameEl.textContent = dva.account_name || `Wealthbridge / ${currentUser ? currentUser.full_name : 'Member'} (Sandbox)`;
       }
     } else {
+      window._liveMemberDvaAccount = null;
       if (numEl) {
         numEl.textContent = "•••• •••• ••";
         numEl.className = "font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300/60 select-none filter blur-[3px]";
+      }
+      if (showGenerateFeedback) {
+        const errBody = await res.json().catch(() => ({}));
+        alert(`⚠️ ${formatApiErrorMessage(errBody.detail, "Could not generate DVA right now.")}`);
       }
     }
   } catch (err) {
@@ -10450,19 +10531,60 @@ async function loadMemberDedicatedAccount(memberId) {
       numEl.textContent = "•••• •••• ••";
       numEl.className = "font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300/60 select-none filter blur-[3px]";
     }
+    if (showGenerateFeedback) {
+      alert("⚠️ Connection error while generating Dedicated Virtual Account.");
+    }
   }
 }
 
+async function generateMemberDva() {
+  const memberId = currentUser ? currentUser.id : null;
+  if (!memberId) {
+    alert("Please log in to generate your Dedicated Virtual Account.");
+    return;
+  }
+  const btn = document.getElementById("dva-generate-btn");
+  const prevHtml = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = "<span>⏳ Generating...</span>";
+  }
+  try {
+    await loadMemberDedicatedAccount(memberId, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = prevHtml || "<span>🏦 Generate DVA</span>";
+    }
+  }
+}
+window.generateMemberDva = generateMemberDva;
+
 function copyDvaAccountNumber() {
+  if (window._liveMemberDvaAccount) {
+    const liveAcc = window._liveMemberDvaAccount;
+    const liveBank = window._liveMemberDvaBank || "Guaranty Trust Bank (Squad DVA)";
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(liveAcc).then(() => {
+        alert(`✅ Copied your Dedicated Virtual Account:\nBank: ${liveBank}\nAccount Number: ${liveAcc}`);
+      }).catch(() => {
+        alert(`Your Dedicated Virtual Account:\nBank: ${liveBank}\nAccount Number: ${liveAcc}`);
+      });
+    } else {
+      alert(`Your Dedicated Virtual Account:\nBank: ${liveBank}\nAccount Number: ${liveAcc}`);
+    }
+    return;
+  }
+
   const polarisAcc = "1140591312";
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(polarisAcc).then(() => {
-      alert("⚠️ Sandbox Test Notice: Dedicated Virtual Account (DVA) transfers are currently in test simulation mode with GTSquad.\n\nDo NOT transfer real funds to any dummy virtual account.\n\n✅ Copied the official cooperative bank account number to your clipboard instead:\nBank: Polaris Bank Limited\nAccount Number: 1140591312\nAccount Name: Wealthbridge Multipurpose Cooperative Society Limited");
+      alert("ℹ️ Your personal DVA is not yet generated. Copied the official cooperative custody account instead:\nBank: Polaris Bank Limited\nAccount Number: 1140591312\nAccount Name: Wealthbridge Multipurpose Cooperative Society Limited");
     }).catch(() => {
-      alert("⚠️ Sandbox Test Notice: Dedicated Virtual Account transfers are currently in test mode.\n\nPlease remit all live payments to the official cooperative account:\nPolaris Bank Limited: 1140591312");
+      alert("ℹ️ Your personal DVA is not yet generated. Please remit live payments to:\nPolaris Bank Limited: 1140591312");
     });
   } else {
-    alert("⚠️ Sandbox Test Notice: Dedicated Virtual Account transfers are currently in test mode.\n\nPlease remit all live payments to the official cooperative account:\nPolaris Bank Limited: 1140591312");
+    alert("ℹ️ Your personal DVA is not yet generated. Please remit live payments to:\nPolaris Bank Limited: 1140591312");
   }
 }
 
@@ -11130,15 +11252,31 @@ async function openPaymentAdviceSlipModal() {
   const elTotBal = document.getElementById("slip-total-outstanding");
   if (elTotBal) elTotBal.textContent = formatAdviceNaira(totalBal);
 
-  // Bank & Dedicated Account (GTSquad Sandbox Test Mode)
+  // Bank & Dedicated Account
   const elDvaAcc = document.getElementById("slip-dva-account");
-  if (elDvaAcc) {
-    elDvaAcc.textContent = "•••• •••• ••";
-    elDvaAcc.className = "font-mono font-black text-base text-amber-800/60 block filter blur-[2px] select-none tracking-widest";
-  }
-
   const elDvaBank = document.getElementById("slip-dva-bank");
-  if (elDvaBank) elDvaBank.textContent = "Guaranty Trust Bank (Squad DVA - Test)";
+  const elDvaBadge = document.getElementById("slip-dva-badge");
+  const elDvaNote = document.getElementById("slip-dva-note");
+  if (window._liveMemberDvaAccount) {
+    if (elDvaAcc) {
+      elDvaAcc.textContent = window._liveMemberDvaAccount;
+      elDvaAcc.className = "font-mono font-black text-base text-emerald-800 block select-all tracking-widest";
+    }
+    if (elDvaBank) elDvaBank.textContent = window._liveMemberDvaBank || "Guaranty Trust Bank (Squad DVA)";
+    if (elDvaBadge) {
+      elDvaBadge.textContent = "Live DVA";
+      elDvaBadge.className = "text-[9px] px-1.5 py-0.5 rounded bg-emerald-200 text-emerald-900 font-bold";
+    }
+    if (elDvaNote) elDvaNote.textContent = "✅ Instant auto-credit enabled";
+  } else {
+    if (elDvaAcc) {
+      elDvaAcc.textContent = "•••• •••• ••";
+      elDvaAcc.className = "font-mono font-black text-base text-amber-800/60 block filter blur-[2px] select-none tracking-widest";
+    }
+    if (elDvaBank) elDvaBank.textContent = "Guaranty Trust Bank (Squad DVA)";
+    if (elDvaBadge) elDvaBadge.textContent = "Pending DVA";
+    if (elDvaNote) elDvaNote.textContent = "Generate DVA or pay to Polaris Bank account";
+  }
 
   const elCoopAcc = document.getElementById("slip-coop-account");
   if (elCoopAcc) elCoopAcc.textContent = "1140591312";
