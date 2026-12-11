@@ -451,12 +451,62 @@ class FirestoreTreasuryMixin:
     record_paystack_webhook_credit = record_squad_webhook_credit
 
     def get_or_create_member_dva(self, member_id: int, check_compulsory_kyc: bool = False, **kwargs) -> Dict[str, Any]:
+        from squad_service import SquadService
         m = self.fs.get_doc("members", str(member_id)) or {}
+        if not m:
+            raise ValueError("Member not found.")
+        acct_name = m.get("paystack_dva_account_name") or f"Wealthbridge / {m.get('first_name', '')} {m.get('last_name', '')}".strip()
+        existing_acct = str(m.get("paystack_dva_account_number") or "").strip()
+        is_existing_live = (
+            bool(m.get("paystack_dva_live"))
+            or (len(existing_acct) == 10 and existing_acct.isdigit() and existing_acct != "0000000000" and not existing_acct.startswith("9926"))
+        )
+        if is_existing_live:
+            return {
+                "member_id": member_id,
+                "account_number": existing_acct,
+                "bank_name": m.get("paystack_dva_bank_name") or "Guaranty Trust Bank (Squad DVA)",
+                "account_name": acct_name,
+                "is_live": True,
+                "note": "Live GTBank Dedicated Virtual Account active.",
+            }
+
+        if SquadService.is_live_mode():
+            dva_res = SquadService.generate_dedicated_virtual_account(m)
+            if dva_res.get("is_live") and dva_res.get("account_number"):
+                self.fs.set_doc("members", str(member_id), {
+                    "paystack_dva_account_number": dva_res["account_number"],
+                    "paystack_dva_bank_name": dva_res.get("bank_name") or "Guaranty Trust Bank (Squad DVA)",
+                    "paystack_dva_account_name": dva_res.get("account_name") or acct_name,
+                    "paystack_customer_code": dva_res.get("customer_code") or "",
+                    "paystack_dva_live": True,
+                    "updated_at": self._now_iso(),
+                })
+                return {
+                    "member_id": member_id,
+                    "account_number": dva_res["account_number"],
+                    "bank_name": dva_res.get("bank_name") or "Guaranty Trust Bank (Squad DVA)",
+                    "account_name": dva_res.get("account_name") or acct_name,
+                    "is_live": True,
+                    "note": dva_res.get("note", ""),
+                }
+            return {
+                "member_id": member_id,
+                "account_number": "",
+                "bank_name": "Guaranty Trust Bank (Squad DVA)",
+                "account_name": acct_name,
+                "is_live": False,
+                "missing_dva_fields": dva_res.get("missing_dva_fields", []),
+                "note": dva_res.get("note", "Live DVA not yet provisioned. Use Pay Online or Polaris Bank (1140591312)."),
+            }
+
         return {
             "member_id": member_id,
-            "account_number": m.get("paystack_dva_account_number") or "0000000000",
-            "bank_name": m.get("paystack_dva_bank_name") or "Polaris Bank Limited",
-            "account_name": m.get("paystack_dva_account_name") or f"{m.get('first_name', '')} {m.get('last_name', '')}".strip(),
+            "account_number": existing_acct or "0000000000",
+            "bank_name": m.get("paystack_dva_bank_name") or "Guaranty Trust Bank (Squad DVA - Test)",
+            "account_name": acct_name,
+            "is_live": False,
+            "note": "Sandbox test mode.",
         }
 
     def auto_evaluate_tier(self, member_id: int) -> Dict[str, Any]:

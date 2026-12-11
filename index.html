@@ -2473,22 +2473,25 @@
           <div id="dva-unlocked-view" class="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             <div class="space-y-2 max-w-xl">
               <div class="flex flex-wrap items-center gap-2">
-                <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                  <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
-                  GTSquad Dedicated Account (Sandbox Test)
+                <span id="dva-mode-pill" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                  <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                  GTSquad Dedicated Account
                 </span>
-                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40">⚠️ Test Mode — Virtual Transfer Not Active</span>
+                <span id="dva-status-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40">DVA Not Provisioned</span>
               </div>
               <h2 class="text-xl sm:text-2xl font-black text-white tracking-tight">
                 Your Direct Transfer Account
               </h2>
-              <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                This virtual account runs in <strong>Sandbox Test Mode</strong> — real transfers to it will fail. Send verified payments to the <strong>Polaris Bank Custody Account (1140591312)</strong>.
+              <p id="dva-subtitle" class="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                Pay online instantly via <strong>Squad Checkout</strong>, click <strong>Generate DVA</strong> to create your personal GTBank transfer account, or remit to <strong>Polaris Bank Custody Account (1140591312)</strong>.
               </p>
               <div class="pt-2 flex flex-wrap items-center gap-3">
                 <button type="button" onclick="openSquadOnlinePaymentModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-wmcNavy-950 font-black text-xs shadow-md transition flex items-center gap-2 active:scale-95">
                   <span>💳</span>
-                  <span>Pay Online (Test Mode)</span>
+                  <span id="dva-pay-online-label">Pay Online</span>
+                </button>
+                <button type="button" id="dva-generate-btn" onclick="generateMemberDva()" class="px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 font-extrabold text-xs shadow-md transition flex items-center gap-2 active:scale-95">
+                  <span>🏦 Generate DVA</span>
                 </button>
                 <button type="button" onclick="loadMemberDedicatedAccount(currentUser ? currentUser.id : null)" class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-slate-300 transition" title="Refresh Virtual Account">
                   ↻ Refresh
@@ -2500,27 +2503,27 @@
             <div class="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-5 min-w-[280px] sm:min-w-[340px] shadow-inner space-y-3">
               <div class="flex justify-between items-center text-xs text-slate-300">
                 <span class="uppercase tracking-wider font-semibold text-[10px] text-amber-400">Assigned Bank</span>
-                <span id="dva-bank-name" class="font-bold text-white">Guaranty Trust Bank (Squad DVA - Test)</span>
+                <span id="dva-bank-name" class="font-bold text-white">Guaranty Trust Bank (Squad DVA)</span>
               </div>
 
               <div>
                 <div class="flex items-center justify-between mb-1">
                   <span class="text-[10px] uppercase tracking-wider text-slate-400">Dedicated Account Number</span>
-                  <span class="px-2 py-0.5 rounded text-[9px] font-black uppercase bg-amber-500/30 text-amber-300 border border-amber-500/40">Hashed / Test Mode</span>
+                  <span id="dva-number-badge" class="px-2 py-0.5 rounded text-[9px] font-black uppercase bg-amber-500/30 text-amber-300 border border-amber-500/40">Pending Generation</span>
                 </div>
                 <div class="flex items-center justify-between gap-3 bg-black/50 px-3.5 py-2.5 rounded-xl border border-amber-500/30 relative overflow-hidden">
-                  <span id="dva-account-number" class="font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300/60 select-none filter blur-[3px]" title="Sandbox test account - direct transfers disabled">
+                  <span id="dva-account-number" class="font-mono text-xl sm:text-2xl font-black tracking-widest text-emerald-300/60 select-none filter blur-[3px]" title="Click Generate DVA to provision your personal GTBank NUBAN">
                     •••• •••• ••
                   </span>
-                  <button type="button" onclick="copyDvaAccountNumber()" class="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 transition flex items-center gap-1 shadow active:scale-95" title="Sandbox account protected - click for Polaris details">
+                  <button type="button" onclick="copyDvaAccountNumber()" class="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 transition flex items-center gap-1 shadow active:scale-95" title="Copy account number">
                     <span id="dva-copy-icon">🔒</span>
-                    <span id="dva-copy-text">Test Mode</span>
+                    <span id="dva-copy-text">Polaris</span>
                   </button>
                 </div>
-                <!-- Sandbox Warning Box -->
-                <div class="mt-2 p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[10px] text-amber-200 leading-tight flex items-start gap-1.5">
-                  <span class="text-xs">⚠️</span>
-                  <span><strong>Sandbox Test Account:</strong> Direct transfers to this dummy NUBAN are inactive. Remit all live payments to <strong>Polaris Bank (1140591312)</strong>.</span>
+                <!-- Status / Warning Box -->
+                <div id="dva-warning-box" class="mt-2 p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[10px] text-amber-200 leading-tight flex items-start gap-1.5">
+                  <span id="dva-warning-icon" class="text-xs">⚠️</span>
+                  <span id="dva-warning-text"><strong>DVA Not Yet Generated:</strong> Click <strong>Generate DVA</strong> to provision your GTBank NUBAN, or remit live payments to <strong>Polaris Bank (1140591312)</strong>.</span>
                 </div>
               </div>
 
@@ -7468,12 +7471,12 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div class="p-2.5 bg-amber-50/70 rounded-xl border border-amber-200">
             <div class="flex items-center justify-between mb-1">
-              <span class="text-[10px] text-amber-800 uppercase font-extrabold tracking-wider">Dedicated Account (Squad DVA - Test):</span>
-              <span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold">Sandbox Mode</span>
+              <span id="slip-dva-label" class="text-[10px] text-amber-800 uppercase font-extrabold tracking-wider">Dedicated Account (Squad DVA):</span>
+              <span id="slip-dva-badge" class="text-[9px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold">Pending DVA</span>
             </div>
             <span class="font-mono font-black text-base text-amber-800/60 block filter blur-[2px] select-none tracking-widest" id="slip-dva-account">•••• •••• ••</span>
-            <span class="text-[11px] text-amber-800 block mt-0.5">Bank: <b id="slip-dva-bank">Guaranty Trust Bank (Squad DVA - Test)</b></span>
-            <span class="text-[9px] text-rose-600 font-bold block mt-1">⚠️ Test Mode: Pay to Polaris Bank account</span>
+            <span class="text-[11px] text-amber-800 block mt-0.5">Bank: <b id="slip-dva-bank">Guaranty Trust Bank (Squad DVA)</b></span>
+            <span id="slip-dva-note" class="text-[9px] text-rose-600 font-bold block mt-1">Generate DVA or pay to Polaris Bank account</span>
           </div>
           <div class="p-2.5 bg-white rounded-xl border border-indigo-100">
             <div class="flex items-center justify-between mb-1">

@@ -243,25 +243,156 @@ class SquadService:
             }
 
     @classmethod
+    def is_live_mode(cls) -> bool:
+        return (
+            bool(SQUAD_SECRET_KEY)
+            and not SQUAD_SECRET_KEY.startswith("sandbox_")
+            and "sandbox" not in SQUAD_BASE_URL.lower()
+        )
+
+    @classmethod
+    def _format_dob_mmddyyyy(cls, raw_dob: Any) -> str:
+        s = str(raw_dob or "").strip()
+        if not s:
+            return ""
+        # Convert YYYY-MM-DD -> MM/DD/YYYY
+        if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+            yyyy, mm, dd = s[:4], s[5:7], s[8:10]
+            return f"{mm}/{dd}/{yyyy}"
+        return s
+
+    @classmethod
+    def _format_gender_code(cls, raw_gender: Any) -> str:
+        g = str(raw_gender or "").strip().lower()
+        if g in ("1", "m", "male"):
+            return "1"
+        if g in ("2", "f", "female"):
+            return "2"
+        return ""
+
+    @classmethod
     def generate_dedicated_virtual_account(cls, member: Dict[str, Any]) -> Dict[str, Any]:
         """
         Provisions a GTSquad GTBank Dedicated Virtual Account (DVA) for a cooperator.
-        In sandbox or prior to live merchant DVA activation, provisions a dedicated cooperator GTBank NUBAN.
+        In live mode, calls POST {SQUAD_BASE_URL}/virtual-account when BVN & KYC fields are present.
         """
         mid = member.get("id", 1)
-        simulated_nuban = f"9926{mid:06d}"
-        simulated_bank = "Guaranty Trust Bank (Squad DVA)"
-        simulated_name = f"Wealthbridge / {member.get('first_name', '')} {member.get('last_name', '')}".strip()
+        first = str(member.get("first_name") or "").strip()
+        last = str(member.get("last_name") or "").strip()
+        middle = str(member.get("middle_name") or "").strip()
+        account_display_name = f"Wealthbridge / {first} {last}".strip()
 
+        if cls.is_live_mode():
+            bvn = str(member.get("bvn") or "").strip()
+            dob = cls._format_dob_mmddyyyy(member.get("date_of_birth") or member.get("dob"))
+            gender = cls._format_gender_code(member.get("gender"))
+            address = str(member.get("residential_address") or member.get("address") or "").strip()
+            mobile = str(member.get("phone") or member.get("mobile_num") or "").strip()
+            email = str(member.get("email") or "wealthbridge.coopsociety@gmail.com").strip()
+            cust_id = str(member.get("member_code") or f"WMC-{mid}").strip()
+
+            missing = []
+            if not bvn:
+                missing.append("bvn")
+            if not dob:
+                missing.append("date_of_birth")
+            if not gender:
+                missing.append("gender")
+            if not address:
+                missing.append("residential_address")
+            if not mobile:
+                missing.append("phone")
+
+            if missing:
+                return {
+                    "account_number": "",
+                    "bank_name": "Guaranty Trust Bank (Squad DVA)",
+                    "account_name": account_display_name,
+                    "customer_code": cust_id,
+                    "is_new": False,
+                    "is_live": False,
+                    "missing_dva_fields": missing,
+                    "provider": "GTSQUAD_GTBANK_DVA",
+                    "public_key": SQUAD_PUBLIC_KEY,
+                    "note": f"Complete {', '.join(missing)} in your profile to activate your personal GTBank DVA. Use Pay Online or Polaris Bank (1140591312) meanwhile.",
+                }
+
+            payload: Dict[str, Any] = {
+                "first_name": first,
+                "last_name": last,
+                "mobile_num": mobile,
+                "dob": dob,
+                "email": email,
+                "bvn": bvn,
+                "gender": gender,
+                "address": address,
+                "customer_identifier": cust_id,
+            }
+            if middle:
+                payload["middle_name"] = middle
+
+            try:
+                resp = requests.post(
+                    f"{SQUAD_BASE_URL}/virtual-account",
+                    json=payload,
+                    headers=_get_headers(),
+                    timeout=TIMEOUT,
+                )
+                body = resp.json() if resp.content else {}
+                data = body.get("data") or {}
+                acct_num = str(
+                    data.get("virtual_account_number")
+                    or data.get("account_number")
+                    or ""
+                ).strip()
+                if resp.ok and acct_num and len(acct_num) == 10:
+                    return {
+                        "account_number": acct_num,
+                        "bank_name": data.get("bank_name") or "Guaranty Trust Bank (Squad DVA)",
+                        "account_name": data.get("account_name") or account_display_name,
+                        "customer_code": data.get("customer_identifier") or cust_id,
+                        "is_new": True,
+                        "is_live": True,
+                        "provider": "GTSQUAD_GTBANK_DVA",
+                        "public_key": SQUAD_PUBLIC_KEY,
+                        "note": "Live GTBank Dedicated Virtual Account provisioned via GTSquad.",
+                    }
+                err_msg = body.get("message") or f"Squad DVA provisioning returned status {resp.status_code}."
+                return {
+                    "account_number": "",
+                    "bank_name": "Guaranty Trust Bank (Squad DVA)",
+                    "account_name": account_display_name,
+                    "customer_code": cust_id,
+                    "is_new": False,
+                    "is_live": False,
+                    "provider": "GTSQUAD_GTBANK_DVA",
+                    "public_key": SQUAD_PUBLIC_KEY,
+                    "note": f"{err_msg} Use Pay Online or Polaris Bank (1140591312) meanwhile.",
+                }
+            except Exception as e:
+                return {
+                    "account_number": "",
+                    "bank_name": "Guaranty Trust Bank (Squad DVA)",
+                    "account_name": account_display_name,
+                    "customer_code": cust_id,
+                    "is_new": False,
+                    "is_live": False,
+                    "provider": "GTSQUAD_GTBANK_DVA",
+                    "public_key": SQUAD_PUBLIC_KEY,
+                    "note": f"Could not reach Squad DVA service ({str(e)[:80]}). Use Pay Online or Polaris Bank (1140591312) meanwhile.",
+                }
+
+        simulated_nuban = f"9926{mid:06d}"
         return {
             "account_number": simulated_nuban,
-            "bank_name": simulated_bank,
-            "account_name": simulated_name,
+            "bank_name": "Guaranty Trust Bank (Squad DVA - Test)",
+            "account_name": account_display_name,
             "customer_code": f"SQD-CUST-{mid}",
             "is_new": True,
+            "is_live": False,
             "provider": "GTSQUAD_GTBANK_DVA",
             "public_key": SQUAD_PUBLIC_KEY,
-            "note": "Dedicated cooperator GTBank NUBAN provisioned via GTSquad."
+            "note": "Sandbox test virtual account. Remit live payments via Pay Online or Polaris Bank (1140591312).",
         }
 
     @classmethod
