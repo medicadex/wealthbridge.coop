@@ -163,7 +163,7 @@ class SquadService:
             "initiate_type": "inline",
             "transaction_ref": ref,
             "callback_url": callback_url or "https://wealthbridge.ng/payment-callback",
-            "pass_charge": False,
+            "pass_charge": True,
             "metadata": metadata or {"society": "Wealthbridge Multipurpose Cooperative Society"}
         }
 
@@ -435,7 +435,7 @@ class SquadService:
         card: Dict[str, Any],
         customer: Dict[str, Any],
         transaction_reference: Optional[str] = None,
-        pass_charge: bool = False,
+        pass_charge: bool = True,
         webhook_url: Optional[str] = None,
         redirect_url: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -505,7 +505,7 @@ class SquadService:
         customer_name: str,
         customer_email: str,
         transaction_reference: Optional[str] = None,
-        pass_charge: bool = False,
+        pass_charge: bool = True,
         webhook_url: Optional[str] = None
     ) -> Dict[str, Any]:
         """
@@ -599,7 +599,7 @@ class SquadService:
         customer_email: str,
         customer_name: Optional[str] = "Wealthbridge Cooperator",
         transaction_reference: Optional[str] = None,
-        pass_charge: bool = False,
+        pass_charge: bool = True,
         webhook_url: Optional[str] = None
     ) -> Dict[str, Any]:
         """
