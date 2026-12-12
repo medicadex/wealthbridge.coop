@@ -399,10 +399,11 @@ class FirestoreTreasuryMixin:
             or f"SQD-REF-{int(time.time() * 1000)}"
         )
         existing = self.fs.get_doc("paystack_webhook_logs", ref)
-        if existing:
+        idem_lock = self.fs.get_doc("_unique_locks", f"squad_{ref}")
+        if existing and (existing.get("credited") or idem_lock):
             return {
                 "status": "ALREADY_PROCESSED",
-                "message": f"Webhook reference '{ref}' was already processed.",
+                "message": f"Webhook reference '{ref}' was already credited.",
                 "reference": ref,
             }
 
@@ -441,16 +442,6 @@ class FirestoreTreasuryMixin:
                 member_id = int(matches[0]["id"])
                 member_code = matches[0].get("member_code") or "UNKNOWN"
 
-        self.fs.set_doc("paystack_webhook_logs", ref, {
-            "event_type": str(event_type),
-            "reference": ref,
-            "member_id": member_id,
-            "amount": amount_ngn,
-            "channel": "squad_dva",
-            "status": "PROCESSED",
-            "created_at": self._now_iso(),
-        })
-
         dist_res = None
         if member_id is not None and amount_ngn > 0:
             dist_res = self.distribute_payment_by_advice(
@@ -459,6 +450,17 @@ class FirestoreTreasuryMixin:
                 payment_ref=ref,
                 idempotency_key=f"squad_{ref}",
             )
+
+        self.fs.set_doc("paystack_webhook_logs", ref, {
+            "event_type": str(event_type),
+            "reference": ref,
+            "member_id": member_id,
+            "amount": amount_ngn,
+            "channel": "squad_online",
+            "credited": bool(dist_res),
+            "status": "PROCESSED" if dist_res else "UNMATCHED",
+            "created_at": self._now_iso(),
+        })
 
         return {
             "status": "SUCCESS",
