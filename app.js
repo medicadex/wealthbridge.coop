@@ -10588,10 +10588,75 @@ function copyDvaAccountNumber() {
   }
 }
 
+async function verifyExistingSquadReference() {
+  const input = document.getElementById("squad-verify-ref-input");
+  const btn = document.getElementById("btn-squad-verify-ref");
+  const statusEl = document.getElementById("squad-pay-status");
+  const ref = (input && input.value ? input.value.trim() : "") || "";
+  if (!ref) {
+    alert("Please paste the Squad transaction reference (e.g. WMC-SQD-...).");
+    return;
+  }
+  const prevText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Verifying...";
+  }
+  try {
+    const res = await fetch(`${API_BASE_URL}/squad/verify/${encodeURIComponent(ref)}`, {
+      headers: { ...(typeof getAuthHeaders === "function" ? getAuthHeaders() : {}) }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = formatApiErrorMessage(data.detail, "Verification failed.");
+      if (statusEl) {
+        statusEl.className = "p-3 rounded-xl text-xs font-semibold bg-red-50 text-red-800 border border-red-200 block";
+        statusEl.textContent = `⚠️ ${msg}`;
+        statusEl.classList.remove("hidden");
+      }
+      alert(`⚠️ ${msg}`);
+      return;
+    }
+    const sq = data.data || {};
+    const inner = sq.data || {};
+    const txStatus = String(inner.transaction_status || sq.transaction_status || "").toLowerCase();
+    const isPaid = txStatus === "success" || Boolean(sq.verified && Number(sq.amount || 0) > 0);
+    if (isPaid) {
+      try { localStorage.removeItem("wb_last_squad_ref"); } catch (_) {}
+      alert(`✅ Payment reference ${ref} verified and credited to your cooperative ledger!`);
+      if (typeof closeSquadOnlinePaymentModal === "function") closeSquadOnlinePaymentModal();
+      if (typeof loadAuthenticatedMember === "function") await loadAuthenticatedMember();
+      if (typeof loadMemberPassbookTransactions === "function") await loadMemberPassbookTransactions();
+      if (typeof loadMemberTargetSavings === "function") await loadMemberTargetSavings();
+    } else {
+      const msg = `Squad reports status '${txStatus || "unverified"}' for reference ${ref}.`;
+      if (statusEl) {
+        statusEl.className = "p-3 rounded-xl text-xs font-semibold bg-amber-50 text-amber-900 border border-amber-200 block";
+        statusEl.textContent = `⚠️ ${msg}`;
+        statusEl.classList.remove("hidden");
+      }
+      alert(`⚠️ ${msg}`);
+    }
+  } catch (err) {
+    alert("⚠️ Network error while verifying Squad reference.");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText || "🔄 Verify & Credit";
+    }
+  }
+}
+window.verifyExistingSquadReference = verifyExistingSquadReference;
+
 function openSquadOnlinePaymentModal() {
   const modal = document.getElementById("modal-squad-payment");
   const statusEl = document.getElementById("squad-pay-status");
   const emailInput = document.getElementById("email-address");
+  const refInput = document.getElementById("squad-verify-ref-input");
+  try {
+    const lastRef = localStorage.getItem("wb_last_squad_ref");
+    if (refInput && lastRef && !refInput.value) refInput.value = lastRef;
+  } catch (_) {}
   const memberEmail = (typeof currentUser !== "undefined" && currentUser && currentUser.email) || "wealthbridge.coopsociety@gmail.com";
   if (emailInput) {
     emailInput.value = memberEmail;
@@ -10764,6 +10829,7 @@ function SquadPay(options = {}) {
 
   const transRef = (options && options.transaction_ref)
     || `WMC-SQD-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  try { localStorage.setItem("wb_last_squad_ref", transRef); } catch (_) {}
 
   if (typeof window.squad === "undefined") {
     console.warn("GTSquad library (https://checkout.squadco.com/widget/squad.min.js) not ready yet.");
@@ -10812,9 +10878,10 @@ function SquadPay(options = {}) {
         verifyErrMsg = "Network error while verifying payment with server.";
       }
       if (verifyOk) {
+        try { localStorage.removeItem("wb_last_squad_ref"); } catch (_) {}
         alert(`✓ Payment of ₦${(amountKobo / 100).toLocaleString(undefined, {minimumFractionDigits: 2})} received and credited to your cooperative account!`);
       } else {
-        alert(`⚠️ Squad payment succeeded (Ref: ${vRef}), but automatic ledger crediting reported: ${verifyErrMsg}\n\nPlease refresh or contact treasury with your reference.`);
+        alert(`⚠️ Squad payment succeeded (Ref: ${vRef}), but automatic ledger crediting reported: ${verifyErrMsg}\n\nClick "Pay Online" -> "Verify & Credit" with this reference to retry.`);
       }
       if (typeof closeSquadOnlinePaymentModal === "function") closeSquadOnlinePaymentModal();
       if (options && typeof options.onSuccess === "function") options.onSuccess(transaction);

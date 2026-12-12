@@ -7369,6 +7369,16 @@
             <span>Proceed to GTSquad Checkout &rarr;</span>
           </button>
         </div>
+
+        <div class="pt-3 border-t border-slate-200 space-y-2">
+          <div class="text-[11px] font-bold text-slate-600">Already paid on Squad but not yet credited?</div>
+          <div class="flex items-center gap-2">
+            <input type="text" id="squad-verify-ref-input" placeholder="Paste Squad Ref (e.g. WMC-SQD-...)" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono focus:ring-2 focus:ring-orange-500" />
+            <button type="button" id="btn-squad-verify-ref" onclick="verifyExistingSquadReference()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs transition whitespace-nowrap">
+              🔄 Verify &amp; Credit
+            </button>
+          </div>
+        </div>
       </form>
     </div>
   </div>
