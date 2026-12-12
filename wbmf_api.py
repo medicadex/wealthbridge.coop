@@ -1960,7 +1960,8 @@ def verify_squad_payment(reference: str, user: Dict[str, Any] = Depends(get_curr
                     "purpose": raw_meta.get("purpose", "SAVINGS") if isinstance(raw_meta, dict) else "SAVINGS"
                 }
             }
-            db.record_squad_webhook_credit("charge.success", event_data)
+            credit_res = db.record_squad_webhook_credit("charge.success", event_data)
+            return {"status": "success", "data": res, "credit_result": credit_res}
         return {"status": "success", "data": res}
     except HTTPException:
         raise
