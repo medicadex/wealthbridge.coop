@@ -215,13 +215,135 @@ class FirestoreCreditReportsMixin:
             },
         }
 
-    def get_member_credits_statement(self, member_id: int, year: Optional[int] = None) -> List[Dict[str, Any]]:
-        rows = self.fs.query_eq("transactions", "member_id", int(member_id), limit=300)
-        return [r for r in rows if r.get("transaction_type") == "CREDIT" and (not year or str(r.get("created_at", "")).startswith(str(year)))]
+    def get_member_credits_statement(self, member_id: int, year: Optional[int] = None) -> Dict[str, Any]:
+        stmt = self.get_member_statement(member_id)
+        rows = self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
+        raw_txs = [
+            r for r in rows
+            if r.get("transaction_type") == "CREDIT"
+            and r.get("status") != "REVERSED"
+            and (not year or str(r.get("created_at", "")).startswith(str(year)))
+        ]
+        raw_txs.sort(key=lambda x: (str(x.get("created_at", "")), int(x.get("id") or 0)), reverse=True)
 
-    def get_member_debits_statement(self, member_id: int, year: Optional[int] = None) -> List[Dict[str, Any]]:
-        rows = self.fs.query_eq("transactions", "member_id", int(member_id), limit=300)
-        return [r for r in rows if r.get("transaction_type") == "DEBIT" and (not year or str(r.get("created_at", "")).startswith(str(year)))]
+        total_remitted = 0.0
+        cat_totals: Dict[str, float] = {
+            "SAVINGS": 0.0,
+            "SHARE_CAPITAL": 0.0,
+            "WELFARE_FUND": 0.0,
+            "REGISTRATION_FEE": 0.0,
+            "LOAN_REPAYMENT": 0.0,
+            "DISCIPLINARY_FINE": 0.0,
+            "ADMINISTRATIVE_LEVY": 0.0,
+            "OTHER": 0.0,
+        }
+        method_totals: Dict[str, float] = {}
+        grouped: Dict[str, Dict[str, Any]] = {}
+
+        for tx in raw_txs:
+            amt = round(float(tx.get("amount") or 0.0), 2)
+            total_remitted += amt
+            cat = str(tx.get("ledger_category") or "OTHER")
+            cat_totals[cat if cat in cat_totals else "OTHER"] += amt
+            pm = str(tx.get("payment_method") or "UNKNOWN")
+            method_totals[pm] = method_totals.get(pm, 0.0) + amt
+
+            g_key = str(tx.get("channel_reference") or "").strip() or str(tx.get("transaction_ref") or tx.get("id"))
+            if g_key not in grouped:
+                grouped[g_key] = {
+                    "id": tx.get("id"),
+                    "transaction_ref": g_key,
+                    "transaction_date": str(tx.get("transaction_date") or tx.get("created_at") or "")[:16].replace("T", " "),
+                    "ledger_category": "CONSOLIDATED_REMITTANCE",
+                    "amount": amt,
+                    "payment_method": pm,
+                    "channel_reference": tx.get("channel_reference") or g_key,
+                    "narration": tx.get("narration") or "Inward Remittance Lodgement",
+                    "status": tx.get("status", "VERIFIED"),
+                    "distribution": {
+                        "savings": 0.0, "shares": 0.0, "welfare": 0.0,
+                        "registration": 0.0, "loan": 0.0, "fines": 0.0, "admin_levy": 0.0,
+                    },
+                    "breakdown_items": [],
+                }
+            else:
+                grouped[g_key]["amount"] = round(grouped[g_key]["amount"] + amt, 2)
+
+            d = grouped[g_key]["distribution"]
+            if cat == "SAVINGS": d["savings"] += amt
+            elif cat == "SHARE_CAPITAL": d["shares"] += amt
+            elif cat == "WELFARE_FUND": d["welfare"] += amt
+            elif cat == "REGISTRATION_FEE": d["registration"] += amt
+            elif cat == "LOAN_REPAYMENT": d["loan"] += amt
+            elif cat == "DISCIPLINARY_FINE": d["fines"] += amt
+            elif cat == "ADMINISTRATIVE_LEVY": d["admin_levy"] += amt
+            grouped[g_key]["breakdown_items"].append({
+                "id": tx.get("id"),
+                "ref": tx.get("transaction_ref"),
+                "category": cat,
+                "amount": amt,
+            })
+
+        entries = list(grouped.values())
+        return {
+            "report_type": "ALL_CREDITS",
+            "financial_year": year if year else "ALL_TIME",
+            "period_label": f"Financial Year {year}" if year else "All Time (Cumulative)",
+            "generated_at": self._now_iso(),
+            "member": stmt,
+            "summary": {
+                "total_remitted": round(total_remitted, 2),
+                "remittance_count": len(entries),
+                "category_breakdown": {k: round(v, 2) for k, v in cat_totals.items()},
+                "method_breakdown": {k: round(v, 2) for k, v in method_totals.items()},
+            },
+            "entries": entries,
+        }
+
+    def get_member_debits_statement(self, member_id: int, year: Optional[int] = None) -> Dict[str, Any]:
+        stmt = self.get_member_statement(member_id)
+        rows = self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
+        raw_txs = [
+            r for r in rows
+            if r.get("transaction_type") == "DEBIT"
+            and r.get("status") != "REVERSED"
+            and (not year or str(r.get("created_at", "")).startswith(str(year)))
+        ]
+        raw_txs.sort(key=lambda x: (str(x.get("created_at", "")), int(x.get("id") or 0)), reverse=True)
+
+        total_disbursed = 0.0
+        cat_totals: Dict[str, float] = {"SAVINGS": 0.0, "LOAN_DISBURSEMENT": 0.0, "WELFARE_GRANT": 0.0, "OTHER": 0.0}
+        entries = []
+        for tx in raw_txs:
+            amt = round(float(tx.get("amount") or 0.0), 2)
+            total_disbursed += amt
+            cat = str(tx.get("ledger_category") or "OTHER")
+            cat_totals[cat if cat in cat_totals else "OTHER"] += amt
+            entries.append({
+                "id": tx.get("id"),
+                "transaction_ref": tx.get("transaction_ref"),
+                "transaction_date": str(tx.get("transaction_date") or tx.get("created_at") or "")[:16].replace("T", " "),
+                "ledger_category": cat,
+                "amount": amt,
+                "payment_method": tx.get("payment_method"),
+                "channel_reference": tx.get("channel_reference"),
+                "narration": tx.get("narration"),
+                "status": tx.get("status", "VERIFIED"),
+            })
+
+        return {
+            "report_type": "ALL_DEBITS",
+            "financial_year": year if year else "ALL_TIME",
+            "period_label": f"Financial Year {year}" if year else "All Time (Cumulative)",
+            "generated_at": self._now_iso(),
+            "member": stmt,
+            "summary": {
+                "total_disbursed": round(total_disbursed, 2),
+                "disbursement_count": len(entries),
+                "category_breakdown": {k: round(v, 2) for k, v in cat_totals.items()},
+            },
+            "entries": entries,
+        }
 
     def get_member_loans_statement(self, member_id: int, year: Optional[int] = None) -> Dict[str, Any]:
         stmt = self.get_member_statement(member_id)
