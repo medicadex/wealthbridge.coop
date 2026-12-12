@@ -1936,7 +1936,9 @@ def verify_squad_payment(reference: str, user: Dict[str, Any] = Depends(get_curr
         data = res.get("data") or {}
         trans_status = data.get("transaction_status") or res.get("transaction_status") or ""
         if str(trans_status).lower() == "success":
-            amount_kobo = data.get("transaction_amount") or data.get("amount") or 0
+            gross_kobo = data.get("transaction_amount") or data.get("amount") or 0
+            net_kobo = data.get("merchant_amount") or gross_kobo
+            fee_kobo = max(0, int(float(gross_kobo)) - int(float(net_kobo)))
             raw_meta = data.get("meta") or {}
             target_member_id = None
             if isinstance(raw_meta, dict):
@@ -1953,7 +1955,10 @@ def verify_squad_payment(reference: str, user: Dict[str, Any] = Depends(get_curr
             crediting_member_id = target_member_id if target_member_id is not None else user.get("id")
             event_data = {
                 "reference": reference,
-                "amount": amount_kobo,
+                "amount": net_kobo,
+                "merchant_amount": net_kobo,
+                "transaction_amount": gross_kobo,
+                "charge_amount": fee_kobo,
                 "customer": {"email": user.get("email")},
                 "metadata": {
                     "member_id": crediting_member_id,

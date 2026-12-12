@@ -407,8 +407,12 @@ class FirestoreTreasuryMixin:
                 "reference": ref,
             }
 
-        amount_kobo = float(payload.get("amount") or payload.get("transaction_amount") or 0)
+        gross_kobo = float(payload.get("transaction_amount") or payload.get("amount") or 0)
+        amount_kobo = float(payload.get("merchant_amount") or gross_kobo)
+        fee_kobo = max(0.0, gross_kobo - amount_kobo) if gross_kobo > 0 else float(payload.get("charge_amount") or 0)
         amount_ngn = amount_kobo / 100.0
+        gross_ngn = gross_kobo / 100.0
+        fee_ngn = fee_kobo / 100.0
         customer = payload.get("customer") or {}
         cust_email = str(
             (customer.get("email") if isinstance(customer, dict) else "")
@@ -444,10 +448,12 @@ class FirestoreTreasuryMixin:
 
         dist_res = None
         if member_id is not None and amount_ngn > 0:
+            fee_note = f" (Gross NGN {gross_ngn:,.2f}, Squad Fee NGN {fee_ngn:,.2f})" if fee_ngn > 0 else ""
             dist_res = self.distribute_payment_by_advice(
                 member_id=member_id,
                 total_amount=amount_ngn,
                 payment_ref=ref,
+                narration=f"Squad Online Settlement: {ref}{fee_note}",
                 idempotency_key=f"squad_{ref}",
             )
 
@@ -456,6 +462,8 @@ class FirestoreTreasuryMixin:
             "reference": ref,
             "member_id": member_id,
             "amount": amount_ngn,
+            "gross_amount": gross_ngn,
+            "squad_fee": fee_ngn,
             "channel": "squad_online",
             "credited": bool(dist_res),
             "status": "PROCESSED" if dist_res else "UNMATCHED",
