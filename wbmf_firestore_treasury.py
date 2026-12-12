@@ -545,7 +545,7 @@ class FirestoreTreasuryMixin:
         if orig_txns:
             for t in orig_txns:
                 c = str(t.get("ledger_category") or "SAVINGS").upper()
-                k = int(t.get("amount_kobo") or naira_to_kobo(t.get("amount") or 0))
+                k = int(t.get("amount_kobo") or self._naira_to_kobo(t.get("amount") or 0))
                 if k > 0:
                     buckets_kobo[c] = buckets_kobo.get(c, 0) + k
         elif req_refund_kobo > 0:
@@ -584,22 +584,22 @@ class FirestoreTreasuryMixin:
             for cat, amt_kobo in buckets_kobo.items():
                 if cat == "SAVINGS":
                     sav["total_balance_kobo"] = max(0, int(sav.get("total_balance_kobo", 0)) - amt_kobo)
-                    sav["total_balance"] = kobo_to_naira(sav["total_balance_kobo"])
+                    sav["total_balance"] = self._kobo_to_naira(sav["total_balance_kobo"])
                 elif cat == "SHARE_CAPITAL":
                     shr["paid_up_amount_kobo"] = max(0, int(shr.get("paid_up_amount_kobo", 0)) - amt_kobo)
-                    shr["paid_up_amount"] = kobo_to_naira(shr["paid_up_amount_kobo"])
+                    shr["paid_up_amount"] = self._kobo_to_naira(shr["paid_up_amount_kobo"])
                     shr["units_held"] = int(shr["paid_up_amount_kobo"] // 100_000)
                     shr["is_minimum_met"] = shr["units_held"] >= 5
                     shr["benefits_qualified"] = shr["is_minimum_met"]
                 elif cat == "WELFARE_FUND":
                     wlf["total_contributed_kobo"] = max(0, int(wlf.get("total_contributed_kobo", 0)) - amt_kobo)
-                    wlf["total_contributed"] = kobo_to_naira(wlf["total_contributed_kobo"])
+                    wlf["total_contributed"] = self._kobo_to_naira(wlf["total_contributed_kobo"])
 
                 gl_lines.append({
                     "account_code": cat_gl.get(cat, "2010"),
                     "entry_type": "DEBIT",
                     "amount_kobo": amt_kobo,
-                    "amount": kobo_to_naira(amt_kobo),
+                    "amount": self._kobo_to_naira(amt_kobo),
                 })
 
                 tid = self.fs.next_seq("transactions")
@@ -612,7 +612,7 @@ class FirestoreTreasuryMixin:
                     "transaction_type": "DEBIT",
                     "ledger_category": cat,
                     "amount_kobo": amt_kobo,
-                    "amount": kobo_to_naira(amt_kobo),
+                    "amount": self._kobo_to_naira(amt_kobo),
                     "payment_method": "SQUAD_REFUND",
                     "channel_reference": f"REFUND-{ref}",
                     "narration": f"Squad Refund Reversal ({ref}): {payload.get('reason_for_refund') or 'Customer requested refund'}"[:255],
@@ -625,7 +625,7 @@ class FirestoreTreasuryMixin:
                 "account_code": "1010",
                 "entry_type": "CREDIT",
                 "amount_kobo": total_rev_kobo,
-                "amount": kobo_to_naira(total_rev_kobo),
+                "amount": self._kobo_to_naira(total_rev_kobo),
             })
 
             je_id = self.fs.next_seq("journal_entries")
@@ -656,7 +656,7 @@ class FirestoreTreasuryMixin:
             "event_type": str(event_type),
             "reference": ref,
             "member_id": member_id,
-            "amount": kobo_to_naira(total_rev_kobo),
+            "amount": self._kobo_to_naira(total_rev_kobo),
             "channel": "squad_refund",
             "debited": True,
             "status": "PROCESSED",
@@ -667,7 +667,7 @@ class FirestoreTreasuryMixin:
             "status": "SUCCESS",
             "reference": ref,
             "member_id": member_id,
-            "refunded_ngn": kobo_to_naira(total_rev_kobo),
+            "refunded_ngn": self._kobo_to_naira(total_rev_kobo),
             "reversed_txns": created_txns,
             "journal_entry_ref": je_ref,
         }
