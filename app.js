@@ -10897,7 +10897,7 @@ function SquadPay(options = {}) {
     customer_name: customerName,
     metadata: (options && options.metadata) || undefined,
     payment_channels: (options && options.payment_channels) || ['card', 'bank', 'ussd', 'transfer'],
-    pass_charge: (options && typeof options.pass_charge !== "undefined") ? options.pass_charge : false
+    pass_charge: (options && typeof options.pass_charge !== "undefined") ? options.pass_charge : true
   });
 
   squadInstance.setup();
