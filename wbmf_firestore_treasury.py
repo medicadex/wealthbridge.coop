@@ -482,6 +482,196 @@ class FirestoreTreasuryMixin:
 
     record_paystack_webhook_credit = record_squad_webhook_credit
 
+    def record_squad_refund_debit(self, event_type: str, data: Optional[Dict[str, Any]] = None, **kwargs) -> Dict[str, Any]:
+        """
+        Idempotently reverses a refunded Squad payment across member savings/shares/welfare
+        and posts a balancing GL reversal (Debit member liability / Credit Bank 1010).
+        """
+        payload = data if isinstance(data, dict) else {}
+        ref = str(
+            payload.get("transaction_ref")
+            or payload.get("transaction_reference")
+            or payload.get("reference")
+            or ""
+        ).strip()
+        if not ref:
+            raise ValueError("Transaction reference is required to process Squad refund.")
+
+        refund_log_id = f"refund_{ref}"
+        lock_id = f"squad_refund_{ref}"
+        existing = self.fs.get_doc("paystack_webhook_logs", refund_log_id)
+        if existing and (existing.get("debited") or self.fs.get_doc("_unique_locks", lock_id)):
+            return {
+                "status": "ALREADY_PROCESSED",
+                "message": f"Refund for reference '{ref}' was already processed.",
+                "reference": ref,
+            }
+
+        orig_txns = [
+            t for t in self.fs.query_eq("transactions", "channel_reference", ref, limit=50)
+            if str(t.get("transaction_type") or "").upper() == "CREDIT" and str(t.get("status") or "").upper() != "REVERSED"
+        ]
+        log_doc = self.fs.get_doc("paystack_webhook_logs", ref) or {}
+        member_id = None
+        if orig_txns:
+            member_id = int(orig_txns[0]["member_id"])
+        elif log_doc.get("member_id") is not None:
+            member_id = int(log_doc["member_id"])
+
+        if member_id is None:
+            self.fs.set_doc("paystack_webhook_logs", refund_log_id, {
+                "event_type": str(event_type),
+                "reference": ref,
+                "member_id": None,
+                "amount": float(payload.get("refund_amount") or payload.get("amount") or 0) / 100.0,
+                "channel": "squad_refund",
+                "debited": False,
+                "status": "UNMATCHED",
+                "created_at": self._now_iso(),
+            })
+            return {"status": "UNMATCHED", "reference": ref, "message": "No original credited member found for refund."}
+
+        req_refund_kobo = int(float(payload.get("refund_amount") or payload.get("amount") or 0))
+        cat_gl = {
+            "SAVINGS": "2010",
+            "TARGET_SAVINGS": "2020",
+            "WELFARE_FUND": "2030",
+            "SHARE_CAPITAL": "3010",
+            "ADMINISTRATIVE_LEVY": "4070",
+            "REGISTRATION_FEE": "4020",
+        }
+
+        buckets_kobo: Dict[str, int] = {}
+        if orig_txns:
+            for t in orig_txns:
+                c = str(t.get("ledger_category") or "SAVINGS").upper()
+                k = int(t.get("amount_kobo") or naira_to_kobo(t.get("amount") or 0))
+                if k > 0:
+                    buckets_kobo[c] = buckets_kobo.get(c, 0) + k
+        elif req_refund_kobo > 0:
+            buckets_kobo["SAVINGS"] = req_refund_kobo
+
+        if req_refund_kobo > 0 and sum(buckets_kobo.values()) > req_refund_kobo:
+            # Partial refund: trim starting from SAVINGS, then SHARE_CAPITAL, then WELFARE_FUND
+            rem = req_refund_kobo
+            trimmed: Dict[str, int] = {}
+            for c in ("SAVINGS", "SHARE_CAPITAL", "WELFARE_FUND", *list(buckets_kobo.keys())):
+                if c in buckets_kobo and c not in trimmed and rem > 0:
+                    take = min(rem, buckets_kobo[c])
+                    if take > 0:
+                        trimmed[c] = take
+                        rem -= take
+            buckets_kobo = trimmed
+
+        total_rev_kobo = sum(buckets_kobo.values())
+        if total_rev_kobo <= 0:
+            return {"status": "NO_BALANCE_TO_REVERSE", "reference": ref, "member_id": member_id}
+
+        tx = self.fs.begin_transaction()
+        try:
+            if self.fs.get_doc("_unique_locks", lock_id, transaction=tx):
+                return {"status": "ALREADY_PROCESSED", "reference": ref}
+
+            sav = self.fs.get_doc("savings_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "total_balance_kobo": 0, "encumbered_balance_kobo": 0}
+            shr = self.fs.get_doc("share_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "units_held": 0, "paid_up_amount_kobo": 0, "is_minimum_met": False, "benefits_qualified": False}
+            wlf = self.fs.get_doc("welfare_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "total_contributed_kobo": 0}
+
+            gl_lines: List[Dict[str, Any]] = []
+            created_txns: List[str] = []
+            now_iso = self._now_iso()
+            pay_date = now_iso[:10]
+
+            for cat, amt_kobo in buckets_kobo.items():
+                if cat == "SAVINGS":
+                    sav["total_balance_kobo"] = max(0, int(sav.get("total_balance_kobo", 0)) - amt_kobo)
+                    sav["total_balance"] = kobo_to_naira(sav["total_balance_kobo"])
+                elif cat == "SHARE_CAPITAL":
+                    shr["paid_up_amount_kobo"] = max(0, int(shr.get("paid_up_amount_kobo", 0)) - amt_kobo)
+                    shr["paid_up_amount"] = kobo_to_naira(shr["paid_up_amount_kobo"])
+                    shr["units_held"] = int(shr["paid_up_amount_kobo"] // 100_000)
+                    shr["is_minimum_met"] = shr["units_held"] >= 5
+                    shr["benefits_qualified"] = shr["is_minimum_met"]
+                elif cat == "WELFARE_FUND":
+                    wlf["total_contributed_kobo"] = max(0, int(wlf.get("total_contributed_kobo", 0)) - amt_kobo)
+                    wlf["total_contributed"] = kobo_to_naira(wlf["total_contributed_kobo"])
+
+                gl_lines.append({
+                    "account_code": cat_gl.get(cat, "2010"),
+                    "entry_type": "DEBIT",
+                    "amount_kobo": amt_kobo,
+                    "amount": kobo_to_naira(amt_kobo),
+                })
+
+                tid = self.fs.next_seq("transactions")
+                tref = f"TXN-REFUND-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{tid:05d}"
+                created_txns.append(tref)
+                self.fs.set_doc("transactions", str(tid), {
+                    "id": tid,
+                    "transaction_ref": tref,
+                    "member_id": member_id,
+                    "transaction_type": "DEBIT",
+                    "ledger_category": cat,
+                    "amount_kobo": amt_kobo,
+                    "amount": kobo_to_naira(amt_kobo),
+                    "payment_method": "SQUAD_REFUND",
+                    "channel_reference": f"REFUND-{ref}",
+                    "narration": f"Squad Refund Reversal ({ref}): {payload.get('reason_for_refund') or 'Customer requested refund'}"[:255],
+                    "status": "VERIFIED",
+                    "transaction_date": pay_date,
+                    "created_at": now_iso,
+                }, transaction=tx)
+
+            gl_lines.append({
+                "account_code": "1010",
+                "entry_type": "CREDIT",
+                "amount_kobo": total_rev_kobo,
+                "amount": kobo_to_naira(total_rev_kobo),
+            })
+
+            je_id = self.fs.next_seq("journal_entries")
+            je_ref = f"JE-REFUND-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{je_id:05d}"
+            self.fs.set_doc("journal_entries", str(je_id), {
+                "id": je_id,
+                "entry_ref": je_ref,
+                "entry_date": pay_date,
+                "description": f"Squad Refund Reversal for {ref}",
+                "source": "SQUAD_REFUND",
+                "status": "POSTED",
+                "total_debit_kobo": total_rev_kobo,
+                "total_credit_kobo": total_rev_kobo,
+                "lines": gl_lines,
+                "created_at": now_iso,
+            }, transaction=tx)
+
+            self.fs.set_doc("savings_accounts", str(member_id), sav, transaction=tx)
+            self.fs.set_doc("share_accounts", str(member_id), shr, transaction=tx)
+            self.fs.set_doc("welfare_accounts", str(member_id), wlf, transaction=tx)
+            self.fs.set_doc("_unique_locks", lock_id, {"reference": ref, "created_at": now_iso}, transaction=tx)
+            tx.commit()
+        except Exception:
+            tx.rollback()
+            raise
+
+        self.fs.set_doc("paystack_webhook_logs", refund_log_id, {
+            "event_type": str(event_type),
+            "reference": ref,
+            "member_id": member_id,
+            "amount": kobo_to_naira(total_rev_kobo),
+            "channel": "squad_refund",
+            "debited": True,
+            "status": "PROCESSED",
+            "reversed_txns": created_txns,
+            "created_at": self._now_iso(),
+        })
+        return {
+            "status": "SUCCESS",
+            "reference": ref,
+            "member_id": member_id,
+            "refunded_ngn": kobo_to_naira(total_rev_kobo),
+            "reversed_txns": created_txns,
+            "journal_entry_ref": je_ref,
+        }
+
     def get_or_create_member_dva(self, member_id: int, check_compulsory_kyc: bool = False, **kwargs) -> Dict[str, Any]:
         from squad_service import SquadService
         m = self.fs.get_doc("members", str(member_id)) or {}

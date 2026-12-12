@@ -26,7 +26,8 @@ load_dotenv(override=True)
 
 SQUAD_SECRET_KEY = os.getenv("SQUAD_SECRET_KEY", "")
 SQUAD_PUBLIC_KEY = os.getenv("SQUAD_PUBLIC_KEY", "")
-SQUAD_BASE_URL = os.getenv("SQUAD_BASE_URL", "https://sandbox-api-d.squadco.com")
+_DEFAULT_SQUAD_URL = "https://sandbox-api-d.squadco.com" if SQUAD_SECRET_KEY.startswith("sandbox_") else "https://api-d.squadco.com"
+SQUAD_BASE_URL = os.getenv("SQUAD_BASE_URL", _DEFAULT_SQUAD_URL)
 SQUAD_BENEFICIARY_ACCOUNT = os.getenv("SQUAD_BENEFICIARY_ACCOUNT", "").strip()
 TIMEOUT = 25
 
@@ -633,11 +634,53 @@ class SquadService:
     def verify_ussd_transaction(cls, transaction_ref: str) -> Dict[str, Any]:
         """
         Queries / reverifies a USSD transaction in sandbox / production.
-        GET https://sandbox-api-d.squadco.com/transaction/verify/ussd/{transaction_ref}
+        GET https://api-d.squadco.com/transaction/verify/ussd/{transaction_ref}
         """
         url = f"{SQUAD_BASE_URL}/transaction/verify/ussd/{transaction_ref}"
         try:
             resp = requests.get(url, headers=_get_headers(), timeout=TIMEOUT)
             return resp.json()
+        except Exception as e:
+            return {"status": 500, "success": False, "message": str(e)}
+
+    @classmethod
+    def get_refund_details(cls, reference: str) -> Dict[str, Any]:
+        """
+        Retrieves Squad transaction refund details (including gateway_transaction_ref).
+        GET https://api-d.squadco.com/transaction/refund-details/{reference}
+        """
+        url = f"{SQUAD_BASE_URL}/transaction/refund-details/{reference}"
+        try:
+            resp = requests.get(url, headers=_get_headers(), timeout=TIMEOUT)
+            return resp.json() if resp.content else {"status": resp.status_code, "success": False}
+        except Exception as e:
+            return {"status": 500, "success": False, "message": str(e)}
+
+    @classmethod
+    def initiate_refund(
+        cls,
+        gateway_transaction_ref: str,
+        transaction_ref: str,
+        refund_type: str = "Full",
+        reason_for_refund: str = "Customer requested refund",
+        refund_amount_kobo: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Initiates a full or partial refund via GTSquad Refund API.
+        POST https://api-d.squadco.com/transaction/refund
+        """
+        url = f"{SQUAD_BASE_URL}/transaction/refund"
+        rtype = "Partial" if str(refund_type or "").strip().lower() == "partial" else "Full"
+        payload: Dict[str, Any] = {
+            "gateway_transaction_ref": str(gateway_transaction_ref).strip(),
+            "transaction_ref": str(transaction_ref).strip(),
+            "refund_type": rtype,
+            "reason_for_refund": str(reason_for_refund or "Customer requested refund").strip(),
+        }
+        if rtype == "Partial" and refund_amount_kobo is not None:
+            payload["refund_amount"] = str(int(refund_amount_kobo))
+        try:
+            resp = requests.post(url, json=payload, headers=_get_headers(), timeout=TIMEOUT)
+            return resp.json() if resp.content else {"status": resp.status_code, "success": resp.ok}
         except Exception as e:
             return {"status": 500, "success": False, "message": str(e)}

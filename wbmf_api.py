@@ -1986,11 +1986,66 @@ async def squad_webhook(request: Request):
         payload = json.loads(body_bytes.decode("utf-8"))
         event = payload.get("Event", "") or payload.get("event", "charge.success")
         data = payload.get("Body", {}) or payload.get("data", {})
-        result = db.record_squad_webhook_credit(event, data)
+        if "refund" in str(event).lower():
+            result = db.record_squad_refund_debit(event, data)
+        else:
+            result = db.record_squad_webhook_credit(event, data)
         return {"status": "success", "result": result}
     except Exception as e:
         print(f"[Squad Webhook Notice] {e}")
         return {"status": "received"}
+class SquadRefundRequest(BaseModel):
+    transaction_ref: str = Field(..., description="Original Squad transaction reference")
+    gateway_transaction_ref: Optional[str] = Field(default=None, description="Squad gateway_transaction_ref (auto-fetched via refund-details if omitted)")
+    refund_type: str = Field(default="Full", description="Full or Partial")
+    reason_for_refund: str = Field(default="Customer requested refund", description="Reason for refund")
+    refund_amount_ngn: Optional[float] = Field(default=None, description="Partial refund amount in Naira (required if refund_type=Partial)")
+
+
+@app.get("/api/squad/refund-details/{reference}")
+def get_squad_refund_details(reference: str, user: Dict[str, Any] = Depends(get_current_user)):
+    """Executive/Treasury: retrieves Squad refund details for a transaction reference."""
+    if not (user.get("is_executive") or "manage_finances" in user.get("permissions", [])):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only authorized Treasury/Executive officers can inspect Squad refund details.")
+    return SquadService.get_refund_details(reference)
+
+
+@app.post("/api/squad/refund")
+def initiate_squad_refund(payload: SquadRefundRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Executive/Treasury: initiates a full/partial refund on Squad and reverses member ledger/GL idempotently."""
+    if not (user.get("is_executive") or "manage_finances" in user.get("permissions", [])):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only authorized Treasury/Executive officers can initiate Squad refunds.")
+
+    gway_ref = (payload.gateway_transaction_ref or "").strip()
+    if not gway_ref:
+        details = SquadService.get_refund_details(payload.transaction_ref)
+        d = details.get("data") or {}
+        if isinstance(d, list) and d:
+            d = d[0]
+        if isinstance(d, dict):
+            gway_ref = str(d.get("gateway_transaction_ref") or d.get("transaction_id") or "").strip()
+        if not gway_ref:
+            raise HTTPException(status_code=400, detail="Could not resolve gateway_transaction_ref from Squad refund-details. Provide gateway_transaction_ref explicitly.")
+
+    refund_kobo = int(round(float(payload.refund_amount_ngn) * 100)) if (payload.refund_amount_ngn is not None and str(payload.refund_type).lower() == "partial") else None
+    sq_res = SquadService.initiate_refund(
+        gateway_transaction_ref=gway_ref,
+        transaction_ref=payload.transaction_ref,
+        refund_type=payload.refund_type,
+        reason_for_refund=payload.reason_for_refund,
+        refund_amount_kobo=refund_kobo,
+    )
+    if not sq_res.get("success") and int(sq_res.get("status") or 0) not in (200, 201):
+        raise HTTPException(status_code=400, detail=sq_res.get("message") or "Squad refund request failed.")
+
+    reversal = db.record_squad_refund_debit("refund.successful", {
+        "transaction_ref": payload.transaction_ref,
+        "refund_amount": refund_kobo or 0,
+        "reason_for_refund": payload.reason_for_refund,
+    })
+    return {"status": "success", "squad": sq_res, "ledger_reversal": reversal}
+
+
 # =========================================================================
 # GTSQUAD DIRECT API SUITE (Card Process & Authorize, Direct Debit, USSD)
 # =========================================================================
