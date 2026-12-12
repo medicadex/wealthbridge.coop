@@ -10658,6 +10658,11 @@ async function handleSquadPaymentSubmit(event) {
         key: squadKey || undefined,
         amount: amount,
         purpose: purpose,
+        metadata: {
+          member_id: currentUser ? currentUser.id : undefined,
+          member_code: currentUser ? currentUser.member_code : undefined,
+          purpose: purpose
+        },
         email: (typeof currentUser !== "undefined" && currentUser && currentUser.email) || "wealthbridge.coopsociety@gmail.com"
       });
       return;
@@ -10790,14 +10795,27 @@ function SquadPay(options = {}) {
         statusEl.classList.remove("hidden");
       }
       const vRef = (transaction && (transaction.reference || transaction.transaction_ref)) || transRef;
+      let verifyOk = false;
+      let verifyErrMsg = "";
       try {
-        await fetch(`${API_BASE_URL}/squad/verify/${vRef}`, {
+        const vRes = await fetch(`${API_BASE_URL}/squad/verify/${encodeURIComponent(vRef)}`, {
           headers: typeof getAuthHeaders === "function" ? getAuthHeaders() : {}
         });
+        if (vRes.ok) {
+          verifyOk = true;
+        } else {
+          const vErr = await vRes.json().catch(() => ({}));
+          verifyErrMsg = formatApiErrorMessage(vErr.detail, "Server verification failed.");
+        }
       } catch (vErr) {
         console.warn("GTSquad verification notice:", vErr);
+        verifyErrMsg = "Network error while verifying payment with server.";
       }
-      alert(`✓ Payment of ₦${(amountKobo / 100).toLocaleString(undefined, {minimumFractionDigits: 2})} received successfully via GTSquad! Your cooperative account has been credited.`);
+      if (verifyOk) {
+        alert(`✓ Payment of ₦${(amountKobo / 100).toLocaleString(undefined, {minimumFractionDigits: 2})} received and credited to your cooperative account!`);
+      } else {
+        alert(`⚠️ Squad payment succeeded (Ref: ${vRef}), but automatic ledger crediting reported: ${verifyErrMsg}\n\nPlease refresh or contact treasury with your reference.`);
+      }
       if (typeof closeSquadOnlinePaymentModal === "function") closeSquadOnlinePaymentModal();
       if (options && typeof options.onSuccess === "function") options.onSuccess(transaction);
       if (typeof loadAuthenticatedMember === "function") await loadAuthenticatedMember();
@@ -10810,6 +10828,7 @@ function SquadPay(options = {}) {
     currency_code: (options && options.currency_code) || "NGN",
     transaction_ref: transRef,
     customer_name: customerName,
+    metadata: (options && options.metadata) || undefined,
     payment_channels: (options && options.payment_channels) || ['card', 'bank', 'ussd', 'transfer'],
     pass_charge: (options && typeof options.pass_charge !== "undefined") ? options.pass_charge : false
   });

@@ -259,19 +259,32 @@ class FirestoreTreasuryMixin:
 
     def distribute_payment_by_advice(self, member_id: int, total_amount: float, payment_ref: str, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
         adv = self.generate_or_get_monthly_advice(member_id)
-        alloc = {
-            "SAVINGS": float(adv.get("amount_regular_savings") or 0.0),
-            "SHARE_CAPITAL": float(adv.get("amount_share_capital") or 0.0),
-            "WELFARE_FUND": float(adv.get("amount_welfare") or 0.0),
-        }
-        diff = round(float(total_amount) - sum(alloc.values()), 2)
-        alloc["SAVINGS"] = max(0.0, alloc["SAVINGS"] + diff)
+        remaining = round(float(total_amount or 0.0), 2)
+        if remaining <= 0:
+            raise ValueError("Total payment amount must be greater than zero.")
+
+        # Exact waterfall allocation so sum(alloc.values()) == total_amount even for small partial payments
+        alloc: Dict[str, float] = {}
+        for cat, field in (
+            ("WELFARE_FUND", "amount_welfare"),
+            ("SHARE_CAPITAL", "amount_share_capital"),
+        ):
+            target = round(float(adv.get(field) or 0.0), 2)
+            take = round(min(remaining, target), 2)
+            if take > 0:
+                alloc[cat] = take
+                remaining = round(remaining - take, 2)
+
+        if remaining > 0:
+            alloc["SAVINGS"] = remaining
+
         return self.process_simplified_remittance(
             member_id=member_id,
-            total_amount=total_amount,
+            source=kwargs.get("source") or "SQUAD_ONLINE",
+            total_amount=float(total_amount),
             payment_date=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             payment_ref=payment_ref,
-            narration=f"Advice-based distribution ({adv['advice_reference']})",
+            narration=kwargs.get("narration") or f"Advice-based distribution ({adv['advice_reference']})",
             allocations=alloc,
             officer_id=officer_id,
             idempotency_key=kwargs.get("idempotency_key"),
@@ -379,7 +392,12 @@ class FirestoreTreasuryMixin:
             )
 
         payload = data if isinstance(data, dict) else {}
-        ref = str(payload.get("transaction_reference") or payload.get("reference") or f"SQD-REF-{int(time.time() * 1000)}")
+        ref = str(
+            payload.get("transaction_ref")
+            or payload.get("transaction_reference")
+            or payload.get("reference")
+            or f"SQD-REF-{int(time.time() * 1000)}"
+        )
         existing = self.fs.get_doc("paystack_webhook_logs", ref)
         if existing:
             return {
@@ -391,7 +409,11 @@ class FirestoreTreasuryMixin:
         amount_kobo = float(payload.get("amount") or payload.get("transaction_amount") or 0)
         amount_ngn = amount_kobo / 100.0
         customer = payload.get("customer") or {}
-        cust_email = str(customer.get("email") or "").strip().lower()
+        cust_email = str(
+            (customer.get("email") if isinstance(customer, dict) else "")
+            or payload.get("email")
+            or ""
+        ).strip().lower()
         dedicated = payload.get("dedicated_account") or {}
         dva_num = dedicated.get("account_number") if isinstance(dedicated, dict) else None
         metadata = payload.get("metadata") or payload.get("meta") or {}
