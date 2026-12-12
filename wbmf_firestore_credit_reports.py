@@ -366,16 +366,162 @@ class FirestoreCreditReportsMixin:
             "loans": loans,
         }
 
-    def get_member_passbook_ledger(self, member_id: int, year: Optional[int] = None) -> List[Dict[str, Any]]:
+    def get_member_passbook_ledger(self, member_id: int, year: Optional[int] = None) -> Dict[str, Any]:
+        stmt = self.get_member_statement(member_id)
         rows = self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
-        rows.sort(key=lambda x: str(x.get("created_at", "")))
-        return [r for r in rows if not year or str(r.get("created_at", "")).startswith(str(year))]
+        rows = [
+            r for r in rows
+            if r.get("status") != "REVERSED"
+            and (not year or str(r.get("transaction_date") or r.get("created_at") or "").startswith(str(year)))
+        ]
+        rows.sort(key=lambda x: (str(x.get("transaction_date") or x.get("created_at") or ""), int(x.get("id") or 0)))
+
+        run_sav = run_shr = run_wlf = 0.0
+        cred_sav = cred_shr = cred_wlf = cred_oth = 0.0
+        deb_sav = deb_oth = 0.0
+        entries = []
+        for tx in rows:
+            ttype = str(tx.get("transaction_type") or "CREDIT").upper()
+            cat = str(tx.get("ledger_category") or "SAVINGS").upper()
+            amt = round(float(tx.get("amount") or 0.0), 2)
+            if ttype == "CREDIT":
+                if cat == "SAVINGS":
+                    run_sav = round(run_sav + amt, 2)
+                    cred_sav = round(cred_sav + amt, 2)
+                elif cat == "SHARE_CAPITAL":
+                    run_shr = round(run_shr + amt, 2)
+                    cred_shr = round(cred_shr + amt, 2)
+                elif cat == "WELFARE_FUND":
+                    run_wlf = round(run_wlf + amt, 2)
+                    cred_wlf = round(cred_wlf + amt, 2)
+                else:
+                    cred_oth = round(cred_oth + amt, 2)
+            else:
+                if cat == "SAVINGS":
+                    run_sav = round(run_sav - amt, 2)
+                    deb_sav = round(deb_sav + amt, 2)
+                else:
+                    deb_oth = round(deb_oth + amt, 2)
+            run_tot = round(run_sav + run_shr + run_wlf, 2)
+            tx_date_str = str(tx.get("transaction_date") or tx.get("created_at") or "")[:16].replace("T", " ")
+            entries.append({
+                "id": tx.get("id"),
+                "transaction_ref": tx.get("transaction_ref"),
+                "transaction_date": tx_date_str,
+                "transaction_type": ttype,
+                "ledger_category": cat,
+                "amount": amt,
+                "payment_method": tx.get("payment_method") or "POLARIS_BANK_TRANSFER",
+                "channel_reference": tx.get("channel_reference") or tx.get("transaction_ref"),
+                "narration": tx.get("narration") or "",
+                "status": tx.get("status", "VERIFIED"),
+                "running_savings": run_sav,
+                "running_shares": run_shr,
+                "running_welfare": run_wlf,
+                "running_total": run_tot,
+            })
+
+        tot_cred = round(cred_sav + cred_shr + cred_wlf + cred_oth, 2)
+        tot_deb = round(deb_sav + deb_oth, 2)
+        closing_sav = float(stmt.get("savings_balance") or run_sav)
+        closing_shr = float(stmt.get("share_capital") or run_shr)
+        closing_wlf = float(stmt.get("welfare_balance") or run_wlf)
+        closing_tot = round(closing_sav + closing_shr + closing_wlf, 2)
+        return {
+            "report_type": "PASSBOOK_LEDGER",
+            "financial_year": year if year else "ALL_TIME",
+            "period_label": f"Financial Year {year}" if year else "All Time (Cumulative)",
+            "generated_at": self._now_iso(),
+            "member": stmt,
+            "opening_balances": {"regular_savings": 0.0, "share_capital": 0.0, "welfare_fund": 0.0, "total_equity": 0.0},
+            "period_movements": {
+                "total_credits": tot_cred,
+                "total_debits": tot_deb,
+                "net_movement": round(tot_cred - tot_deb, 2),
+                "credits_savings": cred_sav,
+                "credits_shares": cred_shr,
+                "credits_welfare": cred_wlf,
+                "credits_other": cred_oth,
+                "debits_savings": deb_sav,
+                "debits_other": deb_oth,
+                "transaction_count": len(entries),
+            },
+            "closing_balances": {
+                "regular_savings": closing_sav,
+                "share_capital": closing_shr,
+                "share_units": int(closing_shr // 1000),
+                "welfare_fund": closing_wlf,
+                "total_equity": closing_tot,
+                "ordinary_loan_capacity_2x": round(closing_sav * 2.0, 2),
+            },
+            "entries": entries,
+        }
 
     def get_member_unified_ledger(self, member_id: int, limit: int = 200, offset: int = 0, year: Optional[int] = None, **kwargs) -> Dict[str, Any]:
         stmt = self.get_member_statement(member_id)
-        txns = self.get_member_passbook_ledger(member_id, year=year)
+        rows = self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
+        rows = [
+            r for r in rows
+            if r.get("status") != "REVERSED"
+            and (not year or str(r.get("transaction_date") or r.get("created_at") or "").startswith(str(year)))
+        ]
+        rows.sort(key=lambda x: (str(x.get("transaction_date") or x.get("created_at") or ""), int(x.get("id") or 0)), reverse=True)
+
+        grouped_txns: Dict[str, Dict[str, Any]] = {}
+        for r in rows:
+            g_key = str(r.get("channel_reference") or "").strip() or str(r.get("transaction_ref") or r.get("id"))
+            t_date_str = str(r.get("transaction_date") or r.get("created_at") or "")[:16].replace("T", " ")
+            ttype = str(r.get("transaction_type") or "CREDIT").upper()
+            cat = str(r.get("ledger_category") or "SAVINGS").upper()
+            amt = round(float(r.get("amount") or 0.0), 2)
+            pm = r.get("payment_method") or "POLARIS_BANK_TRANSFER"
+
+            if g_key not in grouped_txns:
+                grouped_txns[g_key] = {
+                    "id": r.get("id"),
+                    "transaction_ref": g_key,
+                    "channel_reference": r.get("channel_reference") or g_key,
+                    "date": t_date_str,
+                    "type": ttype,
+                    "direction": "INFLOW" if ttype == "CREDIT" else "OUTFLOW",
+                    "channel": pm,
+                    "category": "CONSOLIDATED_REMITTANCE",
+                    "amount": amt,
+                    "narration": r.get("narration") or "Inward Remittance Lodgement",
+                    "status": r.get("status", "VERIFIED"),
+                    "distribution": {
+                        "savings": 0.0,
+                        "shares": 0.0,
+                        "welfare": 0.0,
+                        "admin_levy": 0.0,
+                        "loan": 0.0,
+                        "fines": 0.0,
+                        "registration": 0.0,
+                    },
+                    "breakdown_items": [],
+                }
+            else:
+                grouped_txns[g_key]["amount"] = round(grouped_txns[g_key]["amount"] + amt, 2)
+
+            d = grouped_txns[g_key]["distribution"]
+            if cat == "SAVINGS": d["savings"] = round(d["savings"] + amt, 2)
+            elif cat == "SHARE_CAPITAL": d["shares"] = round(d["shares"] + amt, 2)
+            elif cat == "WELFARE_FUND": d["welfare"] = round(d["welfare"] + amt, 2)
+            elif cat == "REGISTRATION_FEE": d["registration"] = round(d["registration"] + amt, 2)
+            elif cat == "LOAN_REPAYMENT": d["loan"] = round(d["loan"] + amt, 2)
+            elif cat == "DISCIPLINARY_FINE": d["fines"] = round(d["fines"] + amt, 2)
+            elif cat == "ADMINISTRATIVE_LEVY": d["admin_levy"] = round(d["admin_levy"] + amt, 2)
+
+            grouped_txns[g_key]["breakdown_items"].append({
+                "id": r.get("id"),
+                "ref": r.get("transaction_ref"),
+                "category": cat,
+                "amount": amt,
+            })
+
+        items = list(grouped_txns.values())
+        sliced = items[offset:offset + limit]
         ls = self.get_member_loans_statement(member_id, year=year)
-        sliced = txns[offset:offset + limit]
         sav = float(stmt.get("savings_balance") or 0.0)
         shr = float(stmt.get("share_capital") or 0.0)
         wlf = float(stmt.get("welfare_balance") or 0.0)
@@ -390,10 +536,10 @@ class FirestoreCreditReportsMixin:
                 "targets": 0.0,
                 "active_loan": out_l,
                 "admin_dues_arrears": 0.0,
-                "net_equity": round(sav + shr + wlf - out_l, 2),
+                "net_equity": round(sav + shr + wlf, 2),
             },
             "entries": sliced,
-            "total_count": len(txns),
+            "total_count": len(items),
             "statement": stmt,
             "transactions": sliced,
             "loans": ls.get("loans", []),
