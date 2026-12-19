@@ -9546,6 +9546,11 @@ async function loadPendingContactChanges() {
           currVal.push(`<div><strong>Address:</strong> ${item.current_address || 'None'}</div>`);
           propVal.push(`<div><strong>Address:</strong> <span class="diff-new">${item.pending_address}</span></div>`);
         }
+        if (item.pending_bank_account_number || item.pending_bank_name || item.pending_bank_account_name) {
+          fields.push("Bank Account");
+          currVal.push(`<div><strong>Bank:</strong> ${item.current_bank_name || 'None'} (${item.current_bank_account_number || 'None'})</div>`);
+          propVal.push(`<div><strong>Bank:</strong> <span class="diff-new">${item.pending_bank_name || item.current_bank_name || ''} (${item.pending_bank_account_number || item.current_bank_account_number || ''})</span></div>`);
+        }
 
         const rawDate = item.contact_change_requested_at || item.requested_at;
         const dateStr = rawDate ? String(rawDate).replace("T", " ").substring(0, 16) : "Recent";
