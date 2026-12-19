@@ -1937,6 +1937,13 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
                 "status": "SUCCESS", "listing_status": "PENDING_APPROVAL",
                 "message": "Listing submitted for cooperative approval.",
             }
+        _notify_all_members(
+            "MARKETPLACE_LISTING",
+            f"New Goods in Marketplace: {product.get('product_title')}",
+            f"{store.get('business_trading_name') or 'A member store'} just listed '{product.get('product_title')}' for NGN {float(product.get('price') or 0):,.2f}.",
+            "INFO", "MARKETPLACE_PRODUCT", product_id,
+            exclude_member_id=store.get("member_id"),
+        )
         return {"status": "SUCCESS", "listing_status": "PUBLISHED", "message": "Listing published to the catalogue."}
 
     @router.post("/my-store/products/{product_id}/unpublish")
@@ -2261,6 +2268,18 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
              "total_amount": float(total), "order_status": order_status},
             f"Purchase {ref} created ({PAYMENT_OPTION_LABELS.get(option)}).",
             resource_type="marketplace_order",
+        )
+        _notify_member(
+            product.get("store_member_id"), "MARKETPLACE_ORDER",
+            f"New Marketplace Order: {ref}",
+            f"{user.get('full_name') or 'A cooperator'} ordered {quantity}x '{product.get('product_title')}' (NGN {float(total):,.2f}).",
+            "INFO", "MARKETPLACE_ORDER", order_id,
+        )
+        _notify_member(
+            user.get("id"), "MARKETPLACE_ORDER",
+            f"Order Placed: {ref}",
+            f"Your order for {quantity}x '{product.get('product_title')}' (NGN {float(total):,.2f}) has been recorded ({order_status}).",
+            "SUCCESS", "MARKETPLACE_ORDER", order_id,
         )
 
         return {
@@ -2764,6 +2783,22 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
     def _notify_member(member_id, category, title, message, severity="INFO", ref_type=None, ref_id=None):
         if not isinstance(member_id, int):
             return
+        if hasattr(db, "create_notification"):
+            try:
+                db.create_notification(
+                    recipient_type="MEMBER",
+                    recipient_id=member_id,
+                    category=category,
+                    title=title,
+                    message=message,
+                    severity=severity,
+                    reference_type=ref_type,
+                    reference_id=str(ref_id) if ref_id is not None else None,
+                    action_route="marketplace",
+                )
+                return
+            except Exception as e:
+                logger.warning(f"[MARKETPLACE NOTIFY MEMBER] {e}")
         _write(
             db,
             """
@@ -2776,6 +2811,22 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         )
 
     def _notify_admins(category, title, message, severity="INFO", ref_type=None, ref_id=None):
+        if hasattr(db, "create_notification"):
+            try:
+                db.create_notification(
+                    recipient_type="EXCO",
+                    category=category,
+                    title=title,
+                    message=message,
+                    severity=severity,
+                    target_roles=["GENERAL_SECRETARY", "PRESIDENT", "TREASURER", "FINANCIAL_SECRETARY"],
+                    reference_type=ref_type,
+                    reference_id=str(ref_id) if ref_id is not None else None,
+                    action_route="executive",
+                )
+                return
+            except Exception as e:
+                logger.warning(f"[MARKETPLACE NOTIFY ADMINS] {e}")
         _write(
             db,
             """
@@ -2786,6 +2837,24 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
             (category, title, message, severity, ref_type,
              str(ref_id) if ref_id is not None else None),
         )
+
+    def _notify_all_members(category, title, message, severity="INFO", ref_type=None, ref_id=None, exclude_member_id=None):
+        if hasattr(db, "create_notification"):
+            try:
+                db.create_notification(
+                    recipient_type="ALL_MEMBERS",
+                    category=category,
+                    title=title,
+                    message=message,
+                    severity=severity,
+                    reference_type=ref_type,
+                    reference_id=str(ref_id) if ref_id is not None else None,
+                    action_route="marketplace",
+                    exclude_member_id=exclude_member_id,
+                )
+                return
+            except Exception as e:
+                logger.warning(f"[MARKETPLACE NOTIFY ALL MEMBERS] {e}")
 
     def _compute_settlement_amounts(order: Dict[str, Any]) -> Dict[str, Any]:
         """Seller payable = order total less the marketplace-admin sales commission."""
@@ -4782,6 +4851,14 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
             f"Your listing '{product.get('product_title')}' is now {LISTING_STATUS_LABELS.get(new_status, new_status)}. {note}",
             "INFO", "MARKETPLACE_PRODUCT", product_id,
         )
+        if new_status == "PUBLISHED":
+            _notify_all_members(
+                "MARKETPLACE_LISTING",
+                f"New Goods in Marketplace: {product.get('product_title')}",
+                f"'{product.get('product_title')}' (NGN {float(product.get('price') or 0):,.2f}) is now live in the cooperative marketplace.",
+                "INFO", "MARKETPLACE_PRODUCT", product_id,
+                exclude_member_id=product.get("store_member_id"),
+            )
         return {"status": "SUCCESS", "listing_status": new_status, "message": f"Listing {new_status.lower()}."}
 
     @router.post("/admin/listings/{product_id}/approve")
