@@ -708,6 +708,8 @@ class WealthbridgeFirestoreDB(
             "membership_status": m.get("status"),
             "registration_fee_paid": reg_paid,
             "kyc_completion_percent": kyc_pct,
+            "email_verified": bool(m.get("email_verified", False)),
+            "firebase_uid": m.get("firebase_uid"),
             "must_change_password": bool(m.get("must_change_password", False)),
             "is_executive": bool(exec_roles),
             "is_admin_only": False,
@@ -717,6 +719,19 @@ class WealthbridgeFirestoreDB(
             "roles": sorted(set(norm_roles)),
             "permissions": sorted(perms_set) if is_active else [],
         }
+
+    def mark_firebase_email_verified(self, member_id: int, firebase_uid: str, email: str) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        self.fs.set_doc("members", str(member_id), {
+            "email_verified": True,
+            "firebase_uid": str(firebase_uid or ""),
+            "email_verified_at": now_iso,
+            "updated_at": now_iso,
+        })
+        return {"status": "success", "email_verified": True, "firebase_uid": firebase_uid}
 
     def change_password(self, member_id: Any, old_password: str, new_password: str) -> Dict[str, Any]:
         if len(new_password or "") < 8:

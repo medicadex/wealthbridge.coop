@@ -1474,6 +1474,63 @@ async function handleLoginSubmit(e) {
       return;
     }
 
+    // Firebase Email Verification Gate (when Firestore user has email_verified === false)
+    const verifyBox = document.getElementById("login-verify-email-box");
+    const verifyText = document.getElementById("login-verify-email-text");
+    if (verifyBox) verifyBox.classList.add("hidden");
+
+    const needsFirebaseVerify = (
+      data.user
+      && !data.user.is_admin_only
+      && data.user.email
+      && data.user.email_verified === false
+      && typeof window.firebase !== "undefined"
+      && firebase.apps && firebase.apps.length > 0
+    );
+
+    if (needsFirebaseVerify) {
+      try {
+        let fbCred = null;
+        try {
+          fbCred = await firebase.auth().signInWithEmailAndPassword(data.user.email, password);
+        } catch (fbErr) {
+          if (fbErr && (fbErr.code === "auth/user-not-found" || fbErr.code === "auth/invalid-credential")) {
+            try {
+              fbCred = await firebase.auth().createUserWithEmailAndPassword(data.user.email, password);
+            } catch (_) {
+              fbCred = null;
+            }
+          }
+        }
+        if (fbCred && fbCred.user) {
+          await fbCred.user.reload();
+          if (!fbCred.user.emailVerified) {
+            try { await fbCred.user.sendEmailVerification(); } catch (_) {}
+            window._pendingFirebaseLogin = { data, password };
+            if (verifyText) {
+              verifyText.innerHTML = `A verification link has been sent to <strong>${escapeHTML(data.user.email)}</strong>. Please open your inbox (or spam folder), click the link, then click <strong>I've Verified — Continue</strong>.`;
+            }
+            if (verifyBox) verifyBox.classList.remove("hidden");
+            showLoginAlert("📧 Please verify your email address to activate your portal session.", "info");
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = "Sign In to Portal →";
+            }
+            return;
+          }
+          const idToken = await fbCred.user.getIdToken(true);
+          await fetch(`${API_BASE_URL}/auth/firebase-verify`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${data.token}` },
+            body: JSON.stringify({ id_token: idToken })
+          });
+          data.user.email_verified = true;
+        }
+      } catch (fbGateErr) {
+        console.warn("Firebase verification gate notice:", fbGateErr);
+      }
+    }
+
     // Success!
     currentUser = data.user;
     localStorage.setItem("wmc_user", JSON.stringify(currentUser));
@@ -1538,6 +1595,56 @@ function quickLoginAs(memberCode, password = "Wealthbridge@2026") {
   if (passInput) passInput.value = password;
   handleLoginSubmit(new Event("submit"));
 }
+
+async function resendFirebaseVerificationEmail() {
+  const btn = document.getElementById("btn-resend-fb-verify");
+  if (btn) { btn.disabled = true; btn.textContent = "Sending..."; }
+  try {
+    const user = (typeof window.firebase !== "undefined" && firebase.apps && firebase.apps.length) ? firebase.auth().currentUser : null;
+    if (!user) {
+      alert("Please click Sign In first so we can locate your account and resend the verification email.");
+      return;
+    }
+    await user.sendEmailVerification();
+    showLoginAlert(`✅ Verification email resent to ${user.email}. Check your inbox and spam folder.`, "success");
+  } catch (err) {
+    showLoginAlert(`⚠️ Could not resend email: ${err && err.message ? err.message : "Please try again in a minute."}`, "error");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Resend Verification Email"; }
+  }
+}
+window.resendFirebaseVerificationEmail = resendFirebaseVerificationEmail;
+
+async function retryFirebaseVerifiedLogin() {
+  const pending = window._pendingFirebaseLogin;
+  if (!pending || !pending.data) {
+    handleLoginSubmit(new Event("submit"));
+    return;
+  }
+  try {
+    const fbUser = (typeof window.firebase !== "undefined" && firebase.apps && firebase.apps.length) ? firebase.auth().currentUser : null;
+    if (fbUser) {
+      await fbUser.reload();
+      if (!fbUser.emailVerified) {
+        showLoginAlert("⚠️ Your email is still not verified. Please click the link in your email first.", "error");
+        return;
+      }
+      const idToken = await fbUser.getIdToken(true);
+      await fetch(`${API_BASE_URL}/auth/firebase-verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${pending.data.token}` },
+        body: JSON.stringify({ id_token: idToken })
+      });
+    }
+    window._pendingFirebaseLogin = null;
+    const verifyBox = document.getElementById("login-verify-email-box");
+    if (verifyBox) verifyBox.classList.add("hidden");
+    handleLoginSubmit(new Event("submit"));
+  } catch (err) {
+    showLoginAlert("⚠️ Could not confirm verification yet. Please try Sign In again.", "error");
+  }
+}
+window.retryFirebaseVerifiedLogin = retryFirebaseVerifiedLogin;
 
 async function handleLogout(isManual = true, reason = "MANUAL") {
   if (window.wmcInactivityManager) {
@@ -8473,7 +8580,30 @@ async function handleRegistrationSubmit(e) {
     const memberName = data.full_name || `${firstName} ${lastName}`;
     const initialPwd = data.default_password || password;
 
-    showRegAlert(`✅ ${data.message || 'Registration successful!'} Assigned Member Code: ${assignedCode}. Initial Password: ${initialPwd}`, "success");
+    // Enroll in Firebase Auth and send email verification link
+    let fbVerifyNote = "";
+    if (typeof window.firebase !== "undefined" && firebase.apps && firebase.apps.length > 0 && email) {
+      try {
+        let fbUser = null;
+        try {
+          const cred = await firebase.auth().createUserWithEmailAndPassword(email, initialPwd);
+          fbUser = cred.user;
+        } catch (fbRegErr) {
+          if (fbRegErr && fbRegErr.code === "auth/email-already-in-use") {
+            const cred = await firebase.auth().signInWithEmailAndPassword(email, initialPwd).catch(() => null);
+            fbUser = cred ? cred.user : null;
+          }
+        }
+        if (fbUser && !fbUser.emailVerified) {
+          await fbUser.sendEmailVerification();
+          fbVerifyNote = ` A verification link was also sent to ${email} — please verify your email before signing in.`;
+        }
+      } catch (fbErr) {
+        console.warn("Firebase registration verification notice:", fbErr);
+      }
+    }
+
+    showRegAlert(`✅ ${data.message || 'Registration successful!'} Assigned Member Code: ${assignedCode}. Initial Password: ${initialPwd}.${fbVerifyNote}`, "success");
     submitBtn.textContent = "Registered Successfully!";
 
     setTimeout(() => {
