@@ -16688,16 +16688,30 @@ class WealthbridgeDB:
                     else:
                         cursor.execute("UPDATE savings_accounts SET total_balance = total_balance + %s WHERE member_id = %s;", (Decimal(str(alloc_targets)), member_id))
 
-                cursor.execute("""
-                    SELECT id, amount_fines, amount_registration_fee, amount_loan_repayment, amount_welfare,
-                           amount_admin_levy, amount_share_capital, amount_regular_savings, amount_target_savings,
-                           total_expected_amount, total_amount_paid, paid_fines, paid_registration,
-                           paid_loan, paid_welfare, paid_admin_levy, paid_shares, paid_savings, paid_targets
-                    FROM payment_advices
-                    WHERE member_id = %s
-                    ORDER BY id DESC LIMIT 1 FOR UPDATE;
-                """, (member_id,))
-                adv_row = cursor.fetchone()
+                target_bp = str(clean_date)[:7] if clean_date else ""
+                adv_row = None
+                if len(target_bp) == 7 and target_bp[4] == "-":
+                    cursor.execute("""
+                        SELECT id, amount_fines, amount_registration_fee, amount_loan_repayment, amount_welfare,
+                               amount_admin_levy, amount_share_capital, amount_regular_savings, amount_target_savings,
+                               total_expected_amount, total_amount_paid, paid_fines, paid_registration,
+                               paid_loan, paid_welfare, paid_admin_levy, paid_shares, paid_savings, paid_targets
+                        FROM payment_advices
+                        WHERE member_id = %s AND billing_period = %s
+                        ORDER BY id DESC LIMIT 1 FOR UPDATE;
+                    """, (member_id, target_bp))
+                    adv_row = cursor.fetchone()
+                if not adv_row:
+                    cursor.execute("""
+                        SELECT id, amount_fines, amount_registration_fee, amount_loan_repayment, amount_welfare,
+                               amount_admin_levy, amount_share_capital, amount_regular_savings, amount_target_savings,
+                               total_expected_amount, total_amount_paid, paid_fines, paid_registration,
+                               paid_loan, paid_welfare, paid_admin_levy, paid_shares, paid_savings, paid_targets
+                        FROM payment_advices
+                        WHERE member_id = %s
+                        ORDER BY billing_period DESC, id DESC LIMIT 1 FOR UPDATE;
+                    """, (member_id,))
+                    adv_row = cursor.fetchone()
                 if adv_row:
                     new_pd_f = Decimal(str(float(adv_row.get("paid_fines", 0.0) or 0.0) + alloc_fines))
                     new_pd_r = Decimal(str(float(adv_row.get("paid_registration", 0.0) or 0.0) + alloc_reg))
