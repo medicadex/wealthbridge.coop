@@ -9017,9 +9017,11 @@ function renderNotificationsList() {
 
   listEl.innerHTML = items.map(n => {
     const isRead = Boolean(n.is_read);
-    const scopeTag = (n.scope === "EXCO" || ["EXCO", "ALL_ADMIN", "OFFICER"].includes(String(n.recipient_type || "").toUpperCase()))
-      ? `<span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[9px] font-black">EXCO</span>`
-      : `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">PERSONAL</span>`;
+    const scopeTag = (n.scope === "MARKETPLACE" || String(n.recipient_type || "").toUpperCase() === "ALL_MEMBERS")
+      ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-black">MARKETPLACE</span>`
+      : ((n.scope === "EXCO" || ["EXCO", "ALL_ADMIN", "OFFICER"].includes(String(n.recipient_type || "").toUpperCase()))
+        ? `<span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[9px] font-black">EXCO</span>`
+        : `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">PERSONAL</span>`);
     const dateStr = n.created_at ? String(n.created_at).replace("T", " ").slice(0, 16) : "";
     return `
       <div class="p-3 ${isRead ? 'bg-white' : 'bg-amber-50/60'} hover:bg-slate-50 transition space-y-1.5">

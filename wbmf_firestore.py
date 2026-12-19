@@ -1174,6 +1174,7 @@ class WealthbridgeFirestoreDB(
         reference_type: Optional[str] = None,
         reference_id: Optional[str] = None,
         action_route: Optional[str] = None,
+        exclude_member_id: Any = None,
     ) -> Dict[str, Any]:
         nid = self.fs.next_seq("system_notifications")
         rtype = str(recipient_type or "MEMBER").upper()
@@ -1185,6 +1186,7 @@ class WealthbridgeFirestoreDB(
             "recipient_type": rtype,
             "recipient_id": int(recipient_id) if (rtype == "MEMBER" and str(recipient_id).isdigit()) else (str(recipient_id) if recipient_id is not None else None),
             "member_id": int(recipient_id) if (rtype == "MEMBER" and str(recipient_id).isdigit()) else None,
+            "exclude_member_id": str(exclude_member_id) if exclude_member_id is not None else None,
             "target_roles": [str(r).strip().upper() for r in (target_roles or []) if str(r).strip()],
             "category": str(category or "SYSTEM").upper(),
             "title": str(title or "").strip(),
@@ -1217,6 +1219,11 @@ class WealthbridgeFirestoreDB(
                 return False
             rec_id = doc.get("recipient_id") if doc.get("recipient_id") is not None else doc.get("member_id")
             return rec_id is not None and str(rec_id) == uid_str
+        if rtype == "ALL_MEMBERS":
+            if is_admin_only:
+                return False
+            excl = doc.get("exclude_member_id")
+            return excl is None or str(excl) != uid_str
         if rtype in ("EXCO", "ALL_ADMIN", "OFFICER"):
             if not is_admin:
                 return False
@@ -1256,7 +1263,7 @@ class WealthbridgeFirestoreDB(
                 is_read = uid_str in read_by
             item = dict(d)
             item["is_read"] = is_read
-            item["scope"] = "PERSONAL" if rtype == "MEMBER" else "EXCO"
+            item["scope"] = "MARKETPLACE" if rtype == "ALL_MEMBERS" else ("PERSONAL" if rtype == "MEMBER" else "EXCO")
             visible.append(item)
         visible.sort(key=lambda x: (str(x.get("created_at", "")), int(x.get("id") or 0)), reverse=True)
         return visible[:60]
@@ -1278,7 +1285,7 @@ class WealthbridgeFirestoreDB(
                 patch["is_cleared"] = bool(clear)
             self.fs.set_doc("system_notifications", str(notification_id), patch)
             return True
-        if rtype in ("EXCO", "ALL_ADMIN", "OFFICER") and is_admin:
+        if rtype == "ALL_MEMBERS" or (rtype in ("EXCO", "ALL_ADMIN", "OFFICER") and is_admin):
             patch = {}
             if is_read is not None:
                 rb = {str(x) for x in (doc.get("read_by") or [])}
