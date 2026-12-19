@@ -17912,6 +17912,10 @@ async function loadMemberFinancialHealth(fiscalYear) {
       grid.innerHTML = (data.monthly_matrix || []).map(m => {
         let cardBg = "bg-slate-50 border-slate-200 text-slate-500";
         let statusBadge = `<span class="px-2 py-0.5 rounded text-[9px] font-bold bg-slate-200 text-slate-600">UPCOMING</span>`;
+        const payCount = Number(m.payment_count ?? m.transactions_count ?? 0);
+        const countBadge = payCount > 0
+          ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-700 text-white" title="${payCount} payment(s) made this month">x${payCount}</span>`
+          : "";
 
         if (m.status === "PAID") {
           cardBg = "bg-emerald-50/70 border-emerald-300 text-emerald-950 shadow-sm";
@@ -17928,7 +17932,7 @@ async function loadMemberFinancialHealth(fiscalYear) {
                 <span class="text-[9px] font-mono text-slate-400 block uppercase">Month ${m.fiscal_month_index}</span>
                 <h4 class="font-black text-sm text-slate-900">${m.month_name} ${m.calendar_year}</h4>
               </div>
-              ${statusBadge}
+              <div class="flex items-center gap-1">${statusBadge}${countBadge}</div>
             </div>
 
             <div class="pt-2 border-t border-slate-200/50 flex items-center justify-between text-xs">
@@ -18019,6 +18023,10 @@ async function openAdminMemberFinancialHealth(memberId) {
       grid.innerHTML = (data.monthly_matrix || []).map(m => {
         let bgClass = "bg-slate-50 border-slate-200 text-slate-500";
         let status = `<span class="text-[9px] font-bold text-slate-400">UPCOMING</span>`;
+        const payCount = Number(m.payment_count ?? m.transactions_count ?? 0);
+        const countBadge = payCount > 0
+          ? `<span class="px-1.5 py-0.2 rounded text-[9px] font-black bg-emerald-700 text-white" title="${payCount} payment(s)">x${payCount}</span>`
+          : "";
         if (m.status === "PAID") {
           bgClass = "bg-emerald-50 border-emerald-300 text-emerald-900";
           status = `<span class="text-[9px] font-black text-emerald-700">PAID</span>`;
@@ -18031,7 +18039,7 @@ async function openAdminMemberFinancialHealth(memberId) {
           <div class="p-3 rounded-xl border ${bgClass} space-y-1">
             <div class="flex justify-between items-center text-xs">
               <span class="font-bold">${m.month_name.slice(0, 3)} ${m.calendar_year}</span>
-              ${status}
+              <span class="inline-flex items-center gap-1">${status}${countBadge}</span>
             </div>
             <div class="text-[11px] font-mono font-bold">₦${parseFloat(m.total_paid).toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
           </div>

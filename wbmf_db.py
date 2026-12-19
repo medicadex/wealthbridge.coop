@@ -8304,7 +8304,9 @@ class WealthbridgeDB:
                 is_current = (c_year == today.year and m_num == today.month)
                 
                 cursor.execute("""
-                    SELECT COALESCE(SUM(amount), 0.00) AS total_paid, COUNT(*) AS txn_count
+                    SELECT
+                        COALESCE(SUM(amount), 0.00) AS total_paid,
+                        COUNT(DISTINCT COALESCE(NULLIF(TRIM(channel_reference), ''), transaction_ref)) AS payment_count
                     FROM transactions
                     WHERE member_id = %s AND transaction_type = 'CREDIT'
                       AND status <> 'REVERSED'
@@ -8312,7 +8314,7 @@ class WealthbridgeDB:
                 """, (member_id, start_dt, end_dt))
                 paid_row = cursor.fetchone()
                 amt_paid = float(paid_row["total_paid"]) if paid_row else 0.00
-                txn_count = int(paid_row["txn_count"]) if paid_row else 0
+                pay_count = int(paid_row["payment_count"]) if paid_row else 0
                 
                 if is_future:
                     m_status = "UPCOMING"
@@ -8331,7 +8333,8 @@ class WealthbridgeDB:
                     "is_current": is_current,
                     "status": m_status,
                     "total_paid": amt_paid,
-                    "transactions_count": txn_count
+                    "payment_count": pay_count,
+                    "transactions_count": pay_count
                 })
             
             available_fys = [current_fy, current_fy - 1]
