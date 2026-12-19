@@ -321,7 +321,7 @@ class FirestoreTreasuryMixin:
             "rejection_reason": rejection_reason,
             "updated_at": self._now_iso(),
         })
-        return {"status": "success"}
+        return {"status": "success", "member_id": pmt.get("member_id"), "amount": pmt.get("amount")}
 
     def log_pending_member_remittance(self, member_id: int, total_amount: float, payment_method: str = "POLARIS_BANK_TRANSFER", channel_ref: str = "", narration: str = "", payment_date: Optional[str] = None) -> Dict[str, Any]:
         return self.log_manual_bank_payment(

@@ -1162,18 +1162,167 @@ class WealthbridgeFirestoreDB(
         logs.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
         return logs[offset:offset + limit]
 
-    def get_notifications(self, user_id: Any = None, is_admin: bool = False, member_id: Any = None, **kwargs) -> List[Dict[str, Any]]:
-        uid = user_id if user_id is not None else member_id
-        notes = self.fs.query_eq("system_notifications", "member_id", uid, limit=50)
-        notes.sort(key=lambda x: str(x.get("created_at", "")), reverse=True)
-        return notes
+    def create_notification(
+        self,
+        recipient_type: str,
+        title: str,
+        message: str,
+        recipient_id: Any = None,
+        category: str = "SYSTEM",
+        severity: str = "INFO",
+        target_roles: Optional[List[str]] = None,
+        reference_type: Optional[str] = None,
+        reference_id: Optional[str] = None,
+        action_route: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        nid = self.fs.next_seq("system_notifications")
+        rtype = str(recipient_type or "MEMBER").upper()
+        if rtype == "MEMBER" and recipient_id is None:
+            raise ValueError("recipient_id is required for MEMBER notifications.")
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        doc = {
+            "id": nid,
+            "recipient_type": rtype,
+            "recipient_id": int(recipient_id) if (rtype == "MEMBER" and str(recipient_id).isdigit()) else (str(recipient_id) if recipient_id is not None else None),
+            "member_id": int(recipient_id) if (rtype == "MEMBER" and str(recipient_id).isdigit()) else None,
+            "target_roles": [str(r).strip().upper() for r in (target_roles or []) if str(r).strip()],
+            "category": str(category or "SYSTEM").upper(),
+            "title": str(title or "").strip(),
+            "message": str(message or "").strip(),
+            "severity": str(severity or "INFO").upper(),
+            "reference_type": reference_type,
+            "reference_id": str(reference_id) if reference_id is not None else None,
+            "action_route": action_route,
+            "is_read": False,
+            "is_cleared": False,
+            "read_by": [],
+            "cleared_by": [],
+            "created_at": now_iso,
+        }
+        self.fs.set_doc("system_notifications", str(nid), doc)
+        return doc
 
-    def mark_notification_as_read(self, notification_id: int, user_id: Any = None, member_id: Any = None, **kwargs) -> Dict[str, Any]:
+    def _can_user_access_notification(
+        self,
+        doc: Dict[str, Any],
+        user_id: Any,
+        is_admin: bool = False,
+        user_roles: Optional[List[str]] = None,
+        is_admin_only: bool = False,
+    ) -> bool:
+        rtype = str(doc.get("recipient_type") or "MEMBER").upper()
+        uid_str = str(user_id)
+        if rtype == "MEMBER":
+            if is_admin_only:
+                return False
+            rec_id = doc.get("recipient_id") if doc.get("recipient_id") is not None else doc.get("member_id")
+            return rec_id is not None and str(rec_id) == uid_str
+        if rtype in ("EXCO", "ALL_ADMIN", "OFFICER"):
+            if not is_admin:
+                return False
+            targets = {str(r).strip().upper() for r in (doc.get("target_roles") or []) if str(r).strip()}
+            if not targets:
+                return True
+            roles = {str(r).strip().upper() for r in (user_roles or []) if str(r).strip()}
+            return bool({"SUPER_ADMIN", "PRESIDENT"}.intersection(roles) or targets.intersection(roles))
+        return False
+
+    def get_notifications(
+        self,
+        user_id: Any = None,
+        is_admin: bool = False,
+        member_id: Any = None,
+        user_roles: Optional[List[str]] = None,
+        is_admin_only: bool = False,
+        **kwargs,
+    ) -> List[Dict[str, Any]]:
         uid = user_id if user_id is not None else member_id
+        uid_str = str(uid)
+        all_docs = self.fs.list_collection("system_notifications", page_size=200)
+        visible: List[Dict[str, Any]] = []
+        for d in all_docs:
+            if not self._can_user_access_notification(d, uid, is_admin=is_admin, user_roles=user_roles, is_admin_only=is_admin_only):
+                continue
+            rtype = str(d.get("recipient_type") or "MEMBER").upper()
+            if rtype == "MEMBER":
+                if d.get("is_cleared"):
+                    continue
+                is_read = bool(d.get("is_read", False))
+            else:
+                cleared_by = {str(x) for x in (d.get("cleared_by") or [])}
+                if uid_str in cleared_by:
+                    continue
+                read_by = {str(x) for x in (d.get("read_by") or [])}
+                is_read = uid_str in read_by
+            item = dict(d)
+            item["is_read"] = is_read
+            item["scope"] = "PERSONAL" if rtype == "MEMBER" else "EXCO"
+            visible.append(item)
+        visible.sort(key=lambda x: (str(x.get("created_at", "")), int(x.get("id") or 0)), reverse=True)
+        return visible[:60]
+
+    def _update_notification_state(self, notification_id: int, user_id: Any, is_admin: bool = False, is_read: Optional[bool] = None, clear: Optional[bool] = None) -> bool:
         doc = self.fs.get_doc("system_notifications", str(notification_id))
-        if doc and str(doc.get("member_id")) == str(uid):
-            self.fs.set_doc("system_notifications", str(notification_id), {"is_read": True})
-        return {"status": "success"}
+        if not doc:
+            return False
+        uid_str = str(user_id)
+        rtype = str(doc.get("recipient_type") or "MEMBER").upper()
+        if rtype == "MEMBER":
+            rec_id = doc.get("recipient_id") if doc.get("recipient_id") is not None else doc.get("member_id")
+            if rec_id is None or str(rec_id) != uid_str:
+                return False
+            patch: Dict[str, Any] = {}
+            if is_read is not None:
+                patch["is_read"] = bool(is_read)
+            if clear is not None:
+                patch["is_cleared"] = bool(clear)
+            self.fs.set_doc("system_notifications", str(notification_id), patch)
+            return True
+        if rtype in ("EXCO", "ALL_ADMIN", "OFFICER") and is_admin:
+            patch = {}
+            if is_read is not None:
+                rb = {str(x) for x in (doc.get("read_by") or [])}
+                if is_read:
+                    rb.add(uid_str)
+                else:
+                    rb.discard(uid_str)
+                patch["read_by"] = sorted(rb)
+            if clear is not None:
+                cb = {str(x) for x in (doc.get("cleared_by") or [])}
+                if clear:
+                    cb.add(uid_str)
+                else:
+                    cb.discard(uid_str)
+                patch["cleared_by"] = sorted(cb)
+            self.fs.set_doc("system_notifications", str(notification_id), patch)
+            return True
+        return False
+
+    def mark_notification_as_read(self, notification_id: int, user_id: Any = None, member_id: Any = None, is_admin: bool = False, **kwargs) -> bool:
+        uid = user_id if user_id is not None else member_id
+        return self._update_notification_state(notification_id, uid, is_admin=is_admin, is_read=True)
+
+    def mark_notification_as_unread(self, notification_id: int, user_id: Any = None, is_admin: bool = False, **kwargs) -> bool:
+        return self._update_notification_state(notification_id, user_id, is_admin=is_admin, is_read=False)
+
+    def clear_notification(self, notification_id: int, user_id: Any = None, is_admin: bool = False, **kwargs) -> bool:
+        return self._update_notification_state(notification_id, user_id, is_admin=is_admin, clear=True)
+
+    def mark_all_notifications_read(self, user_id: Any, is_admin: bool = False, user_roles: Optional[List[str]] = None, is_admin_only: bool = False) -> int:
+        items = self.get_notifications(user_id=user_id, is_admin=is_admin, user_roles=user_roles, is_admin_only=is_admin_only)
+        count = 0
+        for it in items:
+            if not it.get("is_read") and self._update_notification_state(int(it["id"]), user_id, is_admin=is_admin, is_read=True):
+                count += 1
+        return count
+
+    def clear_all_notifications(self, user_id: Any, is_admin: bool = False, user_roles: Optional[List[str]] = None, is_admin_only: bool = False) -> int:
+        items = self.get_notifications(user_id=user_id, is_admin=is_admin, user_roles=user_roles, is_admin_only=is_admin_only)
+        count = 0
+        for it in items:
+            if self._update_notification_state(int(it["id"]), user_id, is_admin=is_admin, clear=True):
+                count += 1
+        return count
 
     def get_active_loan_products(self, include_inactive: bool = False, **kwargs) -> List[Dict[str, Any]]:
         if include_inactive:
