@@ -1425,6 +1425,7 @@ class WealthbridgeDB:
             contact_change_status = current.get("contact_change_status") or "NONE"
             if contact_modified:
                 contact_change_status = "PENDING_APPROVAL"
+                self._ensure_contact_change_approvals_table(cursor)
                 cursor.execute("DELETE FROM contact_change_approvals WHERE member_id = %s;", (member_id,))
 
             # 2. Extract Immediate Direct Profile Updates
@@ -1612,6 +1613,7 @@ class WealthbridgeDB:
                 raise ValueError("No pending contact change request found for this member.")
 
             officer_portfolio = "PRESIDENT" if "PRESIDENT" in approver_roles else "GENERAL_SECRETARY"
+            self._ensure_contact_change_approvals_table(cursor)
             cursor.execute("""
                 INSERT INTO contact_change_approvals (member_id, officer_id, officer_portfolio)
                 VALUES (%s, %s, %s)
@@ -1661,11 +1663,38 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+    def _ensure_contact_change_approvals_table(self, cursor) -> None:
+        """Idempotently ensures contact_change_approvals exists in Postgres and MySQL."""
+        if self.is_postgres:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS contact_change_approvals (
+                    id SERIAL PRIMARY KEY,
+                    member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+                    officer_id INTEGER NOT NULL,
+                    officer_portfolio VARCHAR(40) NOT NULL,
+                    approved_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (member_id, officer_id)
+                );
+            """)
+        else:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS contact_change_approvals (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    member_id INT NOT NULL,
+                    officer_id INT NOT NULL,
+                    officer_portfolio ENUM('PRESIDENT', 'GENERAL_SECRETARY') NOT NULL,
+                    approved_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE KEY uk_contact_change_approver (member_id, officer_id),
+                    FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE CASCADE
+                );
+            """)
+
     def reject_contact_change(self, member_id: int, officer_id: int, reason: str = "") -> Dict[str, Any]:
         """PRESIDENT / GENERAL_SECRETARY action: Rejects pending contact modifications."""
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
+            self._ensure_contact_change_approvals_table(cursor)
             cursor.execute("""
                 UPDATE members SET
                     pending_email = NULL,
