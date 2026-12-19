@@ -162,30 +162,49 @@ class FirestoreTreasuryMixin:
             pass
         return {"welfare": round(welfare, 2), "admin_levy": round(admin_levy, 2)}
 
-    def _compute_unpaid_compulsory_arrears(self, member_id: int, reg_ym: str, current_period: str, rates: Dict[str, float]) -> float:
+    def _monthly_target_savings_rate(self, member_id: int) -> float:
+        total = 0.0
+        try:
+            tgts = self.fs.query_eq("target_savings_accounts", "member_id", int(member_id), limit=50)
+            for t in tgts:
+                if str(t.get("status") or "").upper() == "ACTIVE":
+                    total += float(t.get("auto_save_amount") or 0.0)
+        except Exception:
+            pass
+        return round(total, 2)
+
+    def _compute_prior_unpaid_dues_and_targets(
+        self, member_id: int, reg_ym: str, current_period: str, rates: Dict[str, float], target_rate: float
+    ) -> Dict[str, float]:
+        """Sums unpaid prior-month compulsory dues (Welfare + Admin Levy) and Target Savings per bucket. Savings/Shares do NOT carry over."""
         prior_months = self._ym_range(reg_ym, current_period)
         if not prior_months:
-            return 0.0
+            return {"welfare": 0.0, "admin_levy": 0.0, "target_savings": 0.0}
         txns = [
             t for t in self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
             if str(t.get("transaction_type") or "").upper() == "CREDIT"
             and str(t.get("status") or "").upper() != "REVERSED"
         ]
-        total_arrears = 0.0
+        # Track cumulative billed vs cumulative paid across prior months so payments recorded in any prior month offset cleanly
+        exp_wlf = exp_adm = exp_tgt = 0.0
+        paid_wlf = paid_adm = paid_tgt = 0.0
         for ym in prior_months:
             adv = self.fs.get_doc("payment_advices", f"{member_id}__{ym}")
-            exp_wlf = float(adv.get("amount_welfare")) if (adv and adv.get("amount_welfare") is not None) else rates["welfare"]
-            exp_adm = float(adv.get("amount_admin_levy")) if (adv and adv.get("amount_admin_levy") is not None) else rates["admin_levy"]
-            if adv and adv.get("paid_welfare") is not None:
-                paid_wlf = float(adv.get("paid_welfare") or 0.0)
-                paid_adm = float(adv.get("paid_admin_levy") or 0.0)
-            else:
-                ym_txns = [t for t in txns if str(t.get("transaction_date") or t.get("created_at") or "").startswith(ym)]
-                paid_wlf = sum(float(t.get("amount") or 0.0) for t in ym_txns if str(t.get("ledger_category") or "").upper() == "WELFARE_FUND")
-                paid_adm = sum(float(t.get("amount") or 0.0) for t in ym_txns if str(t.get("ledger_category") or "").upper() == "ADMINISTRATIVE_LEVY")
-            unpaid_ym = max(0.0, round((exp_wlf - paid_wlf) + (exp_adm - paid_adm), 2))
-            total_arrears = round(total_arrears + unpaid_ym, 2)
-        return total_arrears
+            exp_wlf += float(adv.get("base_welfare")) if (adv and adv.get("base_welfare") is not None) else (float(adv.get("amount_welfare")) if (adv and adv.get("amount_welfare") is not None and not adv.get("rolled_dues_in")) else rates["welfare"])
+            exp_adm += float(adv.get("base_admin_levy")) if (adv and adv.get("base_admin_levy") is not None) else (float(adv.get("amount_admin_levy")) if (adv and adv.get("amount_admin_levy") is not None and not adv.get("rolled_dues_in")) else rates["admin_levy"])
+            exp_tgt += float(adv.get("base_target_savings")) if (adv and adv.get("base_target_savings") is not None) else (float(adv.get("amount_target_savings")) if (adv and adv.get("amount_target_savings") is not None and not adv.get("rolled_dues_in")) else target_rate)
+            ym_txns = [t for t in txns if str(t.get("transaction_date") or t.get("created_at") or "").startswith(ym)]
+            tx_w = sum(float(t.get("amount") or 0.0) for t in ym_txns if str(t.get("ledger_category") or "").upper() == "WELFARE_FUND")
+            tx_a = sum(float(t.get("amount") or 0.0) for t in ym_txns if str(t.get("ledger_category") or "").upper() == "ADMINISTRATIVE_LEVY")
+            tx_t = sum(float(t.get("amount") or 0.0) for t in ym_txns if str(t.get("ledger_category") or "").upper() == "TARGET_SAVINGS")
+            paid_wlf += max(float(adv.get("paid_welfare") or 0.0) if adv else 0.0, tx_w)
+            paid_adm += max(float(adv.get("paid_admin_levy") or 0.0) if adv else 0.0, tx_a)
+            paid_tgt += max(float(adv.get("paid_targets") or 0.0) if adv else 0.0, tx_t)
+        return {
+            "welfare": max(0.0, round(exp_wlf - paid_wlf, 2)),
+            "admin_levy": max(0.0, round(exp_adm - paid_adm, 2)),
+            "target_savings": max(0.0, round(exp_tgt - paid_tgt, 2)),
+        }
 
     def generate_or_get_monthly_advice(self, member_id: int, billing_period: Optional[str] = None, **kwargs) -> Dict[str, Any]:
         period = billing_period or datetime.now(timezone.utc).strftime("%Y-%m")
@@ -195,26 +214,41 @@ class FirestoreTreasuryMixin:
 
         reg_ym = self._member_reg_ym(m, period)
         rates = self._monthly_compulsory_dues_rates()
+        target_rate = self._monthly_target_savings_rate(member_id)
         is_before_reg = period < reg_ym
 
         doc_id = f"{member_id}__{period}"
         existing = self.fs.get_doc("payment_advices", doc_id)
         if existing:
             if not is_before_reg and existing.get("status") != "FULLY_SETTLED":
-                calc_arr = self._compute_unpaid_compulsory_arrears(member_id, reg_ym, period, rates)
-                cur_arr = float(existing.get("amount_arrears") or 0.0)
-                if abs(calc_arr - cur_arr) > 0.01:
-                    existing["amount_arrears"] = calc_arr
+                prior = self._compute_prior_unpaid_dues_and_targets(member_id, reg_ym, period, rates, target_rate)
+                base_w = float(existing.get("base_welfare") if existing.get("base_welfare") is not None else rates["welfare"])
+                base_a = float(existing.get("base_admin_levy") if existing.get("base_admin_levy") is not None else rates["admin_levy"])
+                base_t = float(existing.get("base_target_savings") if existing.get("base_target_savings") is not None else target_rate)
+                new_w = round(base_w + prior["welfare"], 2)
+                new_a = round(base_a + prior["admin_levy"], 2)
+                new_t = round(base_t + prior["target_savings"], 2)
+                if (
+                    abs(new_w - float(existing.get("amount_welfare") or 0.0)) > 0.01
+                    or abs(new_a - float(existing.get("amount_admin_levy") or 0.0)) > 0.01
+                    or abs(new_t - float(existing.get("amount_target_savings") or 0.0)) > 0.01
+                    or float(existing.get("amount_arrears") or 0.0) != 0.0
+                ):
+                    existing["base_welfare"] = base_w
+                    existing["base_admin_levy"] = base_a
+                    existing["base_target_savings"] = base_t
+                    existing["rolled_dues_in"] = True
+                    existing["amount_welfare"] = new_w
+                    existing["amount_admin_levy"] = new_a
+                    existing["amount_target_savings"] = new_t
+                    existing["amount_arrears"] = 0.0
                     tot_exp = round(
                         float(existing.get("amount_fines") or 0.0)
                         + float(existing.get("amount_registration_fee") or 0.0)
                         + float(existing.get("amount_loan_repayment") or 0.0)
-                        + float(existing.get("amount_welfare") or 0.0)
-                        + float(existing.get("amount_admin_levy") or 0.0)
+                        + new_w + new_a + new_t
                         + float(existing.get("amount_share_capital") or 0.0)
-                        + float(existing.get("amount_regular_savings") or 0.0)
-                        + float(existing.get("amount_target_savings") or 0.0)
-                        + calc_arr,
+                        + float(existing.get("amount_regular_savings") or 0.0),
                         2,
                     )
                     tot_paid = float(existing.get("total_amount_paid") or 0.0)
@@ -226,31 +260,39 @@ class FirestoreTreasuryMixin:
             return existing
 
         if is_before_reg:
-            pref_sav = shares = welfare = admin_levy = reg_fee = arrears = 0.0
+            pref_sav = shares = base_w = base_a = base_t = welfare = admin_levy = target_savings = reg_fee = 0.0
         else:
+            prior = self._compute_prior_unpaid_dues_and_targets(member_id, reg_ym, period, rates, target_rate)
             pref_sav = float(m.get("preferred_monthly_savings") or 10000.0)
-            welfare = rates["welfare"]
-            admin_levy = rates["admin_levy"]
+            base_w = rates["welfare"]
+            base_a = rates["admin_levy"]
+            base_t = target_rate
+            welfare = round(base_w + prior["welfare"], 2)
+            admin_levy = round(base_a + prior["admin_levy"], 2)
+            target_savings = round(base_t + prior["target_savings"], 2)
             shares = round((pref_sav * 0.10 + 499) // 500 * 500, 2)
             reg_fee = 0.0 if m.get("registration_fee_paid") else 5000.0
-            arrears = self._compute_unpaid_compulsory_arrears(member_id, reg_ym, period, rates)
 
-        total = round(pref_sav + welfare + admin_levy + shares + reg_fee + arrears, 2)
+        total = round(pref_sav + welfare + admin_levy + target_savings + shares + reg_fee, 2)
         doc = {
             "id": doc_id,
             "advice_reference": f"ADV-{period.replace('-', '')}-{member_id:04d}",
             "member_id": int(member_id),
             "billing_period": period,
             "tier_at_issuance": m.get("contribution_tier", "STANDARD"),
+            "base_welfare": base_w,
+            "base_admin_levy": base_a,
+            "base_target_savings": base_t,
+            "rolled_dues_in": True,
             "amount_regular_savings": pref_sav,
             "amount_share_capital": shares,
             "amount_welfare": welfare,
             "amount_registration_fee": reg_fee,
             "amount_admin_levy": admin_levy,
-            "amount_arrears": arrears,
+            "amount_arrears": 0.0,
             "amount_fines": 0.0,
             "amount_loan_repayment": 0.0,
-            "amount_target_savings": 0.0,
+            "amount_target_savings": target_savings,
             "paid_fines": 0.0,
             "paid_registration": 0.0,
             "paid_loan": 0.0,
@@ -415,18 +457,18 @@ class FirestoreTreasuryMixin:
         # Priority 1: Fines, Registration, Prior Unpaid Compulsory Arrears, Current Compulsory Dues, Loan
         rem_fines = max(0.0, round(float(adv.get("amount_fines") or 0.0) - float(adv.get("paid_fines") or 0.0), 2))
         rem_reg = max(0.0, round(float(adv.get("amount_registration_fee") or 0.0) - float(adv.get("paid_registration") or 0.0), 2))
-        rem_arrears = max(0.0, round(float(adv.get("amount_arrears") or 0.0) - float(adv.get("paid_arrears") or 0.0), 2))
         rem_welfare = max(0.0, round(float(adv.get("amount_welfare") or 0.0) - float(adv.get("paid_welfare") or 0.0), 2))
         rem_admin = max(0.0, round(float(adv.get("amount_admin_levy") or 0.0) - float(adv.get("paid_admin_levy") or 0.0), 2))
         rem_loan = max(0.0, round(float(adv.get("amount_loan_repayment") or 0.0) - float(adv.get("paid_loan") or 0.0), 2))
+        rem_targets = max(0.0, round(float(adv.get("amount_target_savings") or 0.0) - float(adv.get("paid_targets") or 0.0), 2))
 
         for cat, rem_val, paid_key in (
             ("DISCIPLINARY_FINE", rem_fines, "paid_fines"),
             ("REGISTRATION_FEE", rem_reg, "paid_registration"),
-            ("WELFARE_FUND", rem_arrears, "paid_arrears"),
             ("WELFARE_FUND", rem_welfare, "paid_welfare"),
             ("ADMINISTRATIVE_LEVY", rem_admin, "paid_admin_levy"),
             ("LOAN_REPAYMENT", rem_loan, "paid_loan"),
+            ("TARGET_SAVINGS", rem_targets, "paid_targets"),
         ):
             take = round(min(remaining, rem_val), 2)
             if take > 0:
