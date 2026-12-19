@@ -443,7 +443,10 @@ class FirestoreTreasuryMixin:
         return self.modify_payment_advice(advice_id, **kwargs)
 
     def distribute_payment_by_advice(self, member_id: int, total_amount: float, payment_ref: str, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+        payment_date = str(kwargs.get("payment_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d"))
         billing_period = kwargs.get("billing_period")
+        if not billing_period and len(payment_date) >= 7 and payment_date[4] == "-":
+            billing_period = payment_date[:7]
         adv = self.generate_or_get_monthly_advice(member_id, billing_period=billing_period)
         remaining = round(float(total_amount or 0.0), 2)
         if remaining <= 0:
