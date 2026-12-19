@@ -911,6 +911,31 @@ class FirestoreTreasuryMixin:
                     "paystack_dva_live": True,
                     "updated_at": self._now_iso(),
                 })
+                try:
+                    from email_service import dispatch_dva_created_email
+                    bank_label = dva_res.get("bank_name") or "Guaranty Trust Bank (Squad DVA)"
+                    name_label = dva_res.get("account_name") or acct_name
+                    if hasattr(self, "create_notification"):
+                        self.create_notification(
+                            recipient_type="MEMBER",
+                            recipient_id=int(member_id),
+                            category="DVA",
+                            title="Dedicated Virtual Account (DVA) Generated",
+                            message=f"Your live DVA is ready: {bank_label} — {dva_res['account_number']} ({name_label}).",
+                            severity="SUCCESS",
+                            reference_type="MEMBER",
+                            reference_id=str(member_id),
+                            action_route="dues",
+                        )
+                    dispatch_dva_created_email(
+                        db=self,
+                        member_id=int(member_id),
+                        account_number=dva_res["account_number"],
+                        bank_name=bank_label,
+                        account_name=name_label,
+                    )
+                except Exception:
+                    pass
                 return {
                     "member_id": member_id,
                     "account_number": dva_res["account_number"],

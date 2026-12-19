@@ -37,6 +37,19 @@ OFFICIAL_EMAIL = os.getenv("OFFICIAL_EMAIL", "wealthbridge.coopsociety@gmail.com
 SOCIETY_NAME = os.getenv("SOCIETY_NAME", "Wealthbridge Multipurpose Cooperative Society Limited").strip()
 PORTAL_URL = os.getenv("PORTAL_URL", "https://wealthbridge-coop.onrender.com").strip()
 
+EMAIL_SETTINGS_KEY = "EMAIL_NOTIFICATION_SETTINGS"
+DEFAULT_EMAIL_CATEGORIES: Dict[str, bool] = {
+    "welcome": True,
+    "dva": True,
+    "login": True,
+    "transactions": True,
+    "kyc": True,
+    "loans": True,
+    "marketplace": True,
+    "broadcast": True,
+}
+_EMAIL_SETTINGS_CACHE: Dict[str, Any] = {"data": None, "ts": 0.0}
+
 
 def _smtp_config() -> Dict[str, Any]:
     host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
@@ -354,6 +367,137 @@ def _resolve_recipient_emails(
     return [], False
 
 
+def _map_category_to_toggle(category: str) -> str:
+    c = str(category or "").strip().upper()
+    if "MARKETPLACE" in c:
+        return "marketplace"
+    if "LOAN" in c or "GUARANTOR" in c:
+        return "loans"
+    if "KYC" in c or "CONTACT" in c:
+        return "kyc"
+    if "DVA" in c:
+        return "dva"
+    if "LOGIN" in c or "SECURITY" in c:
+        return "login"
+    if "WELCOME" in c:
+        return "welcome"
+    if "PAYMENT" in c or "CREDIT" in c or "DEBIT" in c or "SQUAD" in c or "REFUND" in c:
+        return "transactions"
+    return "broadcast"
+
+
+def get_email_settings(db: Any = None, force_refresh: bool = False) -> Dict[str, Any]:
+    """Reads EMAIL_NOTIFICATION_SETTINGS from system_config (Firestore or SQL) with short TTL cache."""
+    import json
+    import time as _t
+    now = _t.time()
+    if not force_refresh and _EMAIL_SETTINGS_CACHE["data"] is not None and (now - _EMAIL_SETTINGS_CACHE["ts"] < 15):
+        return _EMAIL_SETTINGS_CACHE["data"]
+
+    raw_val = None
+    try:
+        if db is not None and hasattr(db, "fs"):
+            doc = db.fs.get_doc("system_config", EMAIL_SETTINGS_KEY)
+            if doc:
+                raw_val = doc.get("config_value") if "config_value" in doc else doc
+        elif db is not None and hasattr(db, "get_connection"):
+            conn = db.get_connection()
+            cur = conn.cursor(dictionary=True)
+            try:
+                cur.execute("SELECT config_value FROM system_config WHERE config_key = %s;", (EMAIL_SETTINGS_KEY,))
+                row = cur.fetchone()
+                if row:
+                    raw_val = row.get("config_value")
+            finally:
+                cur.close()
+                conn.close()
+    except Exception as exc:
+        logger.warning(f"[EMAIL SETTINGS READ] {exc}")
+
+    parsed: Dict[str, Any] = {}
+    if isinstance(raw_val, dict):
+        parsed = raw_val
+    elif isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val)
+        except Exception:
+            parsed = {}
+
+    cats = dict(DEFAULT_EMAIL_CATEGORIES)
+    if isinstance(parsed.get("categories"), dict):
+        for k in cats:
+            if k in parsed["categories"]:
+                cats[k] = bool(parsed["categories"][k])
+
+    result = {
+        "paused": bool(parsed.get("paused", False)),
+        "categories": cats,
+    }
+    _EMAIL_SETTINGS_CACHE["data"] = result
+    _EMAIL_SETTINGS_CACHE["ts"] = now
+    return result
+
+
+def save_email_settings(db: Any, settings: Dict[str, Any], officer_id: Any = None) -> Dict[str, Any]:
+    """Persists EMAIL_NOTIFICATION_SETTINGS into system_config and refreshes cache."""
+    import json
+    from datetime import datetime, timezone
+    cats = dict(DEFAULT_EMAIL_CATEGORIES)
+    in_cats = settings.get("categories") if isinstance(settings.get("categories"), dict) else {}
+    for k in cats:
+        if k in in_cats:
+            cats[k] = bool(in_cats[k])
+
+    payload = {
+        "paused": bool(settings.get("paused", False)),
+        "categories": cats,
+    }
+    val_json = json.dumps(payload)
+    now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    if hasattr(db, "fs"):
+        db.fs.set_doc("system_config", EMAIL_SETTINGS_KEY, {
+            "config_key": EMAIL_SETTINGS_KEY,
+            "config_value": val_json,
+            "description": "Admin Email & Notification Pause/Category Settings",
+            "updated_by": officer_id,
+            "updated_at": now_iso,
+        })
+    elif hasattr(db, "get_connection"):
+        conn = db.get_connection()
+        cur = conn.cursor(dictionary=True)
+        try:
+            cur.execute("SELECT config_key FROM system_config WHERE config_key = %s;", (EMAIL_SETTINGS_KEY,))
+            if cur.fetchone():
+                cur.execute(
+                    "UPDATE system_config SET config_value = %s WHERE config_key = %s;",
+                    (val_json, EMAIL_SETTINGS_KEY),
+                )
+            else:
+                cur.execute(
+                    "INSERT INTO system_config (config_key, config_value, description) VALUES (%s, %s, %s);",
+                    (EMAIL_SETTINGS_KEY, val_json, "Admin Email & Notification Pause/Category Settings"),
+                )
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+    _EMAIL_SETTINGS_CACHE["data"] = payload
+    import time as _t
+    _EMAIL_SETTINGS_CACHE["ts"] = _t.time()
+    return payload
+
+
+def is_email_category_enabled(db: Any, category_key: str) -> bool:
+    if not EmailService.is_configured():
+        return False
+    st = get_email_settings(db)
+    if st.get("paused"):
+        return False
+    return bool((st.get("categories") or {}).get(category_key, True))
+
+
 def dispatch_notification_email(
     db: Any,
     recipient_type: str,
@@ -367,7 +511,8 @@ def dispatch_notification_email(
     exclude_member_id: Any = None,
 ) -> None:
     """Resolves recipients and dispatches a cooperative email alert in a background thread."""
-    if not EmailService.is_configured():
+    toggle_key = _map_category_to_toggle(category)
+    if not is_email_category_enabled(db, toggle_key):
         return
 
     def _worker() -> None:
@@ -566,7 +711,7 @@ def dispatch_transaction_alert_email(
     breakdown: Optional[Dict[str, float]] = None,
 ) -> None:
     """Sends a Credit or Debit email alert with payment breakdown and updated Savings/Shares/Targets/Loans balances."""
-    if not EmailService.is_configured():
+    if not is_email_category_enabled(db, "transactions"):
         return
 
     def _worker() -> None:
@@ -609,9 +754,9 @@ def dispatch_transaction_alert_email(
     threading.Thread(target=_worker, daemon=True).start()
 
 
-def dispatch_login_alert_email(user: Dict[str, Any], ip_address: str = "", user_agent: str = "") -> None:
+def dispatch_login_alert_email(user: Dict[str, Any], ip_address: str = "", user_agent: str = "", db: Any = None) -> None:
     """Sends a security sign-in notification email to the authenticated user."""
-    if not EmailService.is_configured() or not isinstance(user, dict):
+    if not is_email_category_enabled(db, "login") or not isinstance(user, dict):
         return
     email_addr = str(user.get("email") or "").strip().lower()
     if not email_addr or "@" not in email_addr:
@@ -631,3 +776,101 @@ def dispatch_login_alert_email(user: Dict[str, Any], ip_address: str = "", user_
     )
     html_body = _build_html_body(title=title, message=msg, category="SECURITY", severity="INFO", action_route="dashboard")
     EmailService.send_async([email_addr], subject=f"[Wealthbridge] {title}", text_body=msg, html_body=html_body, bcc=False)
+
+
+def dispatch_welcome_email(
+    db: Any,
+    email: str,
+    full_name: str,
+    member_code: str,
+    bank_details: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Sends a Welcome / Onboarding email to a newly registered member with Member Code, fee instructions & KYC checklist."""
+    if not is_email_category_enabled(db, "welcome"):
+        return
+    addr = str(email or "").strip().lower()
+    if not addr or "@" not in addr:
+        return
+    bd = bank_details if isinstance(bank_details, dict) else {}
+    bank_name = bd.get("bank_name") or "Polaris Bank Limited"
+    acct_num = bd.get("account_number") or "1140591312"
+    acct_name = bd.get("account_name") or SOCIETY_NAME
+    total_fee = float(bd.get("total_amount") or 3000.0)
+    title = f"Welcome to Wealthbridge Cooperative ({member_code})"
+    msg = (
+        f"Dear {full_name},\n\n"
+        f"Welcome to {SOCIETY_NAME}! Your membership application has been registered.\n\n"
+        f"Assigned Member Code: {member_code}\n\n"
+        f"Next Steps to Activate Full Membership:\n"
+        f"1. Verify your email address using the Firebase verification link sent to your inbox.\n"
+        f"2. Remit your Statutory Entrance & Passbook Onboarding Fee (NGN {total_fee:,.2f}) via Pay Online (Squad) inside the portal or transfer to:\n"
+        f"   Bank: {bank_name}\n"
+        f"   Account Number: {acct_num}\n"
+        f"   Account Name: {acct_name}\n"
+        f"   Narration: {member_code} Registration\n"
+        f"3. Complete your 6 compulsory KYC fields (Legal Name, Verified Phone, Email, Residential Address, NIN, Passport Photo) on your Profile page.\n\n"
+        f"Once confirmed by the Secretariat, full cooperative savings, loans, and marketplace access will be unlocked."
+    )
+    html_body = _build_html_body(title=title, message=msg, category="WELCOME", severity="SUCCESS", action_route="profile")
+    EmailService.send_async([addr], subject=f"[Wealthbridge] {title}", text_body=msg, html_body=html_body, bcc=False)
+
+
+def dispatch_dva_created_email(
+    db: Any,
+    member_id: int,
+    account_number: str,
+    bank_name: str,
+    account_name: str,
+) -> None:
+    """Sends an email alert when a member's live GTBank Squad Dedicated Virtual Account (DVA) is created."""
+    if not is_email_category_enabled(db, "dva"):
+        return
+
+    def _worker() -> None:
+        try:
+            bal = _fetch_member_balances_snapshot(db, int(member_id))
+            addr = bal.get("email")
+            if not addr:
+                return
+            title = "Your Dedicated Virtual Account (DVA) Is Ready"
+            msg = (
+                f"Dear {bal['full_name']},\n\n"
+                f"Your personal Dedicated Virtual Account (DVA) has been generated via GTSquad:\n\n"
+                f"Bank: {bank_name}\n"
+                f"Account Number: {account_number}\n"
+                f"Account Name: {account_name}\n\n"
+                f"Any bank transfer sent to this account number will credit your Wealthbridge cooperative ledger automatically."
+            )
+            html_body = _build_html_body(title=title, message=msg, category="DVA", severity="SUCCESS", action_route="dues")
+            EmailService.send_email_sync([addr], subject=f"[Wealthbridge] {title}", text_body=msg, html_body=html_body, bcc=False)
+        except Exception as exc:
+            logger.warning(f"[DVA EMAIL ALERT ERROR] {exc}")
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def dispatch_custom_broadcast_email(
+    db: Any,
+    audience: str,
+    subject: str,
+    message: str,
+    member_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Dispatches a custom executive email broadcast to ALL_MEMBERS (BCC), EXCO, or a single MEMBER."""
+    if not EmailService.is_configured():
+        raise ValueError("Email provider is not configured on the server.")
+    aud = str(audience or "ALL_MEMBERS").strip().upper()
+    rtype = "MEMBER" if aud == "MEMBER" else ("EXCO" if aud in ("EXCO", "ALL_ADMIN", "OFFICER") else "ALL_MEMBERS")
+    recipients, use_bcc = _resolve_recipient_emails(db=db, recipient_type=rtype, recipient_id=member_id)
+    if not recipients:
+        raise ValueError("No valid recipient email addresses found for the selected audience.")
+    html_body = _build_html_body(title=subject, message=message, category="ANNOUNCEMENT", severity="INFO", action_route="dashboard")
+    clean_subj = subject if subject.startswith("[Wealthbridge]") else f"[Wealthbridge] {subject}"
+    text_body = f"{subject}\n\n{message}\n\nPortal: {PORTAL_URL}\nSupport: {OFFICIAL_EMAIL}"
+    batch_size = 45 if use_bcc else 10
+    sent_batches = 0
+    for i in range(0, len(recipients), batch_size):
+        ok = EmailService.send_email_sync(recipients[i:i + batch_size], subject=clean_subj, text_body=text_body, html_body=html_body, bcc=use_bcc, raise_on_error=True)
+        if ok:
+            sent_batches += 1
+    return {"status": "success", "recipient_count": len(recipients), "batches": sent_batches}

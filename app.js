@@ -3120,12 +3120,156 @@ async function loadSystemConfigTable() {
     }
 
     renderConfigRows();
+    if (typeof loadAdminEmailSettings === "function") loadAdminEmailSettings();
   } catch (err) {
     console.warn("Config load error:", err);
     tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-rose-500 font-semibold">⚠️ Failed to load parameters: ${err.message}</td></tr>`;
   }
 }
 window.loadSystemConfigTable = loadSystemConfigTable;
+
+let cachedEmailSettings = { paused: false, categories: {} };
+
+async function loadAdminEmailSettings() {
+  const badge = document.getElementById("admin-email-provider-badge");
+  const pauseBtn = document.getElementById("btn-admin-email-pause");
+  if (!badge && !pauseBtn) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/admin/email/settings`, { headers: { ...getAuthHeaders() } });
+    if (!res.ok) return;
+    const data = await res.json();
+    cachedEmailSettings = { paused: Boolean(data.paused), categories: data.categories || {} };
+    if (badge) {
+      const prov = String(data.provider || "smtp").toUpperCase();
+      badge.textContent = data.configured
+        ? (data.paused ? `⏸️ PAUSED (${prov})` : `✅ Active via ${prov}`)
+        : `⚠️ ${prov} Not Configured`;
+      badge.className = data.paused
+        ? "px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300"
+        : (data.configured
+          ? "px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200"
+          : "px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200");
+    }
+    if (pauseBtn) {
+      pauseBtn.innerHTML = data.paused ? "▶️ Resume All Emails" : "⏸️ Pause All Emails";
+      pauseBtn.className = data.paused
+        ? "px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition"
+        : "px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-extrabold transition";
+    }
+    ["welcome", "dva", "login", "transactions", "kyc", "loans", "marketplace"].forEach(k => {
+      const el = document.getElementById(`email-cat-${k}`);
+      if (el) el.checked = (data.categories && k in data.categories) ? Boolean(data.categories[k]) : true;
+    });
+  } catch (err) {
+    console.warn("Could not load admin email settings:", err);
+  }
+}
+window.loadAdminEmailSettings = loadAdminEmailSettings;
+
+async function saveAdminEmailSettings(overridePaused = null) {
+  const cats = {};
+  ["welcome", "dva", "login", "transactions", "kyc", "loans", "marketplace"].forEach(k => {
+    const el = document.getElementById(`email-cat-${k}`);
+    if (el) cats[k] = Boolean(el.checked);
+  });
+  const pausedVal = (overridePaused !== null) ? Boolean(overridePaused) : Boolean(cachedEmailSettings.paused);
+  try {
+    const res = await fetch(`${API_BASE_URL}/admin/email/settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({ paused: pausedVal, categories: cats })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      alert(`⚠️ ${formatApiErrorMessage(data.detail, "Failed to update email settings.")}`);
+      return;
+    }
+    await loadAdminEmailSettings();
+    alert(pausedVal ? "⏸️ All automated emails are now paused." : "✅ Email notification settings saved.");
+  } catch (err) {
+    alert("⚠️ Connection error while saving email settings.");
+  }
+}
+window.saveAdminEmailSettings = saveAdminEmailSettings;
+
+async function togglePauseAllEmails() {
+  const nextPaused = !Boolean(cachedEmailSettings.paused);
+  if (!confirm(nextPaused ? "Pause ALL automated outbound emails across the portal?" : "Resume automated outbound emails across the portal?")) return;
+  await saveAdminEmailSettings(nextPaused);
+}
+window.togglePauseAllEmails = togglePauseAllEmails;
+
+async function sendAdminTestEmail() {
+  const btn = document.getElementById("btn-admin-email-test");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Sending..."; }
+  try {
+    const res = await fetch(`${API_BASE_URL}/admin/email/test`, {
+      method: "POST",
+      headers: { ...getAuthHeaders() }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.status === "success") {
+      alert(`✅ Test email sent successfully to ${data.sent_to}!`);
+    } else {
+      alert(`⚠️ Test email failed (${data.sent_to || ''}): ${data.error || data.detail || data.status || 'Unknown error'}`);
+    }
+  } catch (err) {
+    alert("⚠️ Network error while sending test email.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🧪 Send Test Email"; }
+  }
+}
+window.sendAdminTestEmail = sendAdminTestEmail;
+
+function toggleBroadcastMemberInput() {
+  const aud = document.getElementById("email-broadcast-audience");
+  const wrap = document.getElementById("email-broadcast-member-wrap");
+  if (wrap && aud) wrap.classList.toggle("hidden", aud.value !== "MEMBER");
+}
+window.toggleBroadcastMemberInput = toggleBroadcastMemberInput;
+
+async function sendAdminEmailBroadcast() {
+  const aud = document.getElementById("email-broadcast-audience")?.value || "ALL_MEMBERS";
+  const midRaw = document.getElementById("email-broadcast-member-id")?.value;
+  const subject = document.getElementById("email-broadcast-subject")?.value.trim() || "";
+  const message = document.getElementById("email-broadcast-message")?.value.trim() || "";
+  if (!subject || !message) {
+    alert("Please enter both a Subject and Message.");
+    return;
+  }
+  if (aud === "MEMBER" && !midRaw) {
+    alert("Please enter the target Member ID.");
+    return;
+  }
+  if (!confirm(`Send this email announcement to ${aud === 'ALL_MEMBERS' ? 'ALL ACTIVE MEMBERS' : aud}?`)) return;
+  const btn = document.getElementById("btn-admin-email-broadcast");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Sending..."; }
+  try {
+    const res = await fetch(`${API_BASE_URL}/admin/email/broadcast`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({
+        audience: aud,
+        member_id: aud === "MEMBER" ? parseInt(midRaw, 10) : null,
+        subject,
+        message
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      alert(`✅ Announcement email sent to ${data.recipient_count || 1} recipient(s)!`);
+      document.getElementById("email-broadcast-subject").value = "";
+      document.getElementById("email-broadcast-message").value = "";
+    } else {
+      alert(`⚠️ ${formatApiErrorMessage(data.detail, "Broadcast failed.")}`);
+    }
+  } catch (err) {
+    alert("⚠️ Network error while sending announcement.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "📤 Send Announcement Email"; }
+  }
+}
+window.sendAdminEmailBroadcast = sendAdminEmailBroadcast;
 
 function filterConfigCategory(catKey) {
   activeConfigCategory = catKey;
