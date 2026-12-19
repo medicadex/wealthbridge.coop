@@ -38,11 +38,15 @@ PORTAL_URL = os.getenv("PORTAL_URL", "https://wealthbridge-coop.onrender.com").s
 
 
 def _smtp_config() -> Dict[str, Any]:
+    host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
+    raw_pwd = (os.getenv("SMTP_PASSWORD") or os.getenv("SMTP_APP_PASSWORD") or "").strip()
+    if "gmail" in host.lower():
+        raw_pwd = raw_pwd.replace(" ", "")
     return {
-        "host": os.getenv("SMTP_HOST", "smtp.gmail.com").strip(),
+        "host": host,
         "port": int(os.getenv("SMTP_PORT", "587") or 587),
         "user": (os.getenv("SMTP_USER") or OFFICIAL_EMAIL).strip(),
-        "password": (os.getenv("SMTP_PASSWORD") or os.getenv("SMTP_APP_PASSWORD") or "").strip(),
+        "password": raw_pwd,
         "from_email": (os.getenv("SMTP_FROM_EMAIL") or os.getenv("SMTP_USER") or OFFICIAL_EMAIL).strip(),
         "use_tls": str(os.getenv("SMTP_USE_TLS", "true")).strip().lower() not in ("0", "false", "no"),
         "resend_key": os.getenv("RESEND_API_KEY", "").strip(),
@@ -101,6 +105,7 @@ class EmailService:
         text_body: str,
         html_body: Optional[str] = None,
         bcc: bool = False,
+        raise_on_error: bool = False,
     ) -> bool:
         cfg = _smtp_config()
         clean_recipients = []
@@ -172,6 +177,8 @@ class EmailService:
             return True
         except Exception as exc:
             logger.warning(f"[EMAIL SMTP ERROR] {exc}")
+            if raise_on_error:
+                raise
             return False
 
     @classmethod

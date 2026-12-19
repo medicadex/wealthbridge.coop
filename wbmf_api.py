@@ -4005,6 +4005,44 @@ def _emit_notification(
         logger.warning(f"[NOTIFICATION] skipped: {e}")
 
 
+@app.get("/api/admin/email/status")
+def get_email_service_status(user: Dict[str, Any] = Depends(get_current_user)):
+    """Executive diagnostic: checks whether SMTP/Resend email alerts are configured."""
+    if not (user.get("is_executive") or user.get("is_admin_only")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive access required.")
+    from email_service import EmailService, _smtp_config
+    cfg = _smtp_config()
+    return {
+        "configured": EmailService.is_configured(),
+        "provider": "resend" if cfg["resend_key"] else "smtp",
+        "host": cfg["host"],
+        "port": cfg["port"],
+        "user": cfg["user"],
+        "has_password": bool(cfg["password"]),
+        "password_length": len(cfg["password"]),
+        "your_user_email": user.get("email"),
+    }
+
+
+@app.post("/api/admin/email/test")
+def test_email_service(user: Dict[str, Any] = Depends(get_current_user)):
+    """Executive diagnostic: sends a test email synchronously and returns exact SMTP/API outcome."""
+    if not (user.get("is_executive") or user.get("is_admin_only")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive access required.")
+    from email_service import EmailService, OFFICIAL_EMAIL
+    to_addr = str(user.get("email") or OFFICIAL_EMAIL).strip()
+    try:
+        ok = EmailService.send_email_sync(
+            [to_addr],
+            subject="[Wealthbridge] Email Service Diagnostic Test",
+            text_body=f"This is a live test email from Wealthbridge Portal to {to_addr}.",
+            raise_on_error=True,
+        )
+        return {"status": "success" if ok else "skipped", "sent_to": to_addr, "configured": EmailService.is_configured()}
+    except Exception as exc:
+        return {"status": "error", "sent_to": to_addr, "error": str(exc)}
+
+
 @app.get("/api/notifications")
 def get_system_notifications(user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves active system notifications strictly scoped to the authenticated user or their executive desk."""
