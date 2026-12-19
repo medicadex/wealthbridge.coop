@@ -54,6 +54,19 @@ class FirestoreTreasuryMixin:
             self.fs.commit_transaction(tx, [{
                 "update": {"name": self.fs.doc_path("target_savings_accounts", str(target_id)), "fields": self._encode_fields(acct)}
             }])
+            try:
+                from email_service import dispatch_transaction_alert_email
+                dispatch_transaction_alert_email(
+                    db=self,
+                    member_id=int(member_id),
+                    direction="CREDIT",
+                    total_amount=self._kobo_to_naira(amt_kobo),
+                    reference=channel_reference or f"TGT-{target_id}",
+                    narration=f"Target Savings Deposit ({acct.get('plan_name') or 'Vault'})",
+                    breakdown={"TARGET_SAVINGS": self._kobo_to_naira(amt_kobo)},
+                )
+            except Exception:
+                pass
             return {"status": "success", "data": acct}
         except Exception:
             self.fs.rollback_transaction(tx)
@@ -75,6 +88,19 @@ class FirestoreTreasuryMixin:
             self.fs.commit_transaction(tx, [{
                 "update": {"name": self.fs.doc_path("target_savings_accounts", str(target_id)), "fields": self._encode_fields(acct)}
             }])
+            try:
+                from email_service import dispatch_transaction_alert_email
+                dispatch_transaction_alert_email(
+                    db=self,
+                    member_id=int(member_id),
+                    direction="DEBIT",
+                    total_amount=self._kobo_to_naira(amt_kobo),
+                    reference=f"TGT-DR-{target_id}",
+                    narration=f"Target Savings Withdrawal ({acct.get('plan_name') or 'Vault'})",
+                    breakdown={"TARGET_SAVINGS": self._kobo_to_naira(amt_kobo)},
+                )
+            except Exception:
+                pass
             return {"status": "success", "data": acct}
         except Exception:
             self.fs.rollback_transaction(tx)
@@ -370,6 +396,19 @@ class FirestoreTreasuryMixin:
             "verified_by_officer_id": officer_id,
             "created_at": self._now_iso(),
         })
+        try:
+            from email_service import dispatch_transaction_alert_email
+            dispatch_transaction_alert_email(
+                db=self,
+                member_id=int(member_id),
+                direction="DEBIT",
+                total_amount=self._kobo_to_naira(amt_kobo),
+                reference=tref,
+                narration=narration or "Direct member debit",
+                breakdown={str(category or "SAVINGS"): self._kobo_to_naira(amt_kobo)},
+            )
+        except Exception:
+            pass
         return {"status": "success", "transaction_ref": tref}
 
     def calculate_bank_debit_charges(self, gross_amount: Optional[float] = None, amount: Optional[float] = None, **kwargs) -> Dict[str, Any]:
@@ -663,6 +702,19 @@ class FirestoreTreasuryMixin:
             "reversed_txns": created_txns,
             "created_at": self._now_iso(),
         })
+        try:
+            from email_service import dispatch_transaction_alert_email
+            dispatch_transaction_alert_email(
+                db=self,
+                member_id=int(member_id),
+                direction="DEBIT",
+                total_amount=self._kobo_to_naira(total_rev_kobo),
+                reference=f"REFUND-{ref}",
+                narration=f"Squad Refund Reversal ({ref})",
+                breakdown={k: self._kobo_to_naira(v) for k, v in buckets_kobo.items()},
+            )
+        except Exception:
+            pass
         return {
             "status": "SUCCESS",
             "reference": ref,

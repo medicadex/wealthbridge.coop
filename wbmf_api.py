@@ -1034,6 +1034,9 @@ def login(payload: LoginRequest, request: Request):
             auth_data["user"]["member_code"],
             auth_data["user"].get("roles", [])
         )
+        client_ip = request.client.host if request.client else ""
+        user_agent = request.headers.get("user-agent", "")
+        dispatch_login_alert_email(auth_data["user"], ip_address=client_ip, user_agent=user_agent)
         return {
             "status": "SUCCESS",
             "message": f"Welcome back, {auth_data['user']['full_name']}!",
@@ -2041,7 +2044,7 @@ def verify_account_name(
 # GTSQUAD PAYMENT GATEWAY (Squad by GTCO / HabariPay)
 # -----------------------------------------------------------------------------
 from squad_service import SquadService
-from email_service import dispatch_notification_email
+from email_service import dispatch_notification_email, dispatch_login_alert_email
 
 @app.get("/api/squad/public-key")
 def get_squad_public_key():

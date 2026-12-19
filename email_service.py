@@ -347,3 +347,231 @@ def dispatch_notification_email(
             logger.warning(f"[EMAIL DISPATCH ERROR] {exc}")
 
     threading.Thread(target=_worker, daemon=True).start()
+
+
+def _fetch_member_balances_snapshot(db: Any, member_id: int) -> Dict[str, Any]:
+    """Fetches a member's email, name, and Savings / Shares / Target Savings / Loans balances."""
+    out: Dict[str, Any] = {
+        "email": "",
+        "full_name": "Valued Member",
+        "savings": 0.0,
+        "shares": 0.0,
+        "share_units": 0,
+        "target_savings": 0.0,
+        "loans": 0.0,
+    }
+    is_fs = hasattr(db, "fs")
+    if is_fs:
+        m = db.fs.get_doc("members", str(member_id)) or {}
+        out["email"] = str(m.get("email") or "").strip().lower()
+        out["full_name"] = f"{m.get('first_name', '')} {m.get('last_name', '')}".strip() or "Valued Member"
+
+        sav = db.fs.get_doc("savings_accounts", str(member_id)) or {}
+        out["savings"] = (
+            round(int(sav["total_balance_kobo"]) / 100.0, 2)
+            if "total_balance_kobo" in sav
+            else float(sav.get("total_balance") or 0.0)
+        )
+
+        shr = db.fs.get_doc("share_accounts", str(member_id)) or {}
+        out["shares"] = (
+            round(int(shr["paid_up_amount_kobo"]) / 100.0, 2)
+            if "paid_up_amount_kobo" in shr
+            else float(shr.get("paid_up_amount") or 0.0)
+        )
+        out["share_units"] = int(shr.get("units_held") or 0)
+
+        tgts = db.fs.query_eq("target_savings_accounts", "member_id", int(member_id), limit=100)
+        out["target_savings"] = round(
+            sum(
+                (int(t["current_balance_kobo"]) / 100.0 if "current_balance_kobo" in t else float(t.get("current_balance") or 0.0))
+                for t in tgts
+                if str(t.get("status") or "ACTIVE").upper() in ("ACTIVE", "MATURED")
+            ),
+            2,
+        )
+
+        loans = db.fs.query_eq("loans", "member_id", int(member_id), limit=100)
+        out["loans"] = round(
+            sum(
+                float(l.get("outstanding_balance") or 0.0)
+                for l in loans
+                if str(l.get("status") or "").upper() in ("ACTIVE", "DISBURSED", "OVERDUE") and float(l.get("outstanding_balance") or 0.0) > 0
+            ),
+            2,
+        )
+    elif hasattr(db, "get_connection"):
+        conn = db.get_connection()
+        cur = conn.cursor(dictionary=True)
+        try:
+            cur.execute("SELECT email, first_name, last_name FROM members WHERE id = %s;", (int(member_id),))
+            m = cur.fetchone() or {}
+            out["email"] = str(m.get("email") or "").strip().lower()
+            out["full_name"] = f"{m.get('first_name', '')} {m.get('last_name', '')}".strip() or "Valued Member"
+
+            cur.execute("SELECT COALESCE(total_balance, 0) AS bal FROM savings_accounts WHERE member_id = %s;", (int(member_id),))
+            r = cur.fetchone()
+            out["savings"] = float(r["bal"]) if r else 0.0
+
+            cur.execute("SELECT COALESCE(paid_up_amount, 0) AS bal, COALESCE(units_held, 0) AS units FROM share_accounts WHERE member_id = %s;", (int(member_id),))
+            r = cur.fetchone()
+            out["shares"] = float(r["bal"]) if r else 0.0
+            out["share_units"] = int(r["units"]) if r else 0
+
+            cur.execute("SELECT COALESCE(SUM(current_balance), 0) AS bal FROM target_savings_accounts WHERE member_id = %s AND status IN ('ACTIVE', 'MATURED');", (int(member_id),))
+            r = cur.fetchone()
+            out["target_savings"] = float(r["bal"]) if r else 0.0
+
+            cur.execute("SELECT COALESCE(SUM(outstanding_balance), 0) AS bal FROM loans WHERE member_id = %s AND status IN ('ACTIVE', 'DISBURSED', 'OVERDUE') AND outstanding_balance > 0;", (int(member_id),))
+            r = cur.fetchone()
+            out["loans"] = float(r["bal"]) if r else 0.0
+        finally:
+            cur.close()
+            conn.close()
+    return out
+
+
+def _build_transaction_html(
+    full_name: str,
+    direction: str,
+    total_amount: float,
+    reference: str,
+    narration: str,
+    breakdown: Dict[str, float],
+    balances: Dict[str, Any],
+) -> str:
+    is_credit = str(direction).upper() == "CREDIT"
+    accent = "#065F46" if is_credit else "#991B1B"
+    badge_label = "CREDIT ALERT (INFLOW)" if is_credit else "DEBIT ALERT (OUTFLOW)"
+
+    breakdown_rows = ""
+    for k, v in (breakdown or {}).items():
+        amt = float(v or 0.0)
+        if amt <= 0:
+            continue
+        label = html.escape(str(k).replace("_", " ").title())
+        breakdown_rows += (
+            f'<tr><td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;color:#334155;">{label}</td>'
+            f'<td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;">&#8358;{amt:,.2f}</td></tr>'
+        )
+
+    breakdown_section = ""
+    if breakdown_rows:
+        breakdown_section = f"""
+      <div style="margin:18px 0;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.6px;color:#475569;margin-bottom:6px;">Payment Breakdown</div>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;border:1px solid #e2e8f0;border-radius:8px;">
+          {breakdown_rows}
+        </table>
+      </div>"""
+
+    return f"""<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:24px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 16px rgba(15,23,42,0.06);">
+    <div style="background:#0B192C;padding:20px 24px;color:#ffffff;">
+      <div style="font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#FBBF24;font-weight:700;">Wealthbridge Cooperative Portal</div>
+      <div style="font-size:19px;font-weight:800;margin-top:4px;">{badge_label}: &#8358;{float(total_amount):,.2f}</div>
+    </div>
+    <div style="padding:24px;">
+      <p style="font-size:14px;color:#334155;margin:0 0 14px 0;">Dear <strong>{html.escape(full_name)}</strong>,</p>
+      <div style="padding:14px 16px;border-radius:12px;background:#f8fafc;border-left:4px solid {accent};font-size:13px;color:#334155;line-height:1.5;">
+        <div><strong>Amount:</strong> <span style="color:{accent};font-weight:800;">&#8358;{float(total_amount):,.2f}</span></div>
+        <div><strong>Reference:</strong> <span style="font-family:monospace;">{html.escape(reference or 'N/A')}</span></div>
+        <div><strong>Narration:</strong> {html.escape(narration or 'Cooperative ledger entry')}</div>
+      </div>
+      {breakdown_section}
+      <div style="margin:18px 0;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.6px;color:#475569;margin-bottom:6px;">Updated Account Balances</div>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;background:#f8fafc;border:1px solid #e2e8f0;">
+          <tr><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">Regular Savings</td><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:800;color:#065F46;">&#8358;{float(balances['savings']):,.2f}</td></tr>
+          <tr><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">Share Capital ({int(balances['share_units'])} units)</td><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:800;color:#0f172a;">&#8358;{float(balances['shares']):,.2f}</td></tr>
+          <tr><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">Target Savings</td><td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:800;color:#0f172a;">&#8358;{float(balances['target_savings']):,.2f}</td></tr>
+          <tr><td style="padding:8px 10px;">Active Loan Balance</td><td style="padding:8px 10px;text-align:right;font-weight:800;color:#991B1B;">&#8358;{float(balances['loans']):,.2f}</td></tr>
+        </table>
+      </div>
+      <a href="{html.escape(PORTAL_URL.rstrip('/'))}/#/ledger" style="display:inline-block;padding:11px 18px;border-radius:10px;background:#0B192C;color:#FBBF24;text-decoration:none;font-size:13px;font-weight:700;">View Passbook Ledger &rarr;</a>
+    </div>
+    <div style="padding:14px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;">
+      {html.escape(SOCIETY_NAME)} &bull; Support: <a href="mailto:{html.escape(OFFICIAL_EMAIL)}" style="color:#0B192C;font-weight:600;">{html.escape(OFFICIAL_EMAIL)}</a>
+    </div>
+  </div>
+</body>
+</html>"""
+
+
+def dispatch_transaction_alert_email(
+    db: Any,
+    member_id: int,
+    direction: str,
+    total_amount: float,
+    reference: str = "",
+    narration: str = "",
+    breakdown: Optional[Dict[str, float]] = None,
+) -> None:
+    """Sends a Credit or Debit email alert with payment breakdown and updated Savings/Shares/Targets/Loans balances."""
+    if not EmailService.is_configured():
+        return
+
+    def _worker() -> None:
+        try:
+            bal = _fetch_member_balances_snapshot(db, int(member_id))
+            email_addr = bal.get("email")
+            if not email_addr:
+                return
+            dir_u = str(direction or "CREDIT").upper()
+            amt_f = float(total_amount or 0.0)
+            clean_bd = {str(k): float(v) for k, v in (breakdown or {}).items() if float(v or 0) > 0}
+            subject = f"[Wealthbridge] {'Credit' if dir_u == 'CREDIT' else 'Debit'} Alert: NGN {amt_f:,.2f} ({reference or dir_u})"
+            html_body = _build_transaction_html(
+                full_name=bal["full_name"],
+                direction=dir_u,
+                total_amount=amt_f,
+                reference=reference,
+                narration=narration,
+                breakdown=clean_bd,
+                balances=bal,
+            )
+            bd_lines = "\n".join(f"  - {k.replace('_', ' ').title()}: NGN {v:,.2f}" for k, v in clean_bd.items())
+            text_body = (
+                f"Dear {bal['full_name']},\n\n"
+                f"{'Credit' if dir_u == 'CREDIT' else 'Debit'} Alert: NGN {amt_f:,.2f}\n"
+                f"Reference: {reference or 'N/A'}\n"
+                f"Narration: {narration or 'Cooperative ledger entry'}\n"
+                + (f"\nPayment Breakdown:\n{bd_lines}\n" if bd_lines else "")
+                + f"\nUpdated Balances:\n"
+                f"  - Regular Savings: NGN {bal['savings']:,.2f}\n"
+                f"  - Share Capital ({bal['share_units']} units): NGN {bal['shares']:,.2f}\n"
+                f"  - Target Savings: NGN {bal['target_savings']:,.2f}\n"
+                f"  - Active Loan Balance: NGN {bal['loans']:,.2f}\n\n"
+                f"Support: {OFFICIAL_EMAIL}"
+            )
+            EmailService.send_email_sync([email_addr], subject=subject, text_body=text_body, html_body=html_body, bcc=False)
+        except Exception as exc:
+            logger.warning(f"[TXN EMAIL ALERT ERROR] {exc}")
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def dispatch_login_alert_email(user: Dict[str, Any], ip_address: str = "", user_agent: str = "") -> None:
+    """Sends a security sign-in notification email to the authenticated user."""
+    if not EmailService.is_configured() or not isinstance(user, dict):
+        return
+    email_addr = str(user.get("email") or "").strip().lower()
+    if not email_addr or "@" not in email_addr:
+        return
+    from datetime import datetime, timezone
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    name = str(user.get("full_name") or user.get("username") or "Member").strip()
+    role = str(user.get("primary_role") or "MEMBER").strip()
+    title = "Portal Sign-In Alert"
+    msg = (
+        f"Hello {name},\n\n"
+        f"Your Wealthbridge account ({role}) just signed in.\n"
+        f"Time: {now_str}\n"
+        f"IP Address: {ip_address or 'Unknown'}\n"
+        f"Device: {(user_agent or 'Web Browser')[:120]}\n\n"
+        f"If this was not you, please change your password immediately or contact {OFFICIAL_EMAIL}."
+    )
+    html_body = _build_html_body(title=title, message=msg, category="SECURITY", severity="INFO", action_route="dashboard")
+    EmailService.send_async([email_addr], subject=f"[Wealthbridge] {title}", text_body=msg, html_body=html_body, bcc=False)
