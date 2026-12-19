@@ -121,20 +121,121 @@ class FirestoreTreasuryMixin:
         return self.fs.list_collection("target_savings_accounts", page_size=200)
 
     # ── Payment Advices & Remittance Advice ───────────────────────────────
+    @staticmethod
+    def _ym_range(start_ym: str, end_ym_exclusive: str) -> List[str]:
+        """Generates YYYY-MM strings from start_ym (inclusive) up to end_ym_exclusive (exclusive)."""
+        try:
+            sy, sm = int(start_ym[:4]), int(start_ym[5:7])
+            ey, em = int(end_ym_exclusive[:4]), int(end_ym_exclusive[5:7])
+        except Exception:
+            return []
+        months: List[str] = []
+        y, m = sy, sm
+        while (y, m) < (ey, em) and len(months) < 36:
+            months.append(f"{y:04d}-{m:02d}")
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+        return months
+
+    def _member_reg_ym(self, m: Dict[str, Any], fallback_period: str) -> str:
+        raw = str(m.get("admission_date") or m.get("created_at") or "").strip()
+        if len(raw) >= 7 and raw[4] == "-":
+            return raw[:7]
+        return fallback_period
+
+    def _monthly_compulsory_dues_rates(self) -> Dict[str, float]:
+        welfare = 1000.0
+        admin_levy = 0.0
+        try:
+            cfg = self.get_system_config() if hasattr(self, "get_system_config") else {}
+            if cfg and cfg.get("WELFARE_MONTHLY_LEVY") is not None:
+                welfare = float(cfg["WELFARE_MONTHLY_LEVY"])
+        except Exception:
+            pass
+        try:
+            for al in self.fs.list_collection("administrative_ledgers", page_size=100):
+                if str(al.get("status") or "").upper() == "ACTIVE" and al.get("is_mandatory"):
+                    admin_levy += float(al.get("billing_amount") or 0.0)
+        except Exception:
+            pass
+        return {"welfare": round(welfare, 2), "admin_levy": round(admin_levy, 2)}
+
+    def _compute_unpaid_compulsory_arrears(self, member_id: int, reg_ym: str, current_period: str, rates: Dict[str, float]) -> float:
+        prior_months = self._ym_range(reg_ym, current_period)
+        if not prior_months:
+            return 0.0
+        txns = [
+            t for t in self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
+            if str(t.get("transaction_type") or "").upper() == "CREDIT"
+            and str(t.get("status") or "").upper() != "REVERSED"
+        ]
+        total_arrears = 0.0
+        for ym in prior_months:
+            adv = self.fs.get_doc("payment_advices", f"{member_id}__{ym}")
+            exp_wlf = float(adv.get("amount_welfare")) if (adv and adv.get("amount_welfare") is not None) else rates["welfare"]
+            exp_adm = float(adv.get("amount_admin_levy")) if (adv and adv.get("amount_admin_levy") is not None) else rates["admin_levy"]
+            if adv and adv.get("paid_welfare") is not None:
+                paid_wlf = float(adv.get("paid_welfare") or 0.0)
+                paid_adm = float(adv.get("paid_admin_levy") or 0.0)
+            else:
+                ym_txns = [t for t in txns if str(t.get("transaction_date") or t.get("created_at") or "").startswith(ym)]
+                paid_wlf = sum(float(t.get("amount") or 0.0) for t in ym_txns if str(t.get("ledger_category") or "").upper() == "WELFARE_FUND")
+                paid_adm = sum(float(t.get("amount") or 0.0) for t in ym_txns if str(t.get("ledger_category") or "").upper() == "ADMINISTRATIVE_LEVY")
+            unpaid_ym = max(0.0, round((exp_wlf - paid_wlf) + (exp_adm - paid_adm), 2))
+            total_arrears = round(total_arrears + unpaid_ym, 2)
+        return total_arrears
+
     def generate_or_get_monthly_advice(self, member_id: int, billing_period: Optional[str] = None, **kwargs) -> Dict[str, Any]:
         period = billing_period or datetime.now(timezone.utc).strftime("%Y-%m")
-        doc_id = f"{member_id}__{period}"
-        existing = self.fs.get_doc("payment_advices", doc_id)
-        if existing:
-            return existing
         m = self.fs.get_doc("members", str(member_id))
         if not m:
             raise ValueError("Member not found.")
-        pref_sav = float(m.get("preferred_monthly_savings") or 10000.0)
-        welfare = 1000.0
-        shares = round((pref_sav * 0.10 + 499) // 500 * 500, 2)
-        reg_fee = 0.0 if m.get("registration_fee_paid") else 5000.0
-        total = pref_sav + welfare + shares + reg_fee
+
+        reg_ym = self._member_reg_ym(m, period)
+        rates = self._monthly_compulsory_dues_rates()
+        is_before_reg = period < reg_ym
+
+        doc_id = f"{member_id}__{period}"
+        existing = self.fs.get_doc("payment_advices", doc_id)
+        if existing:
+            if not is_before_reg and existing.get("status") != "FULLY_SETTLED":
+                calc_arr = self._compute_unpaid_compulsory_arrears(member_id, reg_ym, period, rates)
+                cur_arr = float(existing.get("amount_arrears") or 0.0)
+                if abs(calc_arr - cur_arr) > 0.01:
+                    existing["amount_arrears"] = calc_arr
+                    tot_exp = round(
+                        float(existing.get("amount_fines") or 0.0)
+                        + float(existing.get("amount_registration_fee") or 0.0)
+                        + float(existing.get("amount_loan_repayment") or 0.0)
+                        + float(existing.get("amount_welfare") or 0.0)
+                        + float(existing.get("amount_admin_levy") or 0.0)
+                        + float(existing.get("amount_share_capital") or 0.0)
+                        + float(existing.get("amount_regular_savings") or 0.0)
+                        + float(existing.get("amount_target_savings") or 0.0)
+                        + calc_arr,
+                        2,
+                    )
+                    tot_paid = float(existing.get("total_amount_paid") or 0.0)
+                    existing["total_expected_amount"] = tot_exp
+                    existing["total_amount"] = tot_exp
+                    existing["outstanding_balance"] = max(0.0, round(tot_exp - tot_paid, 2))
+                    existing["updated_at"] = self._now_iso()
+                    self.fs.set_doc("payment_advices", doc_id, existing)
+            return existing
+
+        if is_before_reg:
+            pref_sav = shares = welfare = admin_levy = reg_fee = arrears = 0.0
+        else:
+            pref_sav = float(m.get("preferred_monthly_savings") or 10000.0)
+            welfare = rates["welfare"]
+            admin_levy = rates["admin_levy"]
+            shares = round((pref_sav * 0.10 + 499) // 500 * 500, 2)
+            reg_fee = 0.0 if m.get("registration_fee_paid") else 5000.0
+            arrears = self._compute_unpaid_compulsory_arrears(member_id, reg_ym, period, rates)
+
+        total = round(pref_sav + welfare + admin_levy + shares + reg_fee + arrears, 2)
         doc = {
             "id": doc_id,
             "advice_reference": f"ADV-{period.replace('-', '')}-{member_id:04d}",
@@ -145,10 +246,25 @@ class FirestoreTreasuryMixin:
             "amount_share_capital": shares,
             "amount_welfare": welfare,
             "amount_registration_fee": reg_fee,
-            "amount_admin_levy": 0.0,
+            "amount_admin_levy": admin_levy,
+            "amount_arrears": arrears,
+            "amount_fines": 0.0,
+            "amount_loan_repayment": 0.0,
+            "amount_target_savings": 0.0,
+            "paid_fines": 0.0,
+            "paid_registration": 0.0,
+            "paid_loan": 0.0,
+            "paid_welfare": 0.0,
             "paid_admin_levy": 0.0,
+            "paid_arrears": 0.0,
+            "paid_shares": 0.0,
+            "paid_savings": 0.0,
+            "paid_targets": 0.0,
+            "total_amount_paid": 0.0,
+            "total_expected_amount": total,
             "total_amount": total,
-            "status": "ISSUED",
+            "outstanding_balance": total,
+            "status": "FULLY_SETTLED" if total <= 0 else "DUE",
             "created_at": self._now_iso(),
         }
         self.fs.set_doc("payment_advices", doc_id, doc)
@@ -163,10 +279,11 @@ class FirestoreTreasuryMixin:
             "member": self._safe_member(m),
             "advice": adv,
             "line_items": [
-                {"category": "SAVINGS", "expected": adv.get("amount_regular_savings", 0.0), "paid": 0.0},
-                {"category": "SHARE_CAPITAL", "expected": adv.get("amount_share_capital", 0.0), "paid": 0.0},
-                {"category": "WELFARE_FUND", "expected": adv.get("amount_welfare", 0.0), "paid": 0.0},
+                {"category": "ARREARS", "expected": adv.get("amount_arrears", 0.0), "paid": adv.get("paid_arrears", 0.0)},
+                {"category": "WELFARE_FUND", "expected": adv.get("amount_welfare", 0.0), "paid": adv.get("paid_welfare", 0.0)},
                 {"category": "ADMINISTRATIVE_LEVY", "expected": adv.get("amount_admin_levy", 0.0), "paid": adv.get("paid_admin_levy", 0.0)},
+                {"category": "SHARE_CAPITAL", "expected": adv.get("amount_share_capital", 0.0), "paid": adv.get("paid_shares", 0.0)},
+                {"category": "SAVINGS", "expected": adv.get("amount_regular_savings", 0.0), "paid": adv.get("paid_savings", 0.0)},
             ],
         }
 
@@ -284,37 +401,75 @@ class FirestoreTreasuryMixin:
         return self.modify_payment_advice(advice_id, **kwargs)
 
     def distribute_payment_by_advice(self, member_id: int, total_amount: float, payment_ref: str, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
-        adv = self.generate_or_get_monthly_advice(member_id)
+        billing_period = kwargs.get("billing_period")
+        adv = self.generate_or_get_monthly_advice(member_id, billing_period=billing_period)
         remaining = round(float(total_amount or 0.0), 2)
         if remaining <= 0:
             raise ValueError("Total payment amount must be greater than zero.")
 
-        # Exact waterfall allocation so sum(alloc.values()) == total_amount even for small partial payments
+        # Rule 2 & 4: Compulsory dues (arrears + current month) are prioritized over Shares & Savings,
+        # and each compulsory bucket is billed at most once per month (using remaining = expected - paid).
         alloc: Dict[str, float] = {}
-        for cat, field in (
-            ("WELFARE_FUND", "amount_welfare"),
-            ("SHARE_CAPITAL", "amount_share_capital"),
+        paid_updates: Dict[str, float] = {}
+
+        # Priority 1: Fines, Registration, Prior Unpaid Compulsory Arrears, Current Compulsory Dues, Loan
+        rem_fines = max(0.0, round(float(adv.get("amount_fines") or 0.0) - float(adv.get("paid_fines") or 0.0), 2))
+        rem_reg = max(0.0, round(float(adv.get("amount_registration_fee") or 0.0) - float(adv.get("paid_registration") or 0.0), 2))
+        rem_arrears = max(0.0, round(float(adv.get("amount_arrears") or 0.0) - float(adv.get("paid_arrears") or 0.0), 2))
+        rem_welfare = max(0.0, round(float(adv.get("amount_welfare") or 0.0) - float(adv.get("paid_welfare") or 0.0), 2))
+        rem_admin = max(0.0, round(float(adv.get("amount_admin_levy") or 0.0) - float(adv.get("paid_admin_levy") or 0.0), 2))
+        rem_loan = max(0.0, round(float(adv.get("amount_loan_repayment") or 0.0) - float(adv.get("paid_loan") or 0.0), 2))
+
+        for cat, rem_val, paid_key in (
+            ("DISCIPLINARY_FINE", rem_fines, "paid_fines"),
+            ("REGISTRATION_FEE", rem_reg, "paid_registration"),
+            ("WELFARE_FUND", rem_arrears, "paid_arrears"),
+            ("WELFARE_FUND", rem_welfare, "paid_welfare"),
+            ("ADMINISTRATIVE_LEVY", rem_admin, "paid_admin_levy"),
+            ("LOAN_REPAYMENT", rem_loan, "paid_loan"),
         ):
-            target = round(float(adv.get(field) or 0.0), 2)
-            take = round(min(remaining, target), 2)
+            take = round(min(remaining, rem_val), 2)
             if take > 0:
-                alloc[cat] = take
+                alloc[cat] = round(alloc.get(cat, 0.0) + take, 2)
+                paid_updates[paid_key] = round(float(adv.get(paid_key) or 0.0) + take, 2)
                 remaining = round(remaining - take, 2)
 
-        if remaining > 0:
-            alloc["SAVINGS"] = remaining
+        # Priority 2: Share Capital & Regular Savings from remaining balance
+        rem_shares = max(0.0, round(float(adv.get("amount_share_capital") or 0.0) - float(adv.get("paid_shares") or 0.0), 2))
+        if remaining > 0 and rem_shares > 0:
+            take_sh = round(min(remaining, rem_shares), 2)
+            if take_sh > 0:
+                alloc["SHARE_CAPITAL"] = round(alloc.get("SHARE_CAPITAL", 0.0) + take_sh, 2)
+                paid_updates["paid_shares"] = round(float(adv.get("paid_shares") or 0.0) + take_sh, 2)
+                remaining = round(remaining - take_sh, 2)
 
-        return self.process_simplified_remittance(
+        if remaining > 0:
+            alloc["SAVINGS"] = round(alloc.get("SAVINGS", 0.0) + remaining, 2)
+            paid_updates["paid_savings"] = round(float(adv.get("paid_savings") or 0.0) + remaining, 2)
+
+        res = self.process_simplified_remittance(
             member_id=member_id,
             source=kwargs.get("source") or "SQUAD_ONLINE",
             total_amount=float(total_amount),
-            payment_date=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            payment_date=kwargs.get("payment_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             payment_ref=payment_ref,
             narration=kwargs.get("narration") or f"Advice-based distribution ({adv['advice_reference']})",
             allocations=alloc,
             officer_id=officer_id,
             idempotency_key=kwargs.get("idempotency_key"),
         )
+
+        # Update advice paid counters so subsequent payments in the same month never re-bill compulsory dues
+        doc_id = str(adv.get("id") or f"{member_id}__{adv.get('billing_period')}")
+        tot_paid = round(float(adv.get("total_amount_paid") or 0.0) + float(total_amount), 2)
+        tot_exp = float(adv.get("total_expected_amount") or adv.get("total_amount") or 0.0)
+        out_bal = max(0.0, round(tot_exp - tot_paid, 2))
+        paid_updates["total_amount_paid"] = tot_paid
+        paid_updates["outstanding_balance"] = out_bal
+        paid_updates["status"] = "FULLY_SETTLED" if out_bal <= 0 else "PARTIALLY_PAID"
+        paid_updates["updated_at"] = self._now_iso()
+        self.fs.set_doc("payment_advices", doc_id, paid_updates)
+        return res
 
     # ── Manual Payments, Direct Credits/Debits, Tier & Webhooks ───────────
     def get_pending_manual_payments(self) -> List[Dict[str, Any]]:
