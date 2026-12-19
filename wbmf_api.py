@@ -2041,6 +2041,7 @@ def verify_account_name(
 # GTSQUAD PAYMENT GATEWAY (Squad by GTCO / HabariPay)
 # -----------------------------------------------------------------------------
 from squad_service import SquadService
+from email_service import dispatch_notification_email
 
 @app.get("/api/squad/public-key")
 def get_squad_public_key():
@@ -3986,6 +3987,17 @@ def _emit_notification(
                 reference_id=reference_id,
                 action_route=action_route,
             )
+        dispatch_notification_email(
+            db=db,
+            recipient_type=recipient_type,
+            title=title,
+            message=message,
+            recipient_id=recipient_id,
+            category=category,
+            severity=severity,
+            target_roles=target_roles,
+            action_route=action_route,
+        )
     except Exception as e:
         logger.warning(f"[NOTIFICATION] skipped: {e}")
 
