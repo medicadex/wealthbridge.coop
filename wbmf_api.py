@@ -1036,7 +1036,7 @@ def login(payload: LoginRequest, request: Request):
         )
         client_ip = request.client.host if request.client else ""
         user_agent = request.headers.get("user-agent", "")
-        dispatch_login_alert_email(auth_data["user"], ip_address=client_ip, user_agent=user_agent)
+        dispatch_login_alert_email(auth_data["user"], ip_address=client_ip, user_agent=user_agent, db=db)
         return {
             "status": "SUCCESS",
             "message": f"Welcome back, {auth_data['user']['full_name']}!",
@@ -1329,6 +1329,17 @@ def register_member(payload: RegistrationRequest):
             reference_id=str(result.get("member_id") or ""),
             action_route="executive",
         )
+        try:
+            from email_service import dispatch_welcome_email
+            dispatch_welcome_email(
+                db=db,
+                email=data.get("email") or "",
+                full_name=result.get("full_name") or f"{data.get('first_name', '')} {data.get('last_name', '')}".strip(),
+                member_code=result.get("member_code") or "",
+                bank_details=result.get("bank_details"),
+            )
+        except Exception:
+            pass
         pwd = result.get("default_password") or data["password"]
         is_custom_pw = bool(data.get("password") and data["password"] not in ("Wealthbridge@2026", "Pass123*", DEFAULT_INITIAL_PASSWORD))
         if is_custom_pw:
@@ -4041,6 +4052,80 @@ def test_email_service(user: Dict[str, Any] = Depends(get_current_user)):
         return {"status": "success" if ok else "skipped", "sent_to": to_addr, "configured": EmailService.is_configured()}
     except Exception as exc:
         return {"status": "error", "sent_to": to_addr, "error": str(exc)}
+
+
+class EmailSettingsUpdateRequest(BaseModel):
+    paused: bool = False
+    categories: Dict[str, bool] = Field(default_factory=dict)
+
+
+class EmailBroadcastRequest(BaseModel):
+    audience: str = Field(default="ALL_MEMBERS", description="ALL_MEMBERS, EXCO, or MEMBER")
+    member_id: Optional[int] = Field(default=None, description="Target member ID when audience=MEMBER")
+    subject: str = Field(..., min_length=3, max_length=180)
+    message: str = Field(..., min_length=3, max_length=5000)
+
+
+@app.get("/api/admin/email/settings")
+def get_admin_email_settings(user: Dict[str, Any] = Depends(get_current_user)):
+    """Executive/Admin: retrieves runtime email notification pause/category settings and provider status."""
+    if not (user.get("is_executive") or user.get("is_admin_only")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive access required.")
+    from email_service import EmailService, _smtp_config, get_email_settings
+    cfg = _smtp_config()
+    provider = "brevo" if cfg["brevo_key"] else ("resend" if cfg["resend_key"] else "smtp")
+    st = get_email_settings(db, force_refresh=True)
+    return {
+        "status": "success",
+        "configured": EmailService.is_configured(),
+        "provider": provider,
+        "from_email": cfg["from_email"],
+        "paused": st["paused"],
+        "categories": st["categories"],
+    }
+
+
+@app.put("/api/admin/email/settings")
+def update_admin_email_settings(payload: EmailSettingsUpdateRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Executive/Admin: pauses/resumes all outbound emails or toggles individual notification categories."""
+    if not (user.get("is_executive") or user.get("is_admin_only")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive access required.")
+    from email_service import save_email_settings
+    updated = save_email_settings(db, payload.dict(), officer_id=user.get("id"))
+    try:
+        db.log_audit_event(
+            user_id=user.get("id"),
+            actor_name=user.get("full_name") or user.get("username") or "Executive",
+            actor_role=user.get("primary_role") or "EXECUTIVE",
+            action="EMAIL_SETTINGS_UPDATED",
+            resource_type="SYSTEM_CONFIG",
+            resource_id="EMAIL_NOTIFICATION_SETTINGS",
+            details_after=updated,
+        )
+    except Exception:
+        pass
+    return {"status": "success", **updated}
+
+
+@app.post("/api/admin/email/broadcast")
+def send_admin_email_broadcast(payload: EmailBroadcastRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Executive/Admin: sends a custom announcement email to All Active Members (BCC), Exco, or a specific member."""
+    if not (user.get("is_executive") or user.get("is_admin_only")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive access required.")
+    from email_service import dispatch_custom_broadcast_email
+    try:
+        res = dispatch_custom_broadcast_email(
+            db=db,
+            audience=payload.audience,
+            subject=payload.subject.strip(),
+            message=payload.message.strip(),
+            member_id=payload.member_id,
+        )
+        return res
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.get("/api/notifications")
