@@ -21,6 +21,7 @@ import html
 import logging
 import os
 import smtplib
+import socket
 import threading
 from email.message import EmailMessage
 from typing import Any, Dict, List, Optional, Sequence
@@ -50,8 +51,20 @@ def _smtp_config() -> Dict[str, Any]:
         "from_email": (os.getenv("SMTP_FROM_EMAIL") or os.getenv("SMTP_USER") or OFFICIAL_EMAIL).strip(),
         "use_tls": str(os.getenv("SMTP_USE_TLS", "true")).strip().lower() not in ("0", "false", "no"),
         "resend_key": os.getenv("RESEND_API_KEY", "").strip(),
+        "brevo_key": os.getenv("BREVO_API_KEY", "").strip(),
         "enabled": str(os.getenv("EMAIL_ALERTS_ENABLED", "true")).strip().lower() not in ("0", "false", "no"),
     }
+
+
+def _resolve_ipv4(host: str, port: int) -> str:
+    """Resolves host to an IPv4 address so containers without IPv6 routing don't fail with Errno 101."""
+    try:
+        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+        if infos:
+            return infos[0][4][0]
+    except Exception:
+        pass
+    return host
 
 
 def _build_html_body(title: str, message: str, category: str = "SYSTEM", severity: str = "INFO", action_route: Optional[str] = None) -> str:
@@ -95,7 +108,7 @@ class EmailService:
     @classmethod
     def is_configured(cls) -> bool:
         cfg = _smtp_config()
-        return cfg["enabled"] and bool(cfg["resend_key"] or (cfg["host"] and cfg["user"] and cfg["password"]))
+        return cfg["enabled"] and bool(cfg["resend_key"] or cfg["brevo_key"] or (cfg["host"] and cfg["user"] and cfg["password"]))
 
     @classmethod
     def send_email_sync(
@@ -119,8 +132,39 @@ class EmailService:
         if not clean_recipients:
             return False
 
-        if not cfg["enabled"] or not (cfg["resend_key"] or (cfg["host"] and cfg["user"] and cfg["password"])):
+        if not cfg["enabled"] or not (cfg["resend_key"] or cfg["brevo_key"] or (cfg["host"] and cfg["user"] and cfg["password"])):
             logger.debug(f"[EMAIL SKIPPED - NOT CONFIGURED] Subject='{subject}' Recipients={len(clean_recipients)}")
+            return False
+
+        if cfg["brevo_key"]:
+            try:
+                payload: Dict[str, Any] = {
+                    "sender": {"name": "Wealthbridge Cooperative", "email": cfg["from_email"]},
+                    "replyTo": {"email": OFFICIAL_EMAIL},
+                    "to": [{"email": cfg["from_email"]}] if bcc else [{"email": e} for e in clean_recipients[:50]],
+                    "subject": subject,
+                    "textContent": text_body,
+                }
+                if bcc:
+                    payload["bcc"] = [{"email": e} for e in clean_recipients[:50]]
+                if html_body:
+                    payload["htmlContent"] = html_body
+                resp = requests.post(
+                    "https://api.brevo.com/v3/smtp/email",
+                    headers={"api-key": cfg["brevo_key"], "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=15,
+                )
+                if resp.ok:
+                    return True
+                err_msg = f"Brevo API error {resp.status_code}: {resp.text[:200]}"
+                logger.warning(f"[EMAIL BREVO ERROR] {err_msg}")
+                if raise_on_error:
+                    raise RuntimeError(err_msg)
+            except Exception as exc:
+                logger.warning(f"[EMAIL BREVO EXCEPTION] {exc}")
+                if raise_on_error:
+                    raise
             return False
 
         if cfg["resend_key"]:
@@ -164,12 +208,17 @@ class EmailService:
             if html_body:
                 msg.add_alternative(html_body, subtype="html")
 
+            smtp_ip = _resolve_ipv4(cfg["host"], cfg["port"])
             if cfg["port"] == 465:
-                with smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=15) as server:
+                with smtplib.SMTP_SSL(host=None, port=cfg["port"], timeout=15) as server:
+                    server._host = cfg["host"]
+                    server.connect(smtp_ip, cfg["port"])
                     server.login(cfg["user"], cfg["password"])
                     server.send_message(msg)
             else:
-                with smtplib.SMTP(cfg["host"], cfg["port"], timeout=15) as server:
+                with smtplib.SMTP(timeout=15) as server:
+                    server.connect(smtp_ip, cfg["port"])
+                    server._host = cfg["host"]
                     if cfg["use_tls"]:
                         server.starttls()
                     server.login(cfg["user"], cfg["password"])
