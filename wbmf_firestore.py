@@ -1032,6 +1032,19 @@ class WealthbridgeFirestoreDB(
                         })
                 except Exception:
                     pass
+            try:
+                from email_service import dispatch_transaction_alert_email
+                dispatch_transaction_alert_email(
+                    db=self,
+                    member_id=int(member_id),
+                    direction="CREDIT",
+                    total_amount=kobo_to_naira(total_kobo),
+                    reference=payment_ref or je_doc["entry_number"],
+                    narration=narration,
+                    breakdown={k: kobo_to_naira(v) for k, v in alloc_kobo.items()},
+                )
+            except Exception:
+                pass
             return {"status": "success", "journal_entry": je_doc["entry_number"], "transactions": created_txns}
         except Exception:
             self.fs.rollback_transaction(tx)
