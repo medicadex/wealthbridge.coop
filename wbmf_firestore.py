@@ -1266,18 +1266,74 @@ class WealthbridgeFirestoreDB(
             "next_of_kin": nok,
             "kyc_completion_percent": pct,
             "kyc_breakdown": bd,
-            "is_contact_pending": str(m.get("contact_change_status") or "").upper() == "PENDING",
+            "is_contact_pending": str(m.get("contact_change_status") or "").upper() in ("PENDING", "PENDING_APPROVAL"),
         }
 
     def update_member_profile(self, member_id: int, data: Optional[Dict[str, Any]] = None, updates: Optional[Dict[str, Any]] = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
         if not m:
             raise ValueError("Member not found.")
-        patch_src = data if data is not None else (updates or kwargs)
+        patch_src = dict(data if data is not None else (updates or kwargs))
+        if "phone_number" in patch_src and "phone" not in patch_src:
+            patch_src["phone"] = patch_src.pop("phone_number")
+        if "national_id_nin" in patch_src and "identification_number" not in patch_src:
+            patch_src["identification_number"] = patch_src.pop("national_id_nin")
+
+        sensitive_map = {
+            "email": "pending_email",
+            "phone": "pending_phone",
+            "residential_address": "pending_address",
+            "bank_name": "pending_bank_name",
+            "bank_account_number": "pending_bank_account_number",
+            "bank_account_name": "pending_bank_account_name",
+        }
+        sensitive_changed = False
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+        for live_key, pending_key in sensitive_map.items():
+            if live_key not in patch_src:
+                continue
+            raw_new = patch_src.pop(live_key)
+            if raw_new is None:
+                continue
+            new_val = str(raw_new).strip()
+            if live_key == "email":
+                new_val = new_val.lower()
+            cur_val = str(m.get(live_key) or "").strip()
+            if live_key == "email":
+                cur_val = cur_val.lower()
+            if not new_val:
+                continue
+            if cur_val and new_val != cur_val:
+                m[pending_key] = new_val
+                sensitive_changed = True
+            elif not cur_val:
+                m[live_key] = new_val
+
+        if sensitive_changed:
+            m["contact_change_status"] = "PENDING_APPROVAL"
+            m["contact_change_requested_at"] = now_iso
+            m["contact_change_approvals"] = []
+
         allowed = {k: v for k, v in patch_src.items() if k not in ("id", "member_code", "password_hash", "status")}
         m.update(allowed)
+        m["updated_at"] = now_iso
         self.fs.set_doc("members", str(member_id), m)
-        return {"status": "success", "data": {k: v for k, v in m.items() if k != "password_hash"}}
+        if sensitive_changed and hasattr(self, "log_audit_event"):
+            self.log_audit_event(
+                user_id=member_id,
+                actor_name=f"{m.get('first_name', '')} {m.get('last_name', '')}".strip(),
+                actor_role="MEMBER",
+                action="SENSITIVE_DATA_CHANGE_REQUESTED",
+                resource_type="MEMBER",
+                resource_id=str(member_id),
+                details_after={k: m.get(k) for k in sensitive_map.values() if m.get(k)},
+            )
+        return {
+            "status": "success",
+            "contact_change_pending": sensitive_changed,
+            "data": {k: v for k, v in m.items() if k != "password_hash"},
+        }
 
     def list_members(self, status_filter: Optional[str] = None, search: Optional[str] = None) -> List[Dict[str, Any]]:
         rows = self.fs.list_collection("members", page_size=300)

@@ -177,36 +177,97 @@ class FirestoreMembersMixin:
 
     # ── Contact Changes, Registration Fees & Preferences ──────────────────
     def get_pending_contact_changes(self) -> List[Dict[str, Any]]:
-        rows = self.fs.query_eq("members", "contact_change_status", "PENDING", limit=100)
-        return [self._safe_member(r) for r in rows]
+        rows = self.fs.list_collection("members", page_size=300)
+        pending = []
+        for r in rows:
+            st = str(r.get("contact_change_status") or "").upper()
+            if st not in ("PENDING", "PENDING_APPROVAL"):
+                continue
+            pending.append({
+                "id": r.get("id"),
+                "member_code": r.get("member_code", ""),
+                "full_name": f"{r.get('first_name', '')} {r.get('last_name', '')}".strip(),
+                "current_email": r.get("email"),
+                "pending_email": r.get("pending_email"),
+                "current_phone": r.get("phone"),
+                "pending_phone": r.get("pending_phone"),
+                "current_address": r.get("residential_address"),
+                "pending_address": r.get("pending_address"),
+                "current_bank_name": r.get("bank_name"),
+                "pending_bank_name": r.get("pending_bank_name"),
+                "current_bank_account_number": r.get("bank_account_number"),
+                "pending_bank_account_number": r.get("pending_bank_account_number"),
+                "current_bank_account_name": r.get("bank_account_name"),
+                "pending_bank_account_name": r.get("pending_bank_account_name"),
+                "contact_change_requested_at": r.get("contact_change_requested_at") or r.get("updated_at"),
+                "approvals_recorded": r.get("contact_change_approvals") or [],
+            })
+        return pending
 
-    def approve_contact_change(self, member_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+    def approve_contact_change(self, member_id: int, officer_id: Any = None, officer_roles: Optional[List[str]] = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
-        if not m:
-            raise ValueError("Member not found.")
-        patch = {"contact_change_status": "APPROVED", "contact_change_reviewed_by": officer_id, "contact_change_reviewed_at": self._now_iso()}
-        if m.get("pending_email"):
-            patch["email"] = str(m["pending_email"]).lower()
-            patch["pending_email"] = None
-        if m.get("pending_phone"):
-            patch["phone"] = m["pending_phone"]
-            patch["pending_phone"] = None
-        if m.get("pending_address"):
-            patch["residential_address"] = m["pending_address"]
-            patch["pending_address"] = None
-        self.fs.set_doc("members", str(member_id), patch)
-        return {"status": "success"}
+        if not m or str(m.get("contact_change_status") or "").upper() not in ("PENDING", "PENDING_APPROVAL"):
+            raise ValueError("No pending sensitive data / contact change request found for this member.")
+        allowed_roles = {"PRESIDENT", "GENERAL_SECRETARY"}
+        roles = {str(r).strip().upper() for r in (officer_roles or [])}
+        approver_roles = allowed_roles.intersection(roles)
+        if not approver_roles:
+            raise ValueError("Only the President or General Secretary may approve sensitive contact/bank changes.")
 
-    def reject_contact_change(self, member_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+        portfolio = "PRESIDENT" if "PRESIDENT" in approver_roles else "GENERAL_SECRETARY"
+        recorded = {str(x).upper() for x in (m.get("contact_change_approvals") or [])}
+        recorded.add(portfolio)
+        if recorded != allowed_roles:
+            remaining = sorted(allowed_roles - recorded)[0].replace("_", " ").title()
+            self.fs.set_doc("members", str(member_id), {
+                "contact_change_approvals": sorted(recorded),
+                "updated_at": self._now_iso(),
+            })
+            return {
+                "status": "PENDING_SECOND_APPROVAL",
+                "message": f"First approval recorded ({portfolio.replace('_', ' ').title()}). Approval from the {remaining} is still required.",
+            }
+
+        patch: Dict[str, Any] = {
+            "contact_change_status": "APPROVED",
+            "contact_change_approvals": [],
+            "contact_change_reviewed_by": officer_id,
+            "contact_change_reviewed_at": self._now_iso(),
+            "updated_at": self._now_iso(),
+        }
+        for live_key, pending_key in (
+            ("email", "pending_email"),
+            ("phone", "pending_phone"),
+            ("residential_address", "pending_address"),
+            ("bank_name", "pending_bank_name"),
+            ("bank_account_number", "pending_bank_account_number"),
+            ("bank_account_name", "pending_bank_account_name"),
+        ):
+            if m.get(pending_key):
+                val = str(m[pending_key]).strip()
+                patch[live_key] = val.lower() if live_key == "email" else val
+                patch[pending_key] = None
+        self.fs.set_doc("members", str(member_id), patch)
+        return {
+            "status": "SUCCESS",
+            "message": f"Sensitive data modification for {m.get('first_name', '')} {m.get('last_name', '')} ({m.get('member_code', '')}) approved and live.",
+        }
+
+    def reject_contact_change(self, member_id: int, officer_id: Any = None, reason: str = "", **kwargs) -> Dict[str, Any]:
         self.fs.set_doc("members", str(member_id), {
             "contact_change_status": "REJECTED",
+            "contact_change_approvals": [],
             "pending_email": None,
             "pending_phone": None,
             "pending_address": None,
+            "pending_bank_name": None,
+            "pending_bank_account_number": None,
+            "pending_bank_account_name": None,
             "contact_change_reviewed_by": officer_id,
             "contact_change_reviewed_at": self._now_iso(),
+            "updated_at": self._now_iso(),
         })
-        return {"status": "success"}
+        return {"status": "SUCCESS", "message": f"Modification request rejected. Reason: {reason or 'Failed verification.'}"}
 
     def upload_registration_receipt(self, member_id: int, receipt_url: str, payment_reference: str = "", **kwargs) -> Dict[str, Any]:
         self.fs.set_doc("members", str(member_id), {
