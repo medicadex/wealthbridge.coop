@@ -4666,13 +4666,14 @@ class WealthbridgeDB:
     # -------------------------------------------------------------------------
     # MONTHLY PAYMENT ADVICES & WATERFALL AUTO-DISTRIBUTION ENGINE
     # -------------------------------------------------------------------------
-    def _compute_sql_unpaid_compulsory_arrears(self, cursor, member_id: int, reg_ym: str, current_period: str, member: Dict[str, Any]) -> float:
-        """Computes unpaid monthly compulsory dues (Welfare + Mandatory Admin Levies) from reg_ym up to current_period (exclusive)."""
+    def _compute_sql_prior_unpaid_dues_and_targets(self, cursor, member_id: int, reg_ym: str, current_period: str, member: Dict[str, Any]) -> Dict[str, float]:
+        """Sums unpaid prior-month compulsory dues (Welfare + Mandatory Admin Levies) and Target Savings per bucket.
+        Counts both advice paid_* columns and verified CREDIT transactions dated in each prior month."""
         try:
             sy, sm = int(reg_ym[:4]), int(reg_ym[5:7])
             ey, em = int(current_period[:4]), int(current_period[5:7])
         except Exception:
-            return 0.0
+            return {"welfare": 0.0, "admin_levy": 0.0, "target_savings": 0.0}
         months = []
         y, m = sy, sm
         while (y, m) < (ey, em) and len(months) < 36:
@@ -4682,7 +4683,7 @@ class WealthbridgeDB:
                 m = 1
                 y += 1
         if not months:
-            return 0.0
+            return {"welfare": 0.0, "admin_levy": 0.0, "target_savings": 0.0}
 
         tier = (member.get("contribution_tier") or "STANDARD").upper()
         def_welfare = float(self.TIER_CONTRIBUTIONS.get(tier, self.TIER_CONTRIBUTIONS["STANDARD"]).get("welfare", 1000.0))
@@ -4698,24 +4699,47 @@ class WealthbridgeDB:
         def_admin = sum(float(r.get("billing_amount") or 0.0) for r in (cursor.fetchall() or []))
 
         cursor.execute(
-            "SELECT billing_period, amount_welfare, paid_welfare, amount_admin_levy, paid_admin_levy FROM payment_advices WHERE member_id = %s AND billing_period >= %s AND billing_period < %s;",
+            "SELECT COALESCE(SUM(auto_save_amount), 0) AS total_auto_save FROM target_savings_accounts WHERE member_id = %s AND status = 'ACTIVE' AND auto_save_amount > 0;",
+            (member_id,),
+        )
+        t_row = cursor.fetchone()
+        def_target = float(t_row["total_auto_save"]) if t_row else 0.0
+
+        cursor.execute(
+            "SELECT billing_period, amount_welfare, paid_welfare, amount_admin_levy, paid_admin_levy, amount_target_savings, paid_targets FROM payment_advices WHERE member_id = %s AND billing_period >= %s AND billing_period < %s;",
             (member_id, reg_ym, current_period),
         )
         adv_map = {r["billing_period"]: r for r in (cursor.fetchall() or [])}
 
-        total_arrears = 0.0
+        cursor.execute(
+            "SELECT transaction_date, ledger_category, amount FROM transactions WHERE member_id = %s AND transaction_type = 'CREDIT' AND status <> 'REVERSED';",
+            (member_id,),
+        )
+        tx_by_ym: Dict[str, Dict[str, float]] = {}
+        for t in (cursor.fetchall() or []):
+            ym = str(t.get("transaction_date") or "")[:7]
+            if len(ym) == 7:
+                b = tx_by_ym.setdefault(ym, {})
+                cat = str(t.get("ledger_category") or "").upper()
+                b[cat] = b.get(cat, 0.0) + float(t.get("amount") or 0.0)
+
+        exp_w = exp_a = exp_t = 0.0
+        paid_w = paid_a = paid_t = 0.0
         for ym in months:
             a = adv_map.get(ym)
-            if a:
-                exp_w = float(a.get("amount_welfare") or 0.0)
-                paid_w = float(a.get("paid_welfare") or 0.0)
-                exp_a = float(a.get("amount_admin_levy") or 0.0)
-                paid_a = float(a.get("paid_admin_levy") or 0.0)
-            else:
-                exp_w, paid_w = def_welfare, 0.0
-                exp_a, paid_a = def_admin, 0.0
-            total_arrears += max(0.0, round((exp_w - paid_w) + (exp_a - paid_a), 2))
-        return round(total_arrears, 2)
+            exp_w += float(a.get("amount_welfare") or 0.0) if a else def_welfare
+            exp_a += float(a.get("amount_admin_levy") or 0.0) if a else def_admin
+            exp_t += float(a.get("amount_target_savings") or 0.0) if a else def_target
+            tb = tx_by_ym.get(ym, {})
+            paid_w += max(float(a.get("paid_welfare") or 0.0) if a else 0.0, tb.get("WELFARE_FUND", 0.0))
+            paid_a += max(float(a.get("paid_admin_levy") or 0.0) if a else 0.0, tb.get("ADMINISTRATIVE_LEVY", 0.0))
+            paid_t += max(float(a.get("paid_targets") or 0.0) if a else 0.0, tb.get("TARGET_SAVINGS", 0.0))
+
+        return {
+            "welfare": max(0.0, round(exp_w - paid_w, 2)),
+            "admin_levy": max(0.0, round(exp_a - paid_a, 2)),
+            "target_savings": max(0.0, round(exp_t - paid_t, 2)),
+        }
 
     def generate_or_get_monthly_advice(self, member_id: int, billing_period: Optional[str] = None) -> Dict[str, Any]:
         """
@@ -4795,14 +4819,11 @@ class WealthbridgeDB:
                     new_reg_fee = statutory_reg_fee
                     needs_update = True
 
-                # Dynamically refresh prior-period unpaid compulsory arrears if this period is not yet settled
+                # Clear separate arrears bucket; any unpaid prior compulsory dues / target savings are folded into their own lines
                 cur_arrears = float(existing.get("amount_arrears") or 0.0)
-                new_arrears = cur_arrears
-                if existing.get("status") != "FULLY_SETTLED":
-                    calc_arrears = self._compute_sql_unpaid_compulsory_arrears(cursor, member_id, reg_ym, period, member)
-                    if abs(calc_arrears - cur_arrears) > 0.01:
-                        new_arrears = calc_arrears
-                        needs_update = True
+                new_arrears = 0.0
+                if cur_arrears != 0.0:
+                    needs_update = True
 
                 if needs_update:
                     delta = (new_reg_fee - cur_adv_reg) + (new_arrears - cur_arrears)
@@ -4904,13 +4925,16 @@ class WealthbridgeDB:
             tgt_row = cursor.fetchone()
             amount_targets = float(tgt_row["total_auto_save"]) if tgt_row else 0.0
 
-            # 6. Unpaid compulsory dues arrears from all omitted or partially paid months since registration
-            amount_arrears = self._compute_sql_unpaid_compulsory_arrears(cursor, member_id, reg_ym, period, member)
+            # 6. No separate arrears line: unpaid prior compulsory dues & target savings fold into their own buckets
+            prior_unpaid = self._compute_sql_prior_unpaid_dues_and_targets(cursor, member_id, reg_ym, period, member)
+            amount_welfare = round(amount_welfare + prior_unpaid["welfare"], 2)
+            amount_targets = round(amount_targets + prior_unpaid["target_savings"], 2)
+            amount_arrears = 0.0
 
             # 7. Entrance / Registration Fee - Article 7 & 8 (Entrance + Passbook Fee for onboarding cooperators)
             # amount_registration was dynamically calculated above based on member['registration_fee_paid']
 
-            # 8. Active Mandatory Administrative Levies
+            # 8. Active Mandatory Administrative Levies + prior unpaid mandatory levies
             cursor.execute("""
                 SELECT al.id, al.billing_amount, al.target_amount,
                        COALESCE(maa.total_paid, 0.00) AS total_paid
@@ -4929,6 +4953,7 @@ class WealthbridgeDB:
                     amount_admin_levy += min(b_amt, rem_cap)
                 else:
                     amount_admin_levy += b_amt
+            amount_admin_levy = round(amount_admin_levy + prior_unpaid["admin_levy"], 2)
 
             total_expected = (
                 amount_fines + amount_registration + amount_loan + amount_welfare +
