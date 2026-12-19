@@ -1155,7 +1155,19 @@ def approve_member(payload: ApproveMemberRequest, user: Dict[str, Any] = Depends
     try:
         is_chairman_or_super = bool(user.get("is_executive") or user.get("role") in ("PRESIDENT", "CHAIRMAN", "SUPER_ADMIN"))
         override = bool(payload.chairman_override and is_chairman_or_super)
-        return db.approve_member_kyc(payload.member_id, user["id"], chairman_override=override)
+        res = db.approve_member_kyc(payload.member_id, user["id"], chairman_override=override)
+        _emit_notification(
+            "MEMBER",
+            "KYC & Membership Approved",
+            "Congratulations! Your KYC verification and cooperative membership have been approved. Full portal access is now active.",
+            recipient_id=payload.member_id,
+            category="KYC",
+            severity="SUCCESS",
+            reference_type="MEMBER",
+            reference_id=str(payload.member_id),
+            action_route="dashboard",
+        )
+        return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
@@ -1165,7 +1177,19 @@ def approve_member(payload: ApproveMemberRequest, user: Dict[str, Any] = Depends
 def reject_member(payload: RejectMemberRequest, user: Dict[str, Any] = Depends(require_permission("reject_kyc"))):
     """GENERAL_SECRETARY: Suspends or rejects an invalid applicant."""
     try:
-        return db.reject_member_kyc(payload.member_id, user["id"], payload.reason)
+        res = db.reject_member_kyc(payload.member_id, user["id"], payload.reason)
+        _emit_notification(
+            "MEMBER",
+            "KYC Verification Update",
+            f"Your KYC submission requires attention: {payload.reason or 'Please review and update your profile details.'}",
+            recipient_id=payload.member_id,
+            category="KYC",
+            severity="WARNING",
+            reference_type="MEMBER",
+            reference_id=str(payload.member_id),
+            action_route="profile",
+        )
+        return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1207,6 +1231,17 @@ def register_member(payload: RegistrationRequest):
         if not data.get("password") or not str(data.get("password")).strip():
             data["password"] = "Wealthbridge@2026"
         result = db.register_new_member(data)
+        _emit_notification(
+            "EXCO",
+            "New Member Registration / Pending KYC",
+            f"{result.get('full_name') or 'New applicant'} ({result.get('member_code', '')}) registered and is awaiting KYC review.",
+            category="KYC",
+            severity="INFO",
+            target_roles=["GENERAL_SECRETARY", "PRESIDENT"],
+            reference_type="MEMBER",
+            reference_id=str(result.get("member_id") or ""),
+            action_route="executive",
+        )
         pwd = result.get("default_password") or data["password"]
         is_custom_pw = bool(data.get("password") and data["password"] not in ("Wealthbridge@2026", "Pass123*", DEFAULT_INITIAL_PASSWORD))
         if is_custom_pw:
@@ -1666,7 +1701,20 @@ def update_member_profile(member_id: int, payload: ProfileUpdateRequest, user: D
         if member_id != user["id"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only update your own profile.")
         data = payload.dict(exclude_unset=True)
-        return db.update_member_profile(member_id, data)
+        res = db.update_member_profile(member_id, data)
+        if isinstance(res, dict) and res.get("contact_change_pending"):
+            _emit_notification(
+                "EXCO",
+                "Pending Sensitive Data Change",
+                f"{user.get('full_name') or 'A member'} ({user.get('member_code', '')}) submitted a contact/bank detail change awaiting President + General Secretary approval.",
+                category="KYC_APPROVAL",
+                severity="WARNING",
+                target_roles=["PRESIDENT", "GENERAL_SECRETARY"],
+                reference_type="MEMBER",
+                reference_id=str(member_id),
+                action_route="executive",
+            )
+        return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
@@ -1689,7 +1737,33 @@ def get_pending_contact_changes(user: Dict[str, Any] = Depends(get_current_user)
 def approve_contact_change(payload: ApproveContactChangeRequest, user: Dict[str, Any] = Depends(get_current_user)):
     """PRESIDENT / GENERAL_SECRETARY: Approves queued contact modifications and promotes to live records."""
     try:
-        return db.approve_contact_change(payload.member_id, user["id"], user["roles"])
+        res = db.approve_contact_change(payload.member_id, user["id"], user["roles"])
+        st = str((res or {}).get("status") or "").upper()
+        if st == "PENDING_SECOND_APPROVAL":
+            _emit_notification(
+                "MEMBER",
+                "Contact / Bank Change Partially Approved",
+                res.get("message") or "First executive sign-off recorded. Awaiting second approval.",
+                recipient_id=payload.member_id,
+                category="KYC",
+                severity="INFO",
+                reference_type="MEMBER",
+                reference_id=str(payload.member_id),
+                action_route="profile",
+            )
+        elif st == "SUCCESS":
+            _emit_notification(
+                "MEMBER",
+                "Contact / Bank Change Approved",
+                "Your requested contact / bank detail update has been approved by the President and General Secretary and is now live.",
+                recipient_id=payload.member_id,
+                category="KYC",
+                severity="SUCCESS",
+                reference_type="MEMBER",
+                reference_id=str(payload.member_id),
+                action_route="profile",
+            )
+        return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
@@ -1701,7 +1775,19 @@ def reject_contact_change(payload: RejectContactChangeRequest, user: Dict[str, A
     try:
         if not {"PRESIDENT", "GENERAL_SECRETARY"}.intersection(user["roles"]):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the President or General Secretary may reject contact changes.")
-        return db.reject_contact_change(payload.member_id, user["id"], payload.reason)
+        res = db.reject_contact_change(payload.member_id, user["id"], payload.reason)
+        _emit_notification(
+            "MEMBER",
+            "Contact / Bank Change Declined",
+            f"Your sensitive detail update request was declined: {payload.reason or 'Please verify your details and resubmit.'}",
+            recipient_id=payload.member_id,
+            category="KYC",
+            severity="WARNING",
+            reference_type="MEMBER",
+            reference_id=str(payload.member_id),
+            action_route="profile",
+        )
+        return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1966,6 +2052,18 @@ def verify_squad_payment(reference: str, user: Dict[str, Any] = Depends(get_curr
                 }
             }
             credit_res = db.record_squad_webhook_credit("charge.success", event_data)
+            if isinstance(credit_res, dict) and credit_res.get("status") == "SUCCESS" and credit_res.get("member_id"):
+                _emit_notification(
+                    "MEMBER",
+                    "Online Payment Credited",
+                    f"Your Squad payment (Ref: {reference}, NGN {float(credit_res.get('amount_ngn') or 0):,.2f}) has been credited to your cooperative ledger.",
+                    recipient_id=credit_res["member_id"],
+                    category="PAYMENT",
+                    severity="SUCCESS",
+                    reference_type="SQUAD",
+                    reference_id=reference,
+                    action_route="dues",
+                )
             return {"status": "success", "data": res, "credit_result": credit_res}
         return {"status": "success", "data": res}
     except HTTPException:
@@ -1988,8 +2086,32 @@ async def squad_webhook(request: Request):
         data = payload.get("Body", {}) or payload.get("data", {})
         if "refund" in str(event).lower():
             result = db.record_squad_refund_debit(event, data)
+            if isinstance(result, dict) and result.get("status") == "SUCCESS" and result.get("member_id"):
+                _emit_notification(
+                    "MEMBER",
+                    "Squad Refund Processed",
+                    f"Refund for Squad Ref {result.get('reference')} (NGN {float(result.get('refunded_ngn') or 0):,.2f}) has been posted to your cooperative ledger.",
+                    recipient_id=result["member_id"],
+                    category="PAYMENT",
+                    severity="WARNING",
+                    reference_type="SQUAD_REFUND",
+                    reference_id=str(result.get("reference") or ""),
+                    action_route="dues",
+                )
         else:
             result = db.record_squad_webhook_credit(event, data)
+            if isinstance(result, dict) and result.get("status") == "SUCCESS" and result.get("member_id"):
+                _emit_notification(
+                    "MEMBER",
+                    "Online Payment Credited",
+                    f"Your Squad payment (Ref: {result.get('reference')}, NGN {float(result.get('amount_ngn') or 0):,.2f}) has been credited to your cooperative ledger.",
+                    recipient_id=result["member_id"],
+                    category="PAYMENT",
+                    severity="SUCCESS",
+                    reference_type="SQUAD",
+                    reference_id=str(result.get("reference") or ""),
+                    action_route="dues",
+                )
         return {"status": "success", "result": result}
     except Exception as e:
         print(f"[Squad Webhook Notice] {e}")
@@ -3566,6 +3688,33 @@ def apply_for_loan(
             guarantors=guarantors_data,
             idempotency_key=idem_key,
         )
+        loan_ref = (loan or {}).get("loan_reference") or f"LOAN-{loan.get('id', '')}"
+        _emit_notification(
+            "EXCO",
+            f"New Loan Application: {loan_ref}",
+            f"{user.get('full_name') or 'A member'} ({user.get('member_code', '')}) applied for a NGN {float(payload.principal_amount):,.2f} loan ({payload.tenure_months} months).",
+            category="LOAN",
+            severity="INFO",
+            target_roles=["CREDIT_COMMITTEE", "FINANCIAL_SECRETARY", "TREASURER", "PRESIDENT"],
+            reference_type="LOAN",
+            reference_id=str((loan or {}).get("id") or ""),
+            action_route="executive",
+        )
+        for g in (guarantors_data or []):
+            gid = g.get("guarantor_member_id") or g.get("member_id")
+            if gid and int(gid) != int(member_id):
+                g_amt = float(g.get("guaranteed_amount") or 0.0)
+                _emit_notification(
+                    "MEMBER",
+                    "Guarantor Consent Requested",
+                    f"{user.get('full_name') or 'A cooperator'} ({user.get('member_code', '')}) nominated you to guarantee NGN {g_amt:,.2f} on loan {loan_ref}. Please review and respond.",
+                    recipient_id=int(gid),
+                    category="GUARANTOR",
+                    severity="WARNING",
+                    reference_type="LOAN",
+                    reference_id=str((loan or {}).get("id") or ""),
+                    action_route="loans",
+                )
         return {"status": "success", "data": loan}
     except ValueError as ve:
         detail_str = str(ve)
@@ -3651,6 +3800,48 @@ def review_loan_application(
             sync_marketplace_financing_for_loan(db, loan_id)
         except Exception as sync_err:
             logger.warning(f"[MARKETPLACE] financing sync skipped for loan {loan_id}: {sync_err}")
+
+        loan_doc = (res or {}).get("data") or res or {}
+        b_id = loan_doc.get("member_id")
+        loan_ref = loan_doc.get("loan_reference") or f"LOAN-{loan_id}"
+        new_status = str(loan_doc.get("status") or "").upper()
+        if b_id:
+            if str(payload.action).upper() == "DECLINE":
+                _emit_notification(
+                    "MEMBER",
+                    f"Loan Application Declined ({loan_ref})",
+                    f"Your loan {loan_ref} was declined at {officer_role.replace('_', ' ').title()} stage: {payload.comments or 'See loan details.'}",
+                    recipient_id=b_id,
+                    category="LOAN",
+                    severity="DANGER",
+                    reference_type="LOAN",
+                    reference_id=str(loan_id),
+                    action_route="loans",
+                )
+            elif new_status in ("DISBURSED", "ACTIVE", "APPROVED"):
+                _emit_notification(
+                    "MEMBER",
+                    f"Loan Approved & Active ({loan_ref})",
+                    f"Congratulations! Your loan {loan_ref} has completed executive approval ({new_status}).",
+                    recipient_id=b_id,
+                    category="LOAN",
+                    severity="SUCCESS",
+                    reference_type="LOAN",
+                    reference_id=str(loan_id),
+                    action_route="loans",
+                )
+            else:
+                _emit_notification(
+                    "MEMBER",
+                    f"Loan Stage Updated ({loan_ref})",
+                    f"Your loan {loan_ref} passed {officer_role.replace('_', ' ').title()} review and moved to {new_status.replace('_', ' ').title()}.",
+                    recipient_id=b_id,
+                    category="LOAN",
+                    severity="INFO",
+                    reference_type="LOAN",
+                    reference_id=str(loan_id),
+                    action_route="loans",
+                )
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -3684,16 +3875,91 @@ def execute_loan_foreclosure_offset(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+def _emit_notification(
+    recipient_type: str,
+    title: str,
+    message: str,
+    recipient_id: Any = None,
+    category: str = "SYSTEM",
+    severity: str = "INFO",
+    target_roles: Optional[List[str]] = None,
+    reference_type: Optional[str] = None,
+    reference_id: Optional[str] = None,
+    action_route: Optional[str] = None,
+) -> None:
+    """Best-effort notification emitter; never blocks the primary transaction."""
+    try:
+        if hasattr(db, "create_notification"):
+            db.create_notification(
+                recipient_type=recipient_type,
+                title=title,
+                message=message,
+                recipient_id=recipient_id,
+                category=category,
+                severity=severity,
+                target_roles=target_roles,
+                reference_type=reference_type,
+                reference_id=reference_id,
+                action_route=action_route,
+            )
+    except Exception as e:
+        logger.warning(f"[NOTIFICATION] skipped: {e}")
+
+
 @app.get("/api/notifications")
 def get_system_notifications(user: Dict[str, Any] = Depends(get_current_user)):
-    """Retrieves active system notifications for the authenticated user or executive desk."""
+    """Retrieves active system notifications strictly scoped to the authenticated user or their executive desk."""
     is_admin = bool(user.get("is_executive") or user.get("is_admin_only"))
-    return db.get_notifications(user["id"], is_admin=is_admin)
+    return db.get_notifications(
+        user["id"],
+        is_admin=is_admin,
+        user_roles=user.get("roles", []),
+        is_admin_only=bool(user.get("is_admin_only")),
+    )
 
 @app.post("/api/notifications/{notification_id}/read")
 def mark_system_notification_read(notification_id: int, user: Dict[str, Any] = Depends(get_current_user)):
-    """Marks a notification as read."""
-    return {"success": db.mark_notification_as_read(notification_id, user["id"])}
+    """Marks a notification as read for the current user."""
+    is_admin = bool(user.get("is_executive") or user.get("is_admin_only"))
+    return {"success": db.mark_notification_as_read(notification_id, user["id"], is_admin=is_admin)}
+
+@app.post("/api/notifications/{notification_id}/unread")
+def mark_system_notification_unread(notification_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    """Marks a notification as unread for the current user."""
+    is_admin = bool(user.get("is_executive") or user.get("is_admin_only"))
+    ok = db.mark_notification_as_unread(notification_id, user["id"], is_admin=is_admin) if hasattr(db, "mark_notification_as_unread") else False
+    return {"success": ok}
+
+@app.post("/api/notifications/read-all")
+def mark_all_system_notifications_read(user: Dict[str, Any] = Depends(get_current_user)):
+    """Marks all visible notifications as read for the current user."""
+    is_admin = bool(user.get("is_executive") or user.get("is_admin_only"))
+    cnt = db.mark_all_notifications_read(
+        user["id"],
+        is_admin=is_admin,
+        user_roles=user.get("roles", []),
+        is_admin_only=bool(user.get("is_admin_only")),
+    ) if hasattr(db, "mark_all_notifications_read") else 0
+    return {"success": True, "updated": cnt}
+
+@app.delete("/api/notifications/{notification_id}")
+def clear_system_notification(notification_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    """Clears/hides a notification for the current user."""
+    is_admin = bool(user.get("is_executive") or user.get("is_admin_only"))
+    ok = db.clear_notification(notification_id, user["id"], is_admin=is_admin) if hasattr(db, "clear_notification") else False
+    return {"success": ok}
+
+@app.post("/api/notifications/clear-all")
+def clear_all_system_notifications(user: Dict[str, Any] = Depends(get_current_user)):
+    """Clears all visible notifications for the current user."""
+    is_admin = bool(user.get("is_executive") or user.get("is_admin_only"))
+    cnt = db.clear_all_notifications(
+        user["id"],
+        is_admin=is_admin,
+        user_roles=user.get("roles", []),
+        is_admin_only=bool(user.get("is_admin_only")),
+    ) if hasattr(db, "clear_all_notifications") else 0
+    return {"success": True, "cleared": cnt}
 
 @app.get("/api/members/{member_id}/login-prompts")
 def get_member_login_prompts(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
@@ -3793,6 +4059,17 @@ def log_manual_bank_payment(
             narration=payload.narration or payload.teller_narration,
             receipt_file_path=payload.receipt_file_path or payload.receipt_document_url,
             receipt_mime_type=payload.receipt_mime_type
+        )
+        _emit_notification(
+            "EXCO",
+            f"Payment Proof Uploaded (NGN {float(payload.amount):,.2f})",
+            f"{user.get('full_name') or 'A member'} ({user.get('member_code', '')}) uploaded payment proof Ref: {ref} for Treasury verification.",
+            category="PAYMENT",
+            severity="INFO",
+            target_roles=["TREASURER", "FINANCIAL_SECRETARY", "PRESIDENT"],
+            reference_type="MANUAL_PAYMENT",
+            reference_id=str((res or {}).get("payment_id") or ref),
+            action_route="executive",
         )
         return res
     except ValueError as ve:
@@ -3943,6 +4220,20 @@ def verify_manual_bank_payment(
             distribution_override=payload.distribution_override,
             verification_notes=payload.verification_notes
         )
+        m_id = (res or {}).get("member_id")
+        amt = float((res or {}).get("total_amount") or (res or {}).get("amount") or 0.0)
+        if m_id:
+            _emit_notification(
+                "MEMBER",
+                "Uploaded Payment Approved & Credited",
+                f"Your uploaded payment (#{payment_id}{f' — NGN {amt:,.2f}' if amt > 0 else ''}) has been verified by Treasury and credited to your cooperative ledger.",
+                recipient_id=m_id,
+                category="PAYMENT",
+                severity="SUCCESS",
+                reference_type="MANUAL_PAYMENT",
+                reference_id=str(payment_id),
+                action_route="dues",
+            )
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -3965,6 +4256,19 @@ def reject_manual_bank_payment(
             officer_role=user.get("primary_role", "TREASURY_OFFICER"),
             rejection_reason=payload.rejection_reason
         )
+        m_id = (res or {}).get("member_id")
+        if m_id:
+            _emit_notification(
+                "MEMBER",
+                "Uploaded Payment Rejected",
+                f"Your uploaded payment (#{payment_id}) was declined by Treasury: {payload.rejection_reason or 'Please verify your receipt and re-upload.'}",
+                recipient_id=m_id,
+                category="PAYMENT",
+                severity="DANGER",
+                reference_type="MANUAL_PAYMENT",
+                reference_id=str(payment_id),
+                action_route="dues",
+            )
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -4399,6 +4703,20 @@ def respond_to_guarantor_request(
             decision=payload.decision,
             comments=payload.comments
         )
+        b_id = (result or {}).get("borrower_id") or (result or {}).get("member_id")
+        if b_id and int(b_id) != int(member_id):
+            dec = str(payload.decision or "").upper()
+            _emit_notification(
+                "MEMBER",
+                f"Guarantor {dec.title()}",
+                f"{user.get('full_name') or 'Your nominated guarantor'} has {dec.lower()} your loan guarantor request.",
+                recipient_id=int(b_id),
+                category="GUARANTOR",
+                severity="SUCCESS" if dec == "ACCEPT" else "WARNING",
+                reference_type="LOAN",
+                reference_id=str((result or {}).get("loan_id") or request_id),
+                action_route="loans",
+            )
         return result
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))

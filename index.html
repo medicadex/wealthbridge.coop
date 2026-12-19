@@ -2205,6 +2205,37 @@
               <span id="btn-toggle-view-mode-label">Lite View</span>
             </button>
 
+            <!-- Central Notification Bell & Drawer -->
+            <div class="relative" id="topbar-notif-container">
+              <button id="topbar-notif-btn" type="button" onclick="toggleNotificationDrawer(event)" class="relative p-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 transition shadow-sm active:scale-95" title="Notifications">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"></path>
+                </svg>
+                <span id="topbar-notif-badge" class="hidden absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center shadow">0</span>
+              </button>
+
+              <div id="topbar-notif-drawer" class="hidden absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200/90 z-50 overflow-hidden">
+                <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <div>
+                    <h4 class="font-black text-xs text-wmcNavy-950">Notifications</h4>
+                    <span id="notif-unread-subtitle" class="text-[10px] text-slate-500">0 unread</span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button type="button" onclick="markAllNotificationsRead()" class="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold transition">✓ Read All</button>
+                    <button type="button" onclick="clearAllNotifications()" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-bold transition">🗑️ Clear All</button>
+                  </div>
+                </div>
+                <div class="px-4 py-1.5 bg-white border-b border-slate-100 flex items-center gap-2 text-[11px] font-bold">
+                  <button type="button" id="notif-tab-all" onclick="setNotificationFilter('all')" class="px-2.5 py-1 rounded-lg bg-wmcNavy-950 text-white">All</button>
+                  <button type="button" id="notif-tab-unread" onclick="setNotificationFilter('unread')" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200">Unread</button>
+                  <button type="button" onclick="loadNotifications(true)" class="ml-auto text-[10px] text-slate-500 hover:text-slate-800">↻ Refresh</button>
+                </div>
+                <div id="topbar-notif-list" class="max-h-96 overflow-y-auto divide-y divide-slate-100 text-xs">
+                  <div class="p-6 text-center text-slate-400">Loading notifications...</div>
+                </div>
+              </div>
+            </div>
+
             <!-- Member Topbar Dropdown Container -->
             <div class="relative" id="topbar-user-dropdown-container">
               <button id="topbar-user-dropdown-btn" type="button" onclick="toggleTopbarDropdown(event)" class="flex items-center gap-2 pl-2 border-l border-slate-200 cursor-pointer hover:bg-slate-100 py-1 px-2 rounded-xl transition" title="Account Menu">

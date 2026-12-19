@@ -2091,6 +2091,14 @@ async function loadAuthenticatedMember() {
   loadMemberAdministrativeLedgers();
   loadMemberDedicatedAccount(currentUser.id);
   loadMemberCurrentPaymentAdvice(currentUser.id);
+  if (typeof loadNotifications === "function") loadNotifications();
+  if (!window._notifPollTimer) {
+    window._notifPollTimer = setInterval(() => {
+      if (typeof currentUser !== "undefined" && currentUser && typeof loadNotifications === "function") {
+        loadNotifications();
+      }
+    }, 45000);
+  }
 }
 
 function renderMemberStatement(stmt, options = {}) {
@@ -8941,6 +8949,177 @@ function toggleUserDropdown(e) {
   }
 }
 
+// =============================================================================
+// CENTRAL NOTIFICATION SYSTEM (PERSONAL & EXCO SCOPED)
+// =============================================================================
+let cachedNotifications = [];
+let notificationFilterMode = "all";
+
+function toggleNotificationDrawer(e) {
+  if (e) e.stopPropagation();
+  const drawer = document.getElementById("topbar-notif-drawer");
+  const topbarMenu = document.getElementById("topbar-user-dropdown-menu");
+  if (topbarMenu) topbarMenu.classList.add("hidden");
+  if (!drawer) return;
+  const opening = drawer.classList.contains("hidden");
+  drawer.classList.toggle("hidden", !opening);
+  if (opening) loadNotifications();
+}
+window.toggleNotificationDrawer = toggleNotificationDrawer;
+
+function setNotificationFilter(mode) {
+  notificationFilterMode = mode === "unread" ? "unread" : "all";
+  const tabAll = document.getElementById("notif-tab-all");
+  const tabUnread = document.getElementById("notif-tab-unread");
+  if (tabAll) tabAll.className = notificationFilterMode === "all" ? "px-2.5 py-1 rounded-lg bg-wmcNavy-950 text-white" : "px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200";
+  if (tabUnread) tabUnread.className = notificationFilterMode === "unread" ? "px-2.5 py-1 rounded-lg bg-wmcNavy-950 text-white" : "px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200";
+  renderNotificationsList();
+}
+window.setNotificationFilter = setNotificationFilter;
+
+async function loadNotifications(manual = false) {
+  if (typeof currentUser === "undefined" || !currentUser) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/notifications`, {
+      headers: { ...(typeof getAuthHeaders === "function" ? getAuthHeaders() : {}) }
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    cachedNotifications = Array.isArray(data) ? data : (data.data || []);
+    renderNotificationsList();
+  } catch (err) {
+    if (manual) console.warn("Could not refresh notifications:", err);
+  }
+}
+window.loadNotifications = loadNotifications;
+
+function renderNotificationsList() {
+  const badge = document.getElementById("topbar-notif-badge");
+  const sub = document.getElementById("notif-unread-subtitle");
+  const listEl = document.getElementById("topbar-notif-list");
+
+  const unreadCount = cachedNotifications.filter(n => !n.is_read).length;
+  if (badge) {
+    badge.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
+    badge.classList.toggle("hidden", unreadCount === 0);
+  }
+  if (sub) sub.textContent = `${unreadCount} unread`;
+  if (!listEl) return;
+
+  const items = notificationFilterMode === "unread"
+    ? cachedNotifications.filter(n => !n.is_read)
+    : cachedNotifications;
+
+  if (!items.length) {
+    listEl.innerHTML = `<div class="p-6 text-center text-slate-400">No ${notificationFilterMode === "unread" ? "unread " : ""}notifications.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = items.map(n => {
+    const isRead = Boolean(n.is_read);
+    const scopeTag = (n.scope === "EXCO" || ["EXCO", "ALL_ADMIN", "OFFICER"].includes(String(n.recipient_type || "").toUpperCase()))
+      ? `<span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[9px] font-black">EXCO</span>`
+      : `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">PERSONAL</span>`;
+    const dateStr = n.created_at ? String(n.created_at).replace("T", " ").slice(0, 16) : "";
+    return `
+      <div class="p-3 ${isRead ? 'bg-white' : 'bg-amber-50/60'} hover:bg-slate-50 transition space-y-1.5">
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            ${!isRead ? '<span class="w-2 h-2 rounded-full bg-rose-600 inline-block"></span>' : ''}
+            ${scopeTag}
+            <span class="font-bold text-slate-900">${escapeHTML(n.title || 'Notification')}</span>
+          </div>
+          <span class="text-[9px] font-mono text-slate-400 whitespace-nowrap">${escapeHTML(dateStr)}</span>
+        </div>
+        <p class="text-[11px] text-slate-600 leading-snug">${escapeHTML(n.message || '')}</p>
+        <div class="flex items-center gap-2 pt-0.5 text-[10px] font-bold">
+          ${isRead
+            ? `<button type="button" onclick="toggleNotificationRead(${n.id}, false)" class="text-slate-500 hover:text-slate-800">Mark Unread</button>`
+            : `<button type="button" onclick="toggleNotificationRead(${n.id}, true)" class="text-emerald-700 hover:text-emerald-900">✓ Mark Read</button>`}
+          ${n.action_route ? `<button type="button" onclick="openNotificationRoute('${escapeHTML(n.action_route)}', ${n.id})" class="text-indigo-600 hover:text-indigo-800">Open &rarr;</button>` : ''}
+          <button type="button" onclick="clearSingleNotification(${n.id})" class="ml-auto text-rose-500 hover:text-rose-700">Clear</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function toggleNotificationRead(id, markRead) {
+  try {
+    const endpoint = markRead ? `read` : `unread`;
+    await fetch(`${API_BASE_URL}/notifications/${id}/${endpoint}`, {
+      method: "POST",
+      headers: { ...(typeof getAuthHeaders === "function" ? getAuthHeaders() : {}) }
+    });
+    const item = cachedNotifications.find(n => Number(n.id) === Number(id));
+    if (item) item.is_read = Boolean(markRead);
+    renderNotificationsList();
+  } catch (e) {
+    console.warn("Notification read toggle failed:", e);
+  }
+}
+window.toggleNotificationRead = toggleNotificationRead;
+
+async function markAllNotificationsRead() {
+  try {
+    await fetch(`${API_BASE_URL}/notifications/read-all`, {
+      method: "POST",
+      headers: { ...(typeof getAuthHeaders === "function" ? getAuthHeaders() : {}) }
+    });
+    cachedNotifications.forEach(n => { n.is_read = true; });
+    renderNotificationsList();
+  } catch (e) {
+    console.warn("Mark all read failed:", e);
+  }
+}
+window.markAllNotificationsRead = markAllNotificationsRead;
+
+async function clearSingleNotification(id) {
+  try {
+    await fetch(`${API_BASE_URL}/notifications/${id}`, {
+      method: "DELETE",
+      headers: { ...(typeof getAuthHeaders === "function" ? getAuthHeaders() : {}) }
+    });
+    cachedNotifications = cachedNotifications.filter(n => Number(n.id) !== Number(id));
+    renderNotificationsList();
+  } catch (e) {
+    console.warn("Clear notification failed:", e);
+  }
+}
+window.clearSingleNotification = clearSingleNotification;
+
+async function clearAllNotifications() {
+  if (!cachedNotifications.length) return;
+  try {
+    await fetch(`${API_BASE_URL}/notifications/clear-all`, {
+      method: "POST",
+      headers: { ...(typeof getAuthHeaders === "function" ? getAuthHeaders() : {}) }
+    });
+    cachedNotifications = [];
+    renderNotificationsList();
+  } catch (e) {
+    console.warn("Clear all notifications failed:", e);
+  }
+}
+window.clearAllNotifications = clearAllNotifications;
+
+async function openNotificationRoute(route, id) {
+  await toggleNotificationRead(id, true);
+  const drawer = document.getElementById("topbar-notif-drawer");
+  if (drawer) drawer.classList.add("hidden");
+  if (route === "executive" && typeof switchPortalView === "function") {
+    switchPortalView("executive");
+  } else if (typeof navigateTo === "function") {
+    navigateTo(route);
+  } else {
+    window.location.hash = `#/${route}`;
+  }
+}
+window.openNotificationRoute = openNotificationRoute;
+
+// =============================================================================
+// CENTRAL NOTIFICATION SYSTEM END
+// =============================================================================
 function toggleTopbarDropdown(e) {
   if (e) e.stopPropagation();
   const menu = document.getElementById("topbar-user-dropdown-menu");
@@ -8967,16 +9146,23 @@ function closeAllUserDropdowns() {
   const navChevron = document.getElementById("nav-user-chevron");
   const topbarMenu = document.getElementById("topbar-user-dropdown-menu");
   const topbarChevron = document.getElementById("topbar-user-chevron");
+  const notifDrawer = document.getElementById("topbar-notif-drawer");
 
   if (navMenu) navMenu.classList.add("hidden");
   if (navChevron) navChevron.classList.remove("rotate-180");
   if (topbarMenu) topbarMenu.classList.add("hidden");
   if (topbarChevron) topbarChevron.classList.remove("rotate-180");
+  if (notifDrawer) notifDrawer.classList.add("hidden");
 }
 
 window.addEventListener("click", (e) => {
   const navContainer = document.getElementById("nav-user-dropdown-container");
   const topbarContainer = document.getElementById("topbar-user-dropdown-container");
+  const notifContainer = document.getElementById("topbar-notif-container");
+  const notifDrawer = document.getElementById("topbar-notif-drawer");
+  if (notifContainer && notifDrawer && !notifContainer.contains(e.target)) {
+    notifDrawer.classList.add("hidden");
+  }
   if (navContainer && !navContainer.contains(e.target) &&
       topbarContainer && !topbarContainer.contains(e.target)) {
     closeAllUserDropdowns();
