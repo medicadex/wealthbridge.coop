@@ -4666,6 +4666,57 @@ class WealthbridgeDB:
     # -------------------------------------------------------------------------
     # MONTHLY PAYMENT ADVICES & WATERFALL AUTO-DISTRIBUTION ENGINE
     # -------------------------------------------------------------------------
+    def _compute_sql_unpaid_compulsory_arrears(self, cursor, member_id: int, reg_ym: str, current_period: str, member: Dict[str, Any]) -> float:
+        """Computes unpaid monthly compulsory dues (Welfare + Mandatory Admin Levies) from reg_ym up to current_period (exclusive)."""
+        try:
+            sy, sm = int(reg_ym[:4]), int(reg_ym[5:7])
+            ey, em = int(current_period[:4]), int(current_period[5:7])
+        except Exception:
+            return 0.0
+        months = []
+        y, m = sy, sm
+        while (y, m) < (ey, em) and len(months) < 36:
+            months.append(f"{y:04d}-{m:02d}")
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+        if not months:
+            return 0.0
+
+        tier = (member.get("contribution_tier") or "STANDARD").upper()
+        def_welfare = float(self.TIER_CONTRIBUTIONS.get(tier, self.TIER_CONTRIBUTIONS["STANDARD"]).get("welfare", 1000.0))
+        cursor.execute("SELECT config_value FROM system_config WHERE config_key = 'WELFARE_MONTHLY_LEVY';")
+        w_cfg = cursor.fetchone()
+        if w_cfg and w_cfg.get("config_value"):
+            try:
+                def_welfare = float(w_cfg["config_value"])
+            except (ValueError, TypeError):
+                pass
+
+        cursor.execute("SELECT billing_amount FROM administrative_ledgers WHERE status = 'ACTIVE' AND is_mandatory = TRUE;")
+        def_admin = sum(float(r.get("billing_amount") or 0.0) for r in (cursor.fetchall() or []))
+
+        cursor.execute(
+            "SELECT billing_period, amount_welfare, paid_welfare, amount_admin_levy, paid_admin_levy FROM payment_advices WHERE member_id = %s AND billing_period >= %s AND billing_period < %s;",
+            (member_id, reg_ym, current_period),
+        )
+        adv_map = {r["billing_period"]: r for r in (cursor.fetchall() or [])}
+
+        total_arrears = 0.0
+        for ym in months:
+            a = adv_map.get(ym)
+            if a:
+                exp_w = float(a.get("amount_welfare") or 0.0)
+                paid_w = float(a.get("paid_welfare") or 0.0)
+                exp_a = float(a.get("amount_admin_levy") or 0.0)
+                paid_a = float(a.get("paid_admin_levy") or 0.0)
+            else:
+                exp_w, paid_w = def_welfare, 0.0
+                exp_a, paid_a = def_admin, 0.0
+            total_arrears += max(0.0, round((exp_w - paid_w) + (exp_a - paid_a), 2))
+        return round(total_arrears, 2)
+
     def generate_or_get_monthly_advice(self, member_id: int, billing_period: Optional[str] = None) -> Dict[str, Any]:
         """
         Retrieves or dynamically compiles the Monthly Payment Advice for a cooperator.
@@ -4690,7 +4741,7 @@ class WealthbridgeDB:
             cursor.execute("""
                 SELECT id, member_code, first_name, last_name, contribution_tier, status, 
                        COALESCE(registration_fee_paid, FALSE) AS registration_fee_paid,
-                       preferred_monthly_savings
+                       preferred_monthly_savings, admission_date, created_at
                 FROM members
                 WHERE id = %s
                 LIMIT 1;
@@ -4698,6 +4749,30 @@ class WealthbridgeDB:
             member = cursor.fetchone()
             if not member:
                 raise ValueError(f"Member ID {member_id} not found.")
+
+            raw_reg = str(member.get("admission_date") or member.get("created_at") or "").strip()
+            reg_ym = raw_reg[:7] if (len(raw_reg) >= 7 and raw_reg[4] == "-") else period
+            if period < reg_ym:
+                return {
+                    "id": 0,
+                    "advice_reference": f"WMC-ADV-{period.replace('-', '')}-{member_id:04d}",
+                    "member_id": member_id,
+                    "billing_period": period,
+                    "status": "FULLY_SETTLED",
+                    "progress_percent": 100.0,
+                    "breakdown": {
+                        "fines": {"expected": 0.0, "paid": 0.0, "remaining": 0.0},
+                        "registration_fee": {"expected": 0.0, "paid": 0.0, "remaining": 0.0},
+                        "loan_repayment": {"expected": 0.0, "paid": 0.0, "remaining": 0.0},
+                        "welfare": {"expected": 0.0, "paid": 0.0, "remaining": 0.0},
+                        "admin_levies": {"expected": 0.0, "paid": 0.0, "remaining": 0.0, "items": []},
+                        "share_capital": {"expected": 0.0, "paid": 0.0, "remaining": 0.0},
+                        "regular_savings": {"expected": 0.0, "paid": 0.0, "remaining": 0.0},
+                        "target_savings": {"expected": 0.0, "paid": 0.0, "remaining": 0.0},
+                        "arrears": {"expected": 0.0},
+                    },
+                    "totals": {"total_expected": 0.0, "total_paid": 0.0, "outstanding_balance": 0.0},
+                }
 
             # Calculate statutory registration fee from system_config (Entrance + Passbook)
             cursor.execute("SELECT config_key, config_value FROM system_config WHERE config_key IN ('REGISTRATION_FEE', 'PASSBOOK_FEE');")
@@ -4720,17 +4795,11 @@ class WealthbridgeDB:
                     new_reg_fee = statutory_reg_fee
                     needs_update = True
 
-                # Dynamically refresh prior-period unpaid arrears if this period is not yet settled
+                # Dynamically refresh prior-period unpaid compulsory arrears if this period is not yet settled
                 cur_arrears = float(existing.get("amount_arrears") or 0.0)
                 new_arrears = cur_arrears
                 if existing.get("status") != "FULLY_SETTLED":
-                    cursor.execute("""
-                        SELECT COALESCE(SUM(outstanding_balance), 0) AS total_arrears
-                        FROM payment_advices
-                        WHERE member_id = %s AND billing_period < %s AND status != 'FULLY_SETTLED';
-                    """, (member_id, period))
-                    arr_row = cursor.fetchone()
-                    calc_arrears = round(float(arr_row["total_arrears"]) if arr_row and arr_row.get("total_arrears") else 0.0, 2)
+                    calc_arrears = self._compute_sql_unpaid_compulsory_arrears(cursor, member_id, reg_ym, period, member)
                     if abs(calc_arrears - cur_arrears) > 0.01:
                         new_arrears = calc_arrears
                         needs_update = True
@@ -4835,14 +4904,8 @@ class WealthbridgeDB:
             tgt_row = cursor.fetchone()
             amount_targets = float(tgt_row["total_auto_save"]) if tgt_row else 0.0
 
-            # 6. Unpaid Arrears from all prior unremitted or partially paid months (Statutory Carry-Over)
-            cursor.execute("""
-                SELECT COALESCE(SUM(outstanding_balance), 0) AS total_arrears
-                FROM payment_advices
-                WHERE member_id = %s AND billing_period < %s AND status != 'FULLY_SETTLED';
-            """, (member_id, period))
-            arr_stat = cursor.fetchone()
-            amount_arrears = float(arr_stat["total_arrears"]) if arr_stat and arr_stat.get("total_arrears") else 0.0
+            # 6. Unpaid compulsory dues arrears from all omitted or partially paid months since registration
+            amount_arrears = self._compute_sql_unpaid_compulsory_arrears(cursor, member_id, reg_ym, period, member)
 
             # 7. Entrance / Registration Fee - Article 7 & 8 (Entrance + Passbook Fee for onboarding cooperators)
             # amount_registration was dynamically calculated above based on member['registration_fee_paid']
