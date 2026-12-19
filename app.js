@@ -10571,14 +10571,47 @@ function formatAdviceNaira(val) {
 }
 
 
-let currentAdviceBillingPeriod = "2026-11";
+function _getCurrentBillingPeriod() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function populateAdvicePeriodSelect(selectedPeriod) {
+  const sel = document.getElementById("advice-period-select");
+  if (!sel) return;
+  const curYm = _getCurrentBillingPeriod();
+  const minYm = "2026-10";
+  const regRaw = (typeof currentUser !== "undefined" && currentUser && (currentUser.admission_date || currentUser.created_at)) ? String(currentUser.admission_date || currentUser.created_at).slice(0, 7) : "";
+  const startYm = /^\d{4}-\d{2}$/.test(regRaw) && regRaw > minYm ? regRaw : minYm;
+
+  const [cy, cm] = curYm.split("-").map(Number);
+  const [sy, sm] = startYm.split("-").map(Number);
+  const periods = [];
+  let y = cy, m = cm;
+  while ((y > sy || (y === sy && m >= sm)) && periods.length < 36) {
+    periods.push(`${y}-${String(m).padStart(2, "0")}`);
+    m -= 1;
+    if (m < 1) { m = 12; y -= 1; }
+  }
+  if (!periods.length) periods.push(curYm);
+  const target = selectedPeriod || curYm;
+  if (!periods.includes(target)) periods.unshift(target);
+
+  sel.innerHTML = periods.map(p => {
+    const label = formatAdviceBillingPeriod(p) + (p === curYm ? " (Current Cycle)" : "");
+    return `<option value="${p}" ${p === target ? "selected" : ""}>${label}</option>`;
+  }).join("");
+}
+
+let currentAdviceBillingPeriod = _getCurrentBillingPeriod();
 
 async function loadMemberCurrentPaymentAdvice(memberId, period) {
   const targetId = memberId || (currentUser ? currentUser.id : null);
   if (!targetId) return;
 
-  const targetPeriod = period || currentAdviceBillingPeriod || "2026-11";
+  const targetPeriod = period || currentAdviceBillingPeriod || _getCurrentBillingPeriod();
   currentAdviceBillingPeriod = targetPeriod;
+  populateAdvicePeriodSelect(targetPeriod);
 
   try {
     const res = await fetch(`${API_BASE_URL}/members/${targetId}/payment-advice/current?period=${encodeURIComponent(targetPeriod)}`);
@@ -11020,7 +11053,7 @@ async function downloadCurrentAdvicePDF(targetMemberId) {
     alert("Sign in to preview your payment advice PDF.");
     return;
   }
-  const period = (cachedCurrentAdvice && cachedCurrentAdvice.billing_period) || currentAdviceBillingPeriod || "2026-11";
+  const period = (cachedCurrentAdvice && cachedCurrentAdvice.billing_period) || currentAdviceBillingPeriod || _getCurrentBillingPeriod();
   const refCode = (cachedCurrentAdvice && cachedCurrentAdvice.advice_reference) || `WMC-ADV-${period}-${memberId}`;
   const defFilename = `Wealthbridge_Payment_Advice_${refCode}.pdf`;
   const url = `${API_BASE_URL}/members/${memberId}/payment-advice/current/pdf?period=${encodeURIComponent(period)}`;
@@ -17752,7 +17785,7 @@ async function downloadCurrentAdvicePDF(targetMemberId) {
     return;
   }
 
-  const period = (cachedCurrentAdvice && cachedCurrentAdvice.billing_period) || currentAdviceBillingPeriod || "2026-11";
+  const period = (cachedCurrentAdvice && cachedCurrentAdvice.billing_period) || currentAdviceBillingPeriod || _getCurrentBillingPeriod();
   const refCode = (cachedCurrentAdvice && cachedCurrentAdvice.advice_reference) || `WMC-ADV-${period}-${memberId}`;
   const defFilename = `Wealthbridge_Payment_Advice_${refCode}.pdf`;
   const url = `${API_BASE_URL}/members/${memberId}/payment-advice/current/pdf?period=${encodeURIComponent(period)}`;
