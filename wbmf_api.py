@@ -1049,6 +1049,90 @@ def login(payload: LoginRequest, request: Request):
             detail="Cooperative servers are temporarily unreachable. Please check your internet connection and try again in a few moments, or contact the Secretariat (wealthbridge.coopsociety@gmail.com)."
         )
 
+class FirebaseVerifyRequest(BaseModel):
+    id_token: str = Field(..., description="Firebase ID Token from authenticated user")
+
+
+_FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "wealthbridge-coop")
+_FIREBASE_CERTS_CACHE: Dict[str, Any] = {"certs": {}, "expires_at": 0.0}
+
+
+def _verify_firebase_id_token(id_token: str) -> Dict[str, Any]:
+    """Verifies a Firebase RS256 ID token against Google's public x509 certificates."""
+    import base64
+    import json
+    import time as _t
+    import requests as _req
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    parts = str(id_token or "").split(".")
+    if len(parts) != 3:
+        raise ValueError("Invalid Firebase ID token format.")
+
+    def _b64dec(s: str) -> bytes:
+        s += "=" * (-len(s) % 4)
+        return base64.urlsafe_b64decode(s.encode("ascii"))
+
+    header = json.loads(_b64dec(parts[0]).decode("utf-8"))
+    claims = json.loads(_b64dec(parts[1]).decode("utf-8"))
+    signature = _b64dec(parts[2])
+    kid = header.get("kid")
+    if header.get("alg") != "RS256" or not kid:
+        raise ValueError("Unsupported Firebase token algorithm or missing key ID.")
+
+    now = _t.time()
+    if not _FIREBASE_CERTS_CACHE["certs"] or now >= _FIREBASE_CERTS_CACHE["expires_at"]:
+        resp = _req.get(
+            "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com",
+            timeout=10,
+        )
+        resp.raise_for_status()
+        _FIREBASE_CERTS_CACHE["certs"] = resp.json()
+        _FIREBASE_CERTS_CACHE["expires_at"] = now + 3600
+
+    pem = _FIREBASE_CERTS_CACHE["certs"].get(kid)
+    if not pem:
+        raise ValueError("Firebase signing certificate not found.")
+
+    cert = x509.load_pem_x509_certificate(pem.encode("utf-8"))
+    cert.public_key().verify(
+        signature,
+        f"{parts[0]}.{parts[1]}".encode("ascii"),
+        padding.PKCS1v15(),
+        hashes.SHA256(),
+    )
+
+    if claims.get("aud") != _FIREBASE_PROJECT_ID:
+        raise ValueError("Firebase token audience mismatch.")
+    if claims.get("iss") != f"https://securetoken.google.com/{_FIREBASE_PROJECT_ID}":
+        raise ValueError("Firebase token issuer mismatch.")
+    if int(claims.get("exp") or 0) <= int(now):
+        raise ValueError("Firebase token has expired.")
+    if not claims.get("email_verified"):
+        raise ValueError("Email address is not yet verified in Firebase.")
+    return claims
+
+
+@app.post("/api/auth/firebase-verify")
+def verify_firebase_email(payload: FirebaseVerifyRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Verifies a Firebase ID token and records email_verified=True for the authenticated member."""
+    try:
+        claims = _verify_firebase_id_token(payload.id_token)
+        token_email = str(claims.get("email") or "").strip().lower()
+        user_email = str(user.get("email") or "").strip().lower()
+        if user_email and token_email and token_email != user_email:
+            raise HTTPException(status_code=403, detail="Verified Firebase email does not match this member account.")
+        if hasattr(db, "mark_firebase_email_verified"):
+            return db.mark_firebase_email_verified(user["id"], claims.get("sub", ""), token_email)
+        return {"status": "success", "email_verified": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.post("/api/auth/logout")
 def logout(
     payload: LogoutRequest = LogoutRequest(),

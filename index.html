@@ -57,6 +57,29 @@
   <meta name="msapplication-TileColor" content="#0B192C">
   <meta name="msapplication-TileImage" content="/static/icons/icon-192.png">
   <meta name="description" content="Wealthbridge Multipurpose Cooperative Society — Manage your contributions, savings, loans and dividends online.">
+
+  <!-- Firebase App & Auth SDK (Compat CDN for static browser portal) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
+  <script>
+    (function () {
+      try {
+        if (window.firebase && (!firebase.apps || firebase.apps.length === 0)) {
+          firebase.initializeApp({
+            apiKey: "AIzaSyBlDi9ELkEQYv9-YLEEYTNsKmFWDyB8854",
+            authDomain: "wealthbridge-coop.firebaseapp.com",
+            projectId: "wealthbridge-coop",
+            storageBucket: "wealthbridge-coop.firebasestorage.app",
+            messagingSenderId: "124339693917",
+            appId: "1:124339693917:web:d8b79c5dabb3f4591260b4",
+            measurementId: "G-RZ8JRL0806"
+          });
+        }
+      } catch (e) {
+        console.warn("Firebase init notice:", e);
+      }
+    })();
+  </script>
 </head>
 <body class="bg-slate-50 text-slate-800 antialiased min-h-screen flex flex-col">
 
@@ -564,6 +587,22 @@
 
           <!-- Alert Box for Error / Success -->
           <div id="login-alert" class="hidden p-3.5 rounded-xl text-xs mb-4"></div>
+
+          <!-- Firebase Email Verification Prompt -->
+          <div id="login-verify-email-box" class="hidden p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs mb-4 space-y-2.5">
+            <div class="font-bold">📧 Email Verification Required</div>
+            <p id="login-verify-email-text" class="text-[11px] leading-relaxed text-amber-900">
+              Please click the verification link sent to your email address, then click <strong>I've Verified — Continue</strong>.
+            </p>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" id="btn-resend-fb-verify" onclick="resendFirebaseVerificationEmail()" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] transition">
+                Resend Verification Email
+              </button>
+              <button type="button" onclick="retryFirebaseVerifiedLogin()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition">
+                I've Verified — Continue
+              </button>
+            </div>
+          </div>
 
           <!-- Login Form -->
           <form id="form-login" onsubmit="handleLoginSubmit(event)" class="space-y-4 text-xs">
