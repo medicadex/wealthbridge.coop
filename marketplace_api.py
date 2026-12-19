@@ -26,6 +26,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from email_service import dispatch_notification_email
 from pydantic import BaseModel, Field
 
 # SureGift external-voucher adapter (Stage 7). Optional import so the marketplace
@@ -2796,6 +2797,16 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
                     reference_id=str(ref_id) if ref_id is not None else None,
                     action_route="marketplace",
                 )
+                dispatch_notification_email(
+                    db=db,
+                    recipient_type="MEMBER",
+                    recipient_id=member_id,
+                    category=category,
+                    title=title,
+                    message=message,
+                    severity=severity,
+                    action_route="marketplace",
+                )
                 return
             except Exception as e:
                 logger.warning(f"[MARKETPLACE NOTIFY MEMBER] {e}")
@@ -2824,6 +2835,16 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
                     reference_id=str(ref_id) if ref_id is not None else None,
                     action_route="executive",
                 )
+                dispatch_notification_email(
+                    db=db,
+                    recipient_type="EXCO",
+                    category=category,
+                    title=title,
+                    message=message,
+                    severity=severity,
+                    target_roles=["GENERAL_SECRETARY", "PRESIDENT", "TREASURER", "FINANCIAL_SECRETARY"],
+                    action_route="executive",
+                )
                 return
             except Exception as e:
                 logger.warning(f"[MARKETPLACE NOTIFY ADMINS] {e}")
@@ -2849,6 +2870,16 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
                     severity=severity,
                     reference_type=ref_type,
                     reference_id=str(ref_id) if ref_id is not None else None,
+                    action_route="marketplace",
+                    exclude_member_id=exclude_member_id,
+                )
+                dispatch_notification_email(
+                    db=db,
+                    recipient_type="ALL_MEMBERS",
+                    category=category,
+                    title=title,
+                    message=message,
+                    severity=severity,
                     action_route="marketplace",
                     exclude_member_id=exclude_member_id,
                 )
