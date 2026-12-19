@@ -166,6 +166,9 @@ class FirestoreCreditReportsMixin:
 
     # ── Member Financial Health, Statements, Passbook & Unified Ledger ────
     def get_member_financial_health(self, member_id: int, fiscal_year: Optional[int] = None, **kwargs) -> Dict[str, Any]:
+        import calendar
+        from datetime import date as dt_date
+
         stmt = self.get_member_statement(member_id)
         loans = self.get_member_loans(member_id)
         active_loans = [l for l in loans if l.get("status") not in ("DECLINED", "SETTLED_FORECLOSED", "PAID_OFF")]
@@ -180,19 +183,74 @@ class FirestoreCreditReportsMixin:
         wlf = float(stmt.get("welfare_balance") or 0.0)
         tot_assets = round(sav + tgt_bal + shr, 2)
         nw_amt = round(tot_assets - out_loans, 2)
-        cur_yr = datetime.now(timezone.utc).year
-        fy = int(fiscal_year or cur_yr)
-        years = self.get_member_report_years(member_id)
+
+        cfg = self.get_system_config() if hasattr(self, "get_system_config") else {}
+        fy_start_month = int((cfg or {}).get("FINANCIAL_YEAR_START_MONTH", 10))
+        today = datetime.now(timezone.utc).date()
+        current_fy = today.year + 1 if today.month >= fy_start_month else today.year
+        sel_fy = int(fiscal_year or current_fy)
+
+        txns = self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
+        credit_txns = [
+            t for t in txns
+            if str(t.get("transaction_type") or "").upper() == "CREDIT"
+            and str(t.get("status") or "").upper() != "REVERSED"
+        ]
+
+        month_names = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+        monthly_matrix: List[Dict[str, Any]] = []
+        for i in range(12):
+            m_num = ((fy_start_month - 1 + i) % 12) + 1
+            c_year = sel_fy - 1 if m_num >= fy_start_month else sel_fy
+            m_name = month_names[m_num]
+            ym_prefix = f"{c_year:04d}-{m_num:02d}"
+            start_dt = dt_date(c_year, m_num, 1)
+            is_future = start_dt > today
+            is_current = (c_year == today.year and m_num == today.month)
+
+            m_txns = [
+                t for t in credit_txns
+                if str(t.get("transaction_date") or t.get("created_at") or "").startswith(ym_prefix)
+            ]
+            amt_paid = round(sum(float(t.get("amount") or 0.0) for t in m_txns), 2)
+            distinct_payments = {
+                str(t.get("channel_reference") or "").strip() or str(t.get("transaction_ref") or t.get("id"))
+                for t in m_txns
+            }
+            pay_count = len(distinct_payments) if amt_paid > 0 else 0
+
+            if is_future:
+                m_status = "UPCOMING"
+            elif amt_paid > 0:
+                m_status = "PAID"
+            else:
+                m_status = "MISSED"
+
+            monthly_matrix.append({
+                "fiscal_month_index": i + 1,
+                "calendar_month": m_num,
+                "calendar_year": c_year,
+                "month_name": m_name,
+                "period_label": f"{m_name} {c_year}",
+                "is_future": is_future,
+                "is_current": is_current,
+                "status": m_status,
+                "total_paid": amt_paid,
+                "payment_count": pay_count,
+                "transactions_count": pay_count,
+            })
+
+        years = sorted(list({current_fy, current_fy - 1, *( [current_fy - 2] if current_fy - 2 >= 2025 else [] )}), reverse=True)
         return {
             **stmt,
             "active_loans_count": len(active_loans),
             "borrowing_power": round(sav * 2.0, 2),
             "member": stmt,
-            "fiscal_year": fy,
-            "current_fiscal_year": cur_yr,
+            "fiscal_year": sel_fy,
+            "current_fiscal_year": current_fy,
             "available_fiscal_years": years,
-            "fiscal_period_label": f"FY {fy}",
-            "monthly_matrix": [],
+            "fiscal_period_label": f"FY {sel_fy} (Oct {sel_fy - 1} - Sep {sel_fy})",
+            "monthly_matrix": monthly_matrix,
             "ledger_balances": {
                 "savings": {"account_name": "Ordinary / Regular Co-op Savings", "total_balance": sav, "available_balance": avail, "encumbered_balance": enc},
                 "shares": {"account_name": "Cooperative Share Capital (Equity)", "total_value": shr, "units_held": units, "is_minimum_met": bool(stmt.get("benefits_qualified"))},
