@@ -2246,7 +2246,12 @@ def initiate_squad_refund(payload: SquadRefundRequest, user: Dict[str, Any] = De
         if isinstance(d, dict):
             gway_ref = str(d.get("gateway_transaction_ref") or d.get("transaction_id") or "").strip()
         if not gway_ref:
-            raise HTTPException(status_code=400, detail="Could not resolve gateway_transaction_ref from Squad refund-details. Provide gateway_transaction_ref explicitly.")
+            v_res = SquadService.verify_transaction(payload.transaction_ref)
+            vd = v_res.get("data") or {}
+            if isinstance(vd, dict):
+                gway_ref = str(vd.get("gateway_transaction_ref") or vd.get("transaction_id") or "").strip()
+        if not gway_ref:
+            raise HTTPException(status_code=400, detail="Could not resolve gateway_transaction_ref from Squad. Provide gateway_transaction_ref explicitly.")
 
     refund_kobo = int(round(float(payload.refund_amount_ngn) * 100)) if (payload.refund_amount_ngn is not None and str(payload.refund_type).lower() == "partial") else None
     sq_res = SquadService.initiate_refund(
