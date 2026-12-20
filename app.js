@@ -20904,9 +20904,11 @@ async function loadVerifiedRemittancesTable() {
   try {
     const searchVal = document.getElementById("exec-txns-search-input") ? document.getElementById("exec-txns-search-input").value.trim() : "";
     const searchParam = searchVal ? `&search=${encodeURIComponent(searchVal)}` : "";
-    
-    // Request grouped/consolidated transactions (single parent transaction per deposit)
-    const res = await authenticatedFetch(`${API_BASE_URL}/transactions?limit=100&consolidated=true${searchParam}`);
+    const isConsolidatedExec = (window.execTxnsViewMode || "consolidated") !== "detailed";
+    const limitVal = isConsolidatedExec ? 100 : 250;
+
+    // Request grouped/consolidated or detailed ledger-split transactions
+    const res = await authenticatedFetch(`${API_BASE_URL}/transactions?limit=${limitVal}&consolidated=${isConsolidatedExec ? "true" : "false"}${searchParam}`);
     const data = await res.json();
     const txs = Array.isArray(data) ? data : (data.data || []);
     cachedGroupedTransactions = txs;
@@ -20921,19 +20923,22 @@ async function loadVerifiedRemittancesTable() {
     let html = "";
     txs.forEach((t, idx) => {
       const amt = parseFloat(t.amount || 0);
-      const ref = t.channel_reference || t.group_key || `TXN-${t.id}`;
+      const ref = isConsolidatedExec ? (t.channel_reference || t.group_key || `TXN-${t.id}`) : (t.transaction_ref || t.channel_reference || `TXN-${t.id}`);
       const memCode = t.member_code || `ID-${t.member_id}`;
       const memName = t.member_name || "Member";
       const isInflow = t.transaction_type === "CREDIT";
 
-      // Render distribution pill badges
+      // Render distribution pill badges (Consolidated) or exact ledger badge (Detailed)
       let distBadges = "";
-      if (t.distributions && Array.isArray(t.distributions)) {
+      if (isConsolidatedExec && t.distributions && Array.isArray(t.distributions)) {
         const pills = t.distributions.map(d => {
           const catShort = d.category.replace('_FUND', '').replace('_CAPITAL', '').replace('_FEE', '').replace('_REPAYMENT', '');
           return `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-mono">${catShort}: ${formatNaira(d.amount)}</span>`;
         });
         distBadges = `<div class="flex flex-wrap gap-1 mt-1 max-w-xs">${pills.join('')}</div>`;
+      } else if (!isConsolidatedExec && t.ledger_category) {
+        const catLabel = String(t.ledger_category).replace(/_/g, ' ');
+        distBadges = `<div class="mt-1"><span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-black">${escapeHTML(catLabel)}</span></div>`;
       }
 
       // Status badge
@@ -21354,6 +21359,124 @@ window.handleRedistributeRemittanceSubmit = handleRedistributeRemittanceSubmit;
 // =============================================================================
 // SINGLE UNIFIED MEMBER LEDGER
 // =============================================================================
+window.memberLedgerViewMode = window.memberLedgerViewMode || "consolidated";
+window.execTxnsViewMode = window.execTxnsViewMode || "consolidated";
+let cachedUnifiedLedgerEntries = [];
+
+function setMemberLedgerViewMode(mode) {
+  window.memberLedgerViewMode = mode === "detailed" ? "detailed" : "consolidated";
+  const bCon = document.getElementById("btn-uni-view-consolidated");
+  const bDet = document.getElementById("btn-uni-view-detailed");
+  if (bCon) bCon.className = window.memberLedgerViewMode === "consolidated" ? "px-2.5 py-1.5 rounded-lg bg-wmcNavy-950 text-white transition" : "px-2.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition";
+  if (bDet) bDet.className = window.memberLedgerViewMode === "detailed" ? "px-2.5 py-1.5 rounded-lg bg-wmcNavy-950 text-white transition" : "px-2.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition";
+  renderMemberUnifiedLedgerRows(cachedUnifiedLedgerEntries);
+}
+window.setMemberLedgerViewMode = setMemberLedgerViewMode;
+
+function setExecTxnsViewMode(mode) {
+  window.execTxnsViewMode = mode === "detailed" ? "detailed" : "consolidated";
+  const bCon = document.getElementById("btn-exec-view-consolidated");
+  const bDet = document.getElementById("btn-exec-view-detailed");
+  if (bCon) bCon.className = window.execTxnsViewMode === "consolidated" ? "px-2.5 py-1 rounded-lg bg-wmcNavy-950 text-white transition" : "px-2.5 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition";
+  if (bDet) bDet.className = window.execTxnsViewMode === "detailed" ? "px-2.5 py-1 rounded-lg bg-wmcNavy-950 text-white transition" : "px-2.5 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition";
+  if (typeof loadVerifiedRemittancesTable === "function") loadVerifiedRemittancesTable();
+}
+window.setExecTxnsViewMode = setExecTxnsViewMode;
+
+function renderMemberUnifiedLedgerRows(entries) {
+  const tbody = document.getElementById("unified-ledger-tbody");
+  if (!tbody) return;
+  if (!entries || entries.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="7" class="p-4 text-center text-slate-400">No transactions recorded in your ledger yet.</td></tr>`;
+    return;
+  }
+
+  const isDetailed = window.memberLedgerViewMode === "detailed";
+  let html = "";
+  entries.forEach(it => {
+    const isInflow = it.direction === "INFLOW";
+    const statusBadge = it.status === 'VERIFIED'
+      ? '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">Verified</span>'
+      : '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800">Pending Review</span>';
+
+    if (isDetailed && Array.isArray(it.breakdown_items) && it.breakdown_items.length > 0) {
+      it.breakdown_items.forEach(b => {
+        const bAmt = parseFloat(b.amount || 0);
+        const catLabel = String(b.category || it.category || "LEDGER").replace(/_/g, " ");
+        html += `
+          <tr class="hover:bg-slate-50 transition border-b border-slate-100">
+            <td class="p-3">
+              <span class="font-mono font-bold text-slate-900 block text-xs">${escapeHTML(b.ref || it.transaction_ref || '')}</span>
+              <span class="text-[10px] text-slate-400">${escapeHTML(it.date || '')} &bull; Ref: ${escapeHTML(it.channel_reference || it.transaction_ref || '')}</span>
+            </td>
+            <td class="p-3">
+              <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${isInflow ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
+                ${it.direction}
+              </span>
+            </td>
+            <td class="p-3 text-slate-600 font-semibold text-xs">${escapeHTML(it.channel || '')}</td>
+            <td class="p-3 text-right font-mono font-bold ${isInflow ? 'text-emerald-700' : 'text-slate-300'}">
+              ${isInflow ? formatNaira(bAmt) : '—'}
+            </td>
+            <td class="p-3 text-right font-mono font-bold ${!isInflow ? 'text-rose-700' : 'text-slate-300'}">
+              ${!isInflow ? formatNaira(bAmt) : '—'}
+            </td>
+            <td class="p-3">
+              <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-black">${escapeHTML(catLabel)}</span>
+              <span class="text-xs font-medium text-slate-700 block mt-1">${escapeHTML(it.narration || catLabel)}</span>
+            </td>
+            <td class="p-3 text-center">${statusBadge}</td>
+          </tr>
+        `;
+      });
+      return;
+    }
+
+    const amt = parseFloat(it.amount || 0);
+    let splitBadges = "";
+    if (it.distribution) {
+      const d = it.distribution;
+      const pills = [];
+      if (d.registration > 0) pills.push(`Registration: ${formatNaira(d.registration)}`);
+      if (d.welfare > 0) pills.push(`Welfare: ${formatNaira(d.welfare)}`);
+      if (d.shares > 0) pills.push(`Shares: ${formatNaira(d.shares)}`);
+      if (d.savings > 0) pills.push(`Savings: ${formatNaira(d.savings)}`);
+      if (d.admin_levy > 0) pills.push(`Dev Due: ${formatNaira(d.admin_levy)}`);
+      if (d.loan > 0) pills.push(`Loan: ${formatNaira(d.loan)}`);
+      if (d.fines > 0) pills.push(`Fines: ${formatNaira(d.fines)}`);
+      if (d.targets > 0) pills.push(`Target: ${formatNaira(d.targets)}`);
+      splitBadges = `<div class="flex flex-wrap gap-1 mt-1 text-[10px] text-slate-600">${pills.map(p => `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-100">${p}</span>`).join('')}</div>`;
+    }
+
+    html += `
+      <tr class="hover:bg-slate-50 transition border-b border-slate-100">
+        <td class="p-3">
+          <span class="font-mono font-bold text-slate-900 block text-xs">${escapeHTML(it.transaction_ref || '')}</span>
+          <span class="text-[10px] text-slate-400">${escapeHTML(it.date || '')}</span>
+        </td>
+        <td class="p-3">
+          <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${isInflow ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
+            ${it.direction}
+          </span>
+        </td>
+        <td class="p-3 text-slate-600 font-semibold text-xs">${escapeHTML(it.channel || '')}</td>
+        <td class="p-3 text-right font-mono font-bold ${isInflow ? 'text-emerald-700' : 'text-slate-300'}">
+          ${isInflow ? formatNaira(amt) : '—'}
+        </td>
+        <td class="p-3 text-right font-mono font-bold ${!isInflow ? 'text-rose-700' : 'text-slate-300'}">
+          ${!isInflow ? formatNaira(amt) : '—'}
+        </td>
+        <td class="p-3">
+          <span class="text-xs font-medium text-slate-800 block">${escapeHTML(it.narration || it.category || '')}</span>
+          ${splitBadges}
+        </td>
+        <td class="p-3 text-center">${statusBadge}</td>
+      </tr>
+    `;
+  });
+  tbody.innerHTML = html;
+}
+
 async function loadMemberUnifiedLedger(memberId) {
   const mId = memberId || (currentUser ? currentUser.id : null);
   if (!mId) return;
@@ -21384,62 +21507,8 @@ async function loadMemberUnifiedLedger(memberId) {
         setBal("uni-bal-net-equity", balances.net_equity);
       }
 
-      if (!entries || entries.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" class="p-4 text-center text-slate-400">No transactions recorded in your ledger yet.</td></tr>`;
-        return;
-      }
-
-      let html = "";
-      entries.forEach(it => {
-        const isInflow = it.direction === "INFLOW";
-        const amt = parseFloat(it.amount || 0);
-
-        let splitBadges = "";
-        if (it.distribution) {
-          const d = it.distribution;
-          const pills = [];
-          if (d.registration > 0) pills.push(`Registration: ${formatNaira(d.registration)}`);
-          if (d.welfare > 0) pills.push(`Welfare: ${formatNaira(d.welfare)}`);
-          if (d.shares > 0) pills.push(`Shares: ${formatNaira(d.shares)}`);
-          if (d.savings > 0) pills.push(`Savings: ${formatNaira(d.savings)}`);
-          if (d.admin_levy > 0) pills.push(`Dev Due: ${formatNaira(d.admin_levy)}`);
-          if (d.loan > 0) pills.push(`Loan: ${formatNaira(d.loan)}`);
-          if (d.fines > 0) pills.push(`Fines: ${formatNaira(d.fines)}`);
-          if (d.targets > 0) pills.push(`Target: ${formatNaira(d.targets)}`);
-          splitBadges = `<div class="flex flex-wrap gap-1 mt-1 text-[10px] text-slate-600">${pills.map(p => `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-100">${p}</span>`).join('')}</div>`;
-        }
-
-        const statusBadge = it.status === 'VERIFIED'
-          ? '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">Verified</span>'
-          : '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800">Pending Review</span>';
-
-        html += `
-          <tr class="hover:bg-slate-50 transition border-b border-slate-100">
-            <td class="p-3">
-              <span class="font-mono font-bold text-slate-900 block text-xs">${it.transaction_ref}</span>
-              <span class="text-[10px] text-slate-400">${it.date || ''}</span>
-            </td>
-            <td class="p-3">
-              <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${isInflow ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
-                ${it.direction}
-              </span>
-            </td>
-            <td class="p-3 text-slate-600 font-semibold text-xs">${it.channel}</td>
-            <td class="p-3 text-right font-mono font-bold ${isInflow ? 'text-emerald-700' : 'text-slate-300'}">
-              ${isInflow ? formatNaira(amt) : '—'}
-            </td>
-            <td class="p-3 text-right font-mono font-bold ${!isInflow ? 'text-rose-700' : 'text-slate-300'}">
-              ${!isInflow ? formatNaira(amt) : '—'}
-            </td>
-            <td class="p-3">
-              <span class="text-xs font-medium text-slate-800 block">${it.narration || it.category}</span>
-              ${splitBadges}
-            </td>
-            <td class="p-3 text-center">${statusBadge}</td>
-          </tr>
-        `;
-      });
-      tbody.innerHTML = html;
+      cachedUnifiedLedgerEntries = entries || [];
+      renderMemberUnifiedLedgerRows(cachedUnifiedLedgerEntries);
     }
   } catch (err) {
     console.error("Failed to load member unified ledger:", err);

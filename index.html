@@ -2961,10 +2961,16 @@
                     Full chronological statement of all payments in and out, split across Welfare, Dev Due, Shares, Savings, and Loan Repayments.
                   </p>
                 </div>
-                <button type="button" onclick="loadMemberUnifiedLedger()" class="px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 transition flex items-center gap-1.5 shadow-sm active:scale-95">
-                  <span>↻</span>
-                  <span>Refresh Ledger</span>
-                </button>
+                <div class="flex flex-wrap items-center gap-2">
+                  <div class="inline-flex rounded-xl border border-slate-300 bg-slate-100 p-0.5 text-[11px] font-bold">
+                    <button type="button" id="btn-uni-view-consolidated" onclick="setMemberLedgerViewMode('consolidated')" class="px-2.5 py-1.5 rounded-lg bg-wmcNavy-950 text-white transition">Consolidated</button>
+                    <button type="button" id="btn-uni-view-detailed" onclick="setMemberLedgerViewMode('detailed')" class="px-2.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">Detailed</button>
+                  </div>
+                  <button type="button" onclick="loadMemberUnifiedLedger()" class="px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 transition flex items-center gap-1.5 shadow-sm active:scale-95">
+                    <span>↻</span>
+                    <span>Refresh Ledger</span>
+                  </button>
+                </div>
               </div>
 
               <!-- Unified Balances Strip -->
@@ -5269,6 +5275,10 @@
                   </p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
+                  <div class="inline-flex rounded-xl border border-slate-300 bg-slate-100 p-0.5 text-[11px] font-bold">
+                    <button type="button" id="btn-exec-view-consolidated" onclick="setExecTxnsViewMode('consolidated')" class="px-2.5 py-1 rounded-lg bg-wmcNavy-950 text-white transition">Consolidated</button>
+                    <button type="button" id="btn-exec-view-detailed" onclick="setExecTxnsViewMode('detailed')" class="px-2.5 py-1 rounded-lg text-slate-600 hover:text-slate-900 transition">Detailed</button>
+                  </div>
                   <input type="text" id="exec-txns-search-input" oninput="debounceExecTxnsSearch()" placeholder="🔍 Search ref, member, code..." class="px-3 py-1.5 rounded-xl border border-slate-300 text-xs text-slate-800 focus:ring-2 focus:ring-amber-500 w-52 sm:w-64">
                   <button type="button" onclick="loadVerifiedRemittancesTable()" class="px-3 py-1.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 transition">
                     ↻ Refresh
