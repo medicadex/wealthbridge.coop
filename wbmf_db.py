@@ -8405,6 +8405,36 @@ class WealthbridgeDB:
             
             net_worth_status = "POSITIVE" if net_worth_amount > 0 else ("NEGATIVE" if net_worth_amount < 0 else "ZERO")
             
+            cursor.execute("""
+                SELECT channel_reference, COALESCE(SUM(amount), 0.00) AS ref_amt
+                FROM transactions
+                WHERE member_id = %s AND payment_method = 'SQUAD_REFUND' AND status <> 'REVERSED'
+                GROUP BY channel_reference;
+            """, (member_id,))
+            refunded_by_orig_ref: Dict[str, float] = {}
+            for r_ref in cursor.fetchall():
+                ch = str(r_ref.get("channel_reference") or "").strip()
+                orig_ref = ch[7:] if ch.upper().startswith("REFUND-") else ch
+                if orig_ref:
+                    refunded_by_orig_ref[orig_ref] = round(
+                        refunded_by_orig_ref.get(orig_ref, 0.0) + float(r_ref.get("ref_amt") or 0.0), 2
+                    )
+
+            fully_refunded_refs = set()
+            if refunded_by_orig_ref:
+                cursor.execute("""
+                    SELECT COALESCE(NULLIF(TRIM(channel_reference), ''), transaction_ref) AS ref_key,
+                           COALESCE(SUM(amount), 0.00) AS cred_amt
+                    FROM transactions
+                    WHERE member_id = %s AND transaction_type = 'CREDIT' AND status <> 'REVERSED'
+                    GROUP BY COALESCE(NULLIF(TRIM(channel_reference), ''), transaction_ref);
+                """, (member_id,))
+                for c_row in cursor.fetchall():
+                    rk = str(c_row.get("ref_key") or "").strip()
+                    cred_amt = round(float(c_row.get("cred_amt") or 0.0), 2)
+                    if rk in refunded_by_orig_ref and refunded_by_orig_ref[rk] >= cred_amt > 0.0:
+                        fully_refunded_refs.add(rk)
+
             months_list = []
             month_names = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
             
@@ -8422,16 +8452,26 @@ class WealthbridgeDB:
                 
                 cursor.execute("""
                     SELECT
-                        COALESCE(SUM(amount), 0.00) AS total_paid,
-                        COUNT(DISTINCT COALESCE(NULLIF(TRIM(channel_reference), ''), transaction_ref)) AS payment_count
+                        COALESCE(NULLIF(TRIM(channel_reference), ''), transaction_ref) AS ref_key,
+                        COALESCE(SUM(amount), 0.00) AS ref_paid
                     FROM transactions
                     WHERE member_id = %s AND transaction_type = 'CREDIT'
                       AND status <> 'REVERSED'
-                      AND DATE(transaction_date) >= %s AND DATE(transaction_date) <= %s;
+                      AND DATE(transaction_date) >= %s AND DATE(transaction_date) <= %s
+                    GROUP BY COALESCE(NULLIF(TRIM(channel_reference), ''), transaction_ref);
                 """, (member_id, start_dt, end_dt))
-                paid_row = cursor.fetchone()
-                amt_paid = float(paid_row["total_paid"]) if paid_row else 0.00
-                pay_count = int(paid_row["payment_count"]) if paid_row else 0
+                amt_paid = 0.00
+                pay_count = 0
+                for p_row in cursor.fetchall():
+                    rk = str(p_row.get("ref_key") or "").strip()
+                    if rk in fully_refunded_refs:
+                        continue
+                    row_amt = round(float(p_row.get("ref_paid") or 0.0), 2)
+                    if rk in refunded_by_orig_ref:
+                        row_amt = max(0.0, round(row_amt - refunded_by_orig_ref[rk], 2))
+                    if row_amt > 0:
+                        amt_paid = round(amt_paid + row_amt, 2)
+                        pay_count += 1
                 
                 if is_future:
                     m_status = "UPCOMING"
