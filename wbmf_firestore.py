@@ -751,11 +751,11 @@ class WealthbridgeFirestoreDB(
         return {"status": "success", "message": "Member password updated."}
 
     def get_recent_transactions(self, limit: int = 15, consolidated: bool = False, search: Optional[str] = None) -> List[Dict[str, Any]]:
-        txns = self.fs.list_collection("transactions", page_size=max(50, limit * 3))
+        txns = self.fs.list_collection("transactions", page_size=500)
         if search and search.strip():
             q = search.strip().lower()
             txns = [t for t in txns if q in str(t.get("transaction_ref", "")).lower() or q in str(t.get("narration", "")).lower()]
-        txns.sort(key=lambda x: str(x.get("created_at", "")), reverse=True)
+        txns.sort(key=lambda x: (str(x.get("created_at", "")), int(x.get("id") or 0)), reverse=True)
         return txns[:limit]
 
     def log_manual_bank_payment(

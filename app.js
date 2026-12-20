@@ -8903,7 +8903,7 @@ function renderTransactionsTable(txns) {
     return `
       <tr class="hover:bg-slate-50 transition">
         <td class="py-2.5 font-mono text-[11px] text-slate-500">
-          <div>${t.transaction_date ? t.transaction_date.split("T")[0] : '2026-10-14'}</div>
+          <div>${(t.transaction_date || t.created_at || 'N/A').toString().split("T")[0]}</div>
           <div class="text-[10px] text-slate-400">${t.transaction_ref}</div>
         </td>
         <td class="py-2.5">
