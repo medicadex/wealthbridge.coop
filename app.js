@@ -11115,6 +11115,122 @@ async function verifyExistingSquadReference() {
 }
 window.verifyExistingSquadReference = verifyExistingSquadReference;
 
+function openAdminSquadRefundModal() {
+  const modal = document.getElementById("modal-admin-squad-refund");
+  const statusEl = document.getElementById("admin-refund-status");
+  const infoEl = document.getElementById("admin-refund-lookup-info");
+  if (statusEl) { statusEl.className = "hidden"; statusEl.textContent = ""; }
+  if (infoEl) { infoEl.className = "hidden"; infoEl.textContent = ""; }
+  if (modal) modal.classList.remove("hidden");
+}
+window.openAdminSquadRefundModal = openAdminSquadRefundModal;
+
+function closeAdminSquadRefundModal() {
+  const modal = document.getElementById("modal-admin-squad-refund");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeAdminSquadRefundModal = closeAdminSquadRefundModal;
+
+function toggleSquadRefundAmountField() {
+  const sel = document.getElementById("admin-refund-type");
+  const wrap = document.getElementById("admin-refund-amount-wrap");
+  if (wrap && sel) wrap.classList.toggle("hidden", sel.value !== "Partial");
+}
+window.toggleSquadRefundAmountField = toggleSquadRefundAmountField;
+
+async function lookupAdminSquadRefundRef() {
+  const ref = document.getElementById("admin-refund-tx-ref")?.value.trim() || "";
+  const gwInput = document.getElementById("admin-refund-gw-ref");
+  const infoEl = document.getElementById("admin-refund-lookup-info");
+  const btn = document.getElementById("btn-admin-refund-lookup");
+  if (!ref) {
+    alert("Enter a Squad transaction reference first.");
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = "⏳..."; }
+  try {
+    const res = await fetch(`${API_BASE_URL}/squad/verify/${encodeURIComponent(ref)}`, {
+      headers: { ...getAuthHeaders() }
+    });
+    const json = await res.json().catch(() => ({}));
+    const d = (json.data && json.data.data) || {};
+    const amt = Number(d.transaction_amount || 0) / 100.0;
+    const gw = d.gateway_transaction_ref || "";
+    if (gwInput && gw) gwInput.value = gw;
+    if (infoEl) {
+      infoEl.classList.remove("hidden");
+      if (res.ok && d.transaction_ref) {
+        infoEl.innerHTML = `<strong>Status:</strong> ${escapeHTML(String(d.transaction_status || "unknown").toUpperCase())} &bull; <strong>Amount:</strong> ₦${amt.toLocaleString(undefined, { minimumFractionDigits: 2 })} &bull; <strong>Email:</strong> ${escapeHTML(d.email || "N/A")}`;
+      } else {
+        infoEl.textContent = json.detail || "Transaction details not returned by Squad.";
+      }
+    }
+  } catch (err) {
+    alert("⚠️ Could not reach Squad lookup endpoint.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🔍 Lookup"; }
+  }
+}
+window.lookupAdminSquadRefundRef = lookupAdminSquadRefundRef;
+
+async function submitAdminSquadRefund() {
+  const txRef = document.getElementById("admin-refund-tx-ref")?.value.trim() || "";
+  const gwRef = document.getElementById("admin-refund-gw-ref")?.value.trim() || "";
+  const rType = document.getElementById("admin-refund-type")?.value || "Full";
+  const amtRaw = document.getElementById("admin-refund-amount")?.value;
+  const reason = document.getElementById("admin-refund-reason")?.value.trim() || "Customer requested refund";
+  const statusEl = document.getElementById("admin-refund-status");
+  const btn = document.getElementById("btn-admin-refund-submit");
+
+  if (!txRef) {
+    alert("Please enter the Squad transaction reference.");
+    return;
+  }
+  if (rType === "Partial" && (!amtRaw || parseFloat(amtRaw) <= 0)) {
+    alert("Please enter a valid partial refund amount.");
+    return;
+  }
+  if (!confirm(`Process ${rType} Squad refund for ${txRef}? This will refund via GT Squad and reverse the member's cooperative ledger.`)) return;
+
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Processing..."; }
+  try {
+    const res = await fetch(`${API_BASE_URL}/squad/refund`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({
+        transaction_ref: txRef,
+        gateway_transaction_ref: gwRef || null,
+        refund_type: rType,
+        reason_for_refund: reason,
+        refund_amount_ngn: rType === "Partial" ? parseFloat(amtRaw) : null
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      if (statusEl) {
+        statusEl.className = "p-3 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200 block";
+        statusEl.textContent = `✅ Refund processed for ${txRef} and reversed on cooperative ledger.`;
+        statusEl.classList.remove("hidden");
+      }
+      alert(`✅ Squad refund processed successfully for ${txRef}!`);
+      closeAdminSquadRefundModal();
+    } else {
+      const msg = formatApiErrorMessage(data.detail, "Squad refund failed.");
+      if (statusEl) {
+        statusEl.className = "p-3 rounded-xl text-xs font-semibold bg-rose-50 text-rose-900 border border-rose-200 block";
+        statusEl.textContent = `⚠️ ${msg}`;
+        statusEl.classList.remove("hidden");
+      }
+      alert(`⚠️ ${msg}`);
+    }
+  } catch (err) {
+    alert("⚠️ Network error while processing Squad refund.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "↩️ Process Squad Refund"; }
+  }
+}
+window.submitAdminSquadRefund = submitAdminSquadRefund;
+
 function openSquadOnlinePaymentModal() {
   const modal = document.getElementById("modal-squad-payment");
   const statusEl = document.getElementById("squad-pay-status");

@@ -5206,6 +5206,9 @@
                   <button type="button" onclick="openSimplifiedRemittanceModal()" class="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition flex items-center gap-1.5 shadow-md active:scale-95">
                     <span>💳 + Log Payment</span>
                   </button>
+                  <button type="button" onclick="openAdminSquadRefundModal()" class="px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-black transition flex items-center gap-1.5 shadow-md active:scale-95">
+                    <span>↩️ Squad Refund</span>
+                  </button>
                   <button type="button" onclick="loadInwardUploadsQueue()" class="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition flex items-center gap-1.5 shadow-sm active:scale-95">
                     <span>↻ Refresh</span>
                   </button>
@@ -7549,6 +7552,70 @@
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       MODAL: ADMIN GTSQUAD REFUND (EXECUTIVE / TREASURY)
+       ========================================================================= -->
+  <div id="modal-admin-squad-refund" class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-md hidden flex items-center justify-center p-4">
+    <div class="glass-panel bg-white w-full max-w-lg rounded-3xl p-6 sm:p-8 shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto space-y-5">
+      <div class="flex items-start justify-between border-b border-slate-200 pb-3">
+        <div>
+          <span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-black uppercase tracking-wider">Treasury Action</span>
+          <h3 class="text-lg font-black text-wmcNavy-950 mt-1">Process GT Squad Refund</h3>
+          <p class="text-xs text-slate-500">Initiates a refund via GT Squad API and reverses the member's ledger &amp; GL automatically.</p>
+        </div>
+        <button type="button" onclick="closeAdminSquadRefundModal()" class="text-slate-400 hover:text-slate-700 text-2xl font-bold leading-none">&times;</button>
+      </div>
+
+      <div class="space-y-4 text-xs">
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Squad Transaction Reference *</label>
+          <div class="flex gap-2">
+            <input type="text" id="admin-refund-tx-ref" placeholder="e.g. WMC-SQD-1797715331811-4608" class="flex-1 p-2.5 rounded-xl border border-slate-300 font-mono text-xs" />
+            <button type="button" id="btn-admin-refund-lookup" onclick="lookupAdminSquadRefundRef()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs whitespace-nowrap">
+              🔍 Lookup
+            </button>
+          </div>
+          <div id="admin-refund-lookup-info" class="hidden mt-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-700"></div>
+        </div>
+
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Gateway Reference (Auto-filled on Lookup)</label>
+          <input type="text" id="admin-refund-gw-ref" placeholder="Optional — resolved automatically from Squad" class="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs" />
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Refund Type *</label>
+            <select id="admin-refund-type" onchange="toggleSquadRefundAmountField()" class="w-full p-2.5 rounded-xl border border-slate-300 text-xs">
+              <option value="Full">Full Refund</option>
+              <option value="Partial">Partial Refund</option>
+            </select>
+          </div>
+          <div id="admin-refund-amount-wrap" class="hidden">
+            <label class="block font-bold text-slate-700 mb-1">Partial Amount (₦) *</label>
+            <input type="number" id="admin-refund-amount" step="0.01" min="1" placeholder="e.g. 500" class="w-full p-2.5 rounded-xl border border-slate-300 text-xs" />
+          </div>
+        </div>
+
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Reason for Refund *</label>
+          <textarea id="admin-refund-reason" rows="2" placeholder="e.g. Duplicate payment / Customer requested refund" class="w-full p-2.5 rounded-xl border border-slate-300 text-xs">Customer requested refund</textarea>
+        </div>
+
+        <div id="admin-refund-status" class="hidden p-3 rounded-xl text-xs font-semibold"></div>
+
+        <div class="pt-2 flex items-center gap-3">
+          <button type="button" onclick="closeAdminSquadRefundModal()" class="flex-1 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold transition">
+            Cancel
+          </button>
+          <button type="button" id="btn-admin-refund-submit" onclick="submitAdminSquadRefund()" class="flex-2 py-2.5 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-md transition">
+            ↩️ Process Squad Refund
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 
