@@ -809,12 +809,14 @@ class FirestoreTreasuryMixin:
         tx = self.fs.begin_transaction()
         try:
             if self.fs.get_doc("_unique_locks", lock_id, transaction=tx):
+                self.fs.rollback_transaction(tx)
                 return {"status": "ALREADY_PROCESSED", "reference": ref}
 
             sav = self.fs.get_doc("savings_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "total_balance_kobo": 0, "encumbered_balance_kobo": 0}
             shr = self.fs.get_doc("share_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "units_held": 0, "paid_up_amount_kobo": 0, "is_minimum_met": False, "benefits_qualified": False}
             wlf = self.fs.get_doc("welfare_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "total_contributed_kobo": 0}
 
+            writes: List[Dict[str, Any]] = []
             gl_lines: List[Dict[str, Any]] = []
             created_txns: List[str] = []
             now_iso = self._now_iso()
@@ -844,7 +846,7 @@ class FirestoreTreasuryMixin:
                 tid = self.fs.next_seq("transactions")
                 tref = f"TXN-REFUND-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{tid:05d}"
                 created_txns.append(tref)
-                self.fs.set_doc("transactions", str(tid), {
+                txn_doc = {
                     "id": tid,
                     "transaction_ref": tref,
                     "member_id": member_id,
@@ -858,7 +860,8 @@ class FirestoreTreasuryMixin:
                     "status": "VERIFIED",
                     "transaction_date": pay_date,
                     "created_at": now_iso,
-                }, transaction=tx)
+                }
+                writes.append({"update": {"name": self.fs.doc_path("transactions", str(tid)), "fields": self._encode_fields(txn_doc)}})
 
             gl_lines.append({
                 "account_code": "1010",
@@ -869,26 +872,34 @@ class FirestoreTreasuryMixin:
 
             je_id = self.fs.next_seq("journal_entries")
             je_ref = f"JE-REFUND-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{je_id:05d}"
-            self.fs.set_doc("journal_entries", str(je_id), {
+            je_doc = {
                 "id": je_id,
                 "entry_ref": je_ref,
+                "entry_number": je_ref,
                 "entry_date": pay_date,
                 "description": f"Squad Refund Reversal for {ref}",
                 "source": "SQUAD_REFUND",
+                "source_module": "SQUAD_REFUND",
                 "status": "POSTED",
                 "total_debit_kobo": total_rev_kobo,
                 "total_credit_kobo": total_rev_kobo,
+                "total_debit": self._kobo_to_naira(total_rev_kobo),
+                "total_credit": self._kobo_to_naira(total_rev_kobo),
+                "is_balanced": True,
                 "lines": gl_lines,
                 "created_at": now_iso,
-            }, transaction=tx)
-
-            self.fs.set_doc("savings_accounts", str(member_id), sav, transaction=tx)
-            self.fs.set_doc("share_accounts", str(member_id), shr, transaction=tx)
-            self.fs.set_doc("welfare_accounts", str(member_id), wlf, transaction=tx)
-            self.fs.set_doc("_unique_locks", lock_id, {"reference": ref, "created_at": now_iso}, transaction=tx)
-            tx.commit()
+            }
+            writes.append({"update": {"name": self.fs.doc_path("journal_entries", str(je_id)), "fields": self._encode_fields(je_doc)}})
+            writes.append({"update": {"name": self.fs.doc_path("savings_accounts", str(member_id)), "fields": self._encode_fields(sav)}})
+            writes.append({"update": {"name": self.fs.doc_path("share_accounts", str(member_id)), "fields": self._encode_fields(shr)}})
+            writes.append({"update": {"name": self.fs.doc_path("welfare_accounts", str(member_id)), "fields": self._encode_fields(wlf)}})
+            writes.append({
+                "update": {"name": self.fs.doc_path("_unique_locks", lock_id), "fields": self._encode_fields({"reference": ref, "created_at": now_iso})},
+                "currentDocument": {"exists": False},
+            })
+            self.fs.commit_transaction(tx, writes)
         except Exception:
-            tx.rollback()
+            self.fs.rollback_transaction(tx)
             raise
 
         self.fs.set_doc("paystack_webhook_logs", refund_log_id, {
