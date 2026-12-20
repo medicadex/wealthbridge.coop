@@ -67,7 +67,10 @@ class FirestoreGroupTargetsMixin:
 
     def _member_display_name(self, member_id: int) -> str:
         m = self.fs.get_doc("members", str(int(member_id)))
-        return str((m or {}).get("full_name") or f"Member #{member_id}")
+        if not m:
+            return f"Member #{member_id}"
+        fname = str(m.get("full_name") or "").strip() or f"{m.get('first_name') or ''} {m.get('last_name') or ''}".strip()
+        return fname or str(m.get("member_code") or f"Member #{member_id}")
 
     def _get_group_members_list(self, group_id: int) -> List[Dict[str, Any]]:
         rows = self.fs.query_eq("group_target_members", "group_id", int(group_id), limit=200)
@@ -267,11 +270,12 @@ class FirestoreGroupTargetsMixin:
             m_doc = self.fs.get_doc("members", str(imid))
             if not m_doc:
                 continue
+            m_name = str(m_doc.get("full_name") or "").strip() or f"{m_doc.get('first_name') or ''} {m_doc.get('last_name') or ''}".strip()
             row = {
                 "id": doc_id,
                 "group_id": gid,
                 "member_id": imid,
-                "member_name": str(m_doc.get("full_name") or f"Member #{imid}"),
+                "member_name": m_name or str(m_doc.get("member_code") or f"Member #{imid}"),
                 "role": "MEMBER",
                 "status": "INVITED",
                 "contributed_kobo": int((existing or {}).get("contributed_kobo") or 0),

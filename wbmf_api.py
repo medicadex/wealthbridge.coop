@@ -2069,15 +2069,16 @@ def get_group_target_member_candidates(user: Dict[str, Any] = Depends(get_curren
     try:
         all_members = db.get_all_members(limit=500) if hasattr(db, "get_all_members") else db.fs.list_collection("members", page_size=500)
         uid = int(user["id"])
-        candidates = [
-            {
+        candidates = []
+        for m in all_members:
+            if int(m.get("id") or 0) == uid or str(m.get("status") or "ACTIVE").upper() in ("EXITED", "SUSPENDED", "REJECTED"):
+                continue
+            fname = str(m.get("full_name") or "").strip() or f"{m.get('first_name') or ''} {m.get('last_name') or ''}".strip()
+            candidates.append({
                 "id": int(m["id"]),
-                "full_name": m.get("full_name") or "",
+                "full_name": fname or str(m.get("member_code") or f"Member #{m.get('id')}"),
                 "member_code": m.get("member_code") or "",
-            }
-            for m in all_members
-            if int(m.get("id") or 0) != uid and str(m.get("status") or "ACTIVE").upper() not in ("EXITED", "SUSPENDED", "REJECTED")
-        ]
+            })
         candidates.sort(key=lambda x: x["full_name"].lower())
         return {"status": "success", "data": candidates}
     except Exception as e:
