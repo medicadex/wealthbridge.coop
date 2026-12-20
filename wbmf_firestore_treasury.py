@@ -183,7 +183,13 @@ class FirestoreTreasuryMixin:
         return round(total, 2)
 
     def _compute_prior_unpaid_dues_and_targets(
-        self, member_id: int, reg_ym: str, current_period: str, rates: Dict[str, float], target_rate: float
+        self,
+        member_id: int,
+        reg_ym: str,
+        current_period: str,
+        rates: Dict[str, float],
+        target_rate: float,
+        advice_by_period: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> Dict[str, float]:
         """Sums unpaid prior-month compulsory dues (Welfare + Admin Levy) and Target Savings per bucket. Savings/Shares do NOT carry over."""
         prior_months = self._ym_range(reg_ym, current_period)
@@ -194,11 +200,14 @@ class FirestoreTreasuryMixin:
             if str(t.get("transaction_type") or "").upper() == "CREDIT"
             and str(t.get("status") or "").upper() != "REVERSED"
         ]
+        if advice_by_period is None:
+            adv_rows = self.fs.query_eq("payment_advices", "member_id", int(member_id), limit=100)
+            advice_by_period = {str(a.get("billing_period") or ""): a for a in adv_rows if a.get("billing_period")}
         # Track cumulative billed vs cumulative paid across prior months so payments recorded in any prior month offset cleanly
         exp_wlf = exp_adm = exp_tgt = 0.0
         paid_wlf = paid_adm = paid_tgt = 0.0
         for ym in prior_months:
-            adv = self.fs.get_doc("payment_advices", f"{member_id}__{ym}")
+            adv = advice_by_period.get(ym)
             exp_wlf += float(adv.get("base_welfare")) if (adv and adv.get("base_welfare") is not None) else (float(adv.get("amount_welfare")) if (adv and adv.get("amount_welfare") is not None and not adv.get("rolled_dues_in")) else rates["welfare"])
             exp_adm += float(adv.get("base_admin_levy")) if (adv and adv.get("base_admin_levy") is not None) else (float(adv.get("amount_admin_levy")) if (adv and adv.get("amount_admin_levy") is not None and not adv.get("rolled_dues_in")) else rates["admin_levy"])
             exp_tgt += float(adv.get("base_target_savings")) if (adv and adv.get("base_target_savings") is not None) else (float(adv.get("amount_target_savings")) if (adv and adv.get("amount_target_savings") is not None and not adv.get("rolled_dues_in")) else target_rate)
@@ -227,10 +236,12 @@ class FirestoreTreasuryMixin:
         is_before_reg = period < reg_ym
 
         doc_id = f"{member_id}__{period}"
-        existing = self.fs.get_doc("payment_advices", doc_id)
+        adv_rows = self.fs.query_eq("payment_advices", "member_id", int(member_id), limit=100)
+        advice_by_period = {str(a.get("billing_period") or ""): a for a in adv_rows if a.get("billing_period")}
+        existing = advice_by_period.get(period) or self.fs.get_doc("payment_advices", doc_id)
         if existing:
             if not is_before_reg and existing.get("status") != "FULLY_SETTLED":
-                prior = self._compute_prior_unpaid_dues_and_targets(member_id, reg_ym, period, rates, target_rate)
+                prior = self._compute_prior_unpaid_dues_and_targets(member_id, reg_ym, period, rates, target_rate, advice_by_period=advice_by_period)
                 base_w = float(existing.get("base_welfare") if existing.get("base_welfare") is not None else rates["welfare"])
                 base_a = float(existing.get("base_admin_levy") if existing.get("base_admin_levy") is not None else rates["admin_levy"])
                 base_t = float(existing.get("base_target_savings") if existing.get("base_target_savings") is not None else target_rate)
@@ -271,7 +282,7 @@ class FirestoreTreasuryMixin:
         if is_before_reg:
             pref_sav = shares = base_w = base_a = base_t = welfare = admin_levy = target_savings = reg_fee = 0.0
         else:
-            prior = self._compute_prior_unpaid_dues_and_targets(member_id, reg_ym, period, rates, target_rate)
+            prior = self._compute_prior_unpaid_dues_and_targets(member_id, reg_ym, period, rates, target_rate, advice_by_period=advice_by_period)
             pref_sav = float(m.get("preferred_monthly_savings") or 10000.0)
             base_w = rates["welfare"]
             base_a = rates["admin_levy"]
@@ -326,9 +337,53 @@ class FirestoreTreasuryMixin:
         if not m:
             raise ValueError("Member not found.")
         adv = self.generate_or_get_monthly_advice(member_id)
+        safe_m = self._safe_member(m)
+        safe_m.pop("passport_photo", None)
+        safe_m["tier"] = str(m.get("contribution_tier") or "STANDARD").upper()
+
+        loans = self.fs.query_eq("loans", "member_id", int(member_id), limit=50)
+        approved_loans = [
+            {
+                "id": l.get("id"),
+                "loan_reference": l.get("loan_reference") or f"LN-{l.get('id')}",
+                "status": l.get("status"),
+                "outstanding_balance": round(float(l.get("outstanding_balance") or l.get("principal_amount") or 0.0), 2),
+                "monthly_repayment": round(float(l.get("monthly_repayment") or 0.0), 2),
+            }
+            for l in loans
+            if str(l.get("status") or "").upper() in ("ACTIVE", "DISBURSED", "APPROVED")
+        ]
+
+        def _due(exp_key: str, paid_key: str) -> tuple[float, float]:
+            exp = float(adv.get(exp_key) or 0.0)
+            paid = float(adv.get(paid_key) or 0.0)
+            return max(0.0, round(exp - paid, 2)), round(paid, 2)
+
+        f_due, f_paid = _due("amount_fines", "paid_fines")
+        r_due, r_paid = _due("amount_registration_fee", "paid_registration")
+        l_due, l_paid = _due("amount_loan_repayment", "paid_loan")
+        w_due, w_paid = _due("amount_welfare", "paid_welfare")
+        a_due, a_paid = _due("amount_admin_levy", "paid_admin_levy")
+        t_due, t_paid = _due("amount_target_savings", "paid_targets")
+        sh_due, sh_paid = _due("amount_share_capital", "paid_shares")
+        sv_due, sv_paid = _due("amount_regular_savings", "paid_savings")
+
+        items = [
+            {"key": "fines", "label": "Disciplinary Fines", "account_code": "4030", "priority": 1, "due": f_due, "paid": f_paid},
+            {"key": "registration_fee", "label": "Registration & Onboarding Fee", "account_code": "4020", "priority": 2, "due": r_due, "paid": r_paid},
+            {"key": "loan", "label": "Loan Repayment", "account_code": "1110", "priority": 3, "due": l_due, "paid": l_paid},
+            {"key": "welfare", "label": "Welfare Solidarity Pool", "account_code": "2030", "priority": 4, "due": w_due, "paid": w_paid},
+            {"key": "admin_levy", "label": "Administrative Dues", "account_code": "4070", "priority": 5, "due": a_due, "paid": a_paid},
+            {"key": "target_savings", "label": "Target Savings", "account_code": "2020", "priority": 6, "due": t_due, "paid": t_paid},
+            {"key": "shares", "label": "Share Capital Equity", "account_code": "3010", "priority": 7, "due": sh_due, "paid": sh_paid},
+            {"key": "savings", "label": "Regular Savings", "account_code": "2010", "priority": 8, "due": sv_due, "paid": sv_paid},
+        ]
+
         return {
-            "member": self._safe_member(m),
+            "member": safe_m,
             "advice": adv,
+            "approved_loans": approved_loans,
+            "items": items,
             "line_items": [
                 {"category": "ARREARS", "expected": adv.get("amount_arrears", 0.0), "paid": adv.get("paid_arrears", 0.0)},
                 {"category": "WELFARE_FUND", "expected": adv.get("amount_welfare", 0.0), "paid": adv.get("paid_welfare", 0.0)},
