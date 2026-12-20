@@ -640,10 +640,12 @@ def _build_transaction_html(
     narration: str,
     breakdown: Dict[str, float],
     balances: Dict[str, Any],
+    transaction_date: Optional[str] = None,
 ) -> str:
     is_credit = str(direction).upper() == "CREDIT"
     accent = "#065F46" if is_credit else "#991B1B"
     badge_label = "CREDIT ALERT (INFLOW)" if is_credit else "DEBIT ALERT (OUTFLOW)"
+    txn_date = str(transaction_date or datetime.now(timezone.utc).strftime("%Y-%m-%d"))[:10]
 
     breakdown_rows = ""
     for k, v in (breakdown or {}).items():
@@ -678,6 +680,7 @@ def _build_transaction_html(
       <p style="font-size:14px;color:#334155;margin:0 0 14px 0;">Dear <strong>{html.escape(full_name)}</strong>,</p>
       <div style="padding:14px 16px;border-radius:12px;background:#f8fafc;border-left:4px solid {accent};font-size:13px;color:#334155;line-height:1.5;">
         <div><strong>Amount:</strong> <span style="color:{accent};font-weight:800;">&#8358;{float(total_amount):,.2f}</span></div>
+        <div><strong>Transaction Date:</strong> {html.escape(txn_date)}</div>
         <div><strong>Reference:</strong> <span style="font-family:monospace;">{html.escape(reference or 'N/A')}</span></div>
         <div><strong>Narration:</strong> {html.escape(narration or 'Cooperative ledger entry')}</div>
       </div>
@@ -709,10 +712,12 @@ def dispatch_transaction_alert_email(
     reference: str = "",
     narration: str = "",
     breakdown: Optional[Dict[str, float]] = None,
+    transaction_date: Optional[str] = None,
 ) -> None:
-    """Sends a Credit or Debit email alert with payment breakdown and updated Savings/Shares/Targets/Loans balances."""
+    """Sends a Credit or Debit email alert with transaction date, payment breakdown, and updated balances."""
     if not is_email_category_enabled(db, "transactions"):
         return
+    txn_date = str(transaction_date or datetime.now(timezone.utc).strftime("%Y-%m-%d"))[:10]
 
     def _worker() -> None:
         try:
@@ -732,11 +737,13 @@ def dispatch_transaction_alert_email(
                 narration=narration,
                 breakdown=clean_bd,
                 balances=bal,
+                transaction_date=txn_date,
             )
             bd_lines = "\n".join(f"  - {k.replace('_', ' ').title()}: NGN {v:,.2f}" for k, v in clean_bd.items())
             text_body = (
                 f"Dear {bal['full_name']},\n\n"
                 f"{'Credit' if dir_u == 'CREDIT' else 'Debit'} Alert: NGN {amt_f:,.2f}\n"
+                f"Transaction Date: {txn_date}\n"
                 f"Reference: {reference or 'N/A'}\n"
                 f"Narration: {narration or 'Cooperative ledger entry'}\n"
                 + (f"\nPayment Breakdown:\n{bd_lines}\n" if bd_lines else "")

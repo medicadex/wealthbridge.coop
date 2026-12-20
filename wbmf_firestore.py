@@ -900,7 +900,28 @@ class WealthbridgeFirestoreDB(
             )
             return {"status": "success", "journal_entry_id": je["id"], "payment_ref": je["source_reference"], "is_administrative": True, "admin_gl_code": admin_gl_code}
 
-        alloc_kobo = {k: naira_to_kobo(v) for k, v in (allocations or {}).items() if naira_to_kobo(v) > 0}
+        _cat_aliases = {
+            "SAVINGS": "SAVINGS",
+            "REGULAR_SAVINGS": "SAVINGS",
+            "SHARES": "SHARE_CAPITAL",
+            "SHARE_CAPITAL": "SHARE_CAPITAL",
+            "WELFARE": "WELFARE_FUND",
+            "WELFARE_FUND": "WELFARE_FUND",
+            "ADMIN_LEVY": "ADMINISTRATIVE_LEVY",
+            "ADMINISTRATIVE_LEVY": "ADMINISTRATIVE_LEVY",
+            "TARGET_SAVINGS": "TARGET_SAVINGS",
+            "REGISTRATION_FEE": "REGISTRATION_FEE",
+            "LOAN": "LOAN_REPAYMENT",
+            "LOAN_REPAYMENT": "LOAN_REPAYMENT",
+            "FINES": "FINES",
+        }
+        alloc_kobo: Dict[str, int] = {}
+        for raw_k, raw_v in (allocations or {}).items():
+            vk = naira_to_kobo(raw_v)
+            if vk <= 0:
+                continue
+            canon_k = _cat_aliases.get(str(raw_k or "").strip().upper(), str(raw_k or "").strip().upper())
+            alloc_kobo[canon_k] = alloc_kobo.get(canon_k, 0) + vk
         if sum(alloc_kobo.values()) != total_kobo:
             raise ValueError("Allocation breakdown total does not match total remittance amount.")
 
@@ -915,6 +936,8 @@ class WealthbridgeFirestoreDB(
             "SHARE_CAPITAL": "3010",
             "ADMINISTRATIVE_LEVY": "4070",
             "REGISTRATION_FEE": "4020",
+            "LOAN_REPAYMENT": "1110",
+            "FINES": "4030",
         }
 
         tx = self.fs.begin_transaction()
@@ -961,15 +984,22 @@ class WealthbridgeFirestoreDB(
                 if cat == "SAVINGS":
                     sav["total_balance_kobo"] = int(sav.get("total_balance_kobo", 0)) + amt_kobo
                     sav["total_balance"] = kobo_to_naira(sav["total_balance_kobo"])
+                    enc_kobo = int(sav.get("encumbered_balance_kobo") or 0)
+                    sav["available_balance"] = kobo_to_naira(max(0, sav["total_balance_kobo"] - enc_kobo))
+                    sav["last_updated"] = now_iso
                 elif cat == "SHARE_CAPITAL":
                     shr["paid_up_amount_kobo"] = int(shr.get("paid_up_amount_kobo", 0)) + amt_kobo
                     shr["paid_up_amount"] = kobo_to_naira(shr["paid_up_amount_kobo"])
                     shr["units_held"] = shr["paid_up_amount_kobo"] // 100_000  # NGN 1,000 per share unit
                     shr["is_minimum_met"] = shr["units_held"] >= 10
                     shr["benefits_qualified"] = shr["units_held"] >= 10
+                    shr["last_updated"] = now_iso
                 elif cat == "WELFARE_FUND":
-                    wlf["total_contributed_kobo"] = int(wlf.get("total_contributed_kobo", 0)) + amt_kobo
+                    base_wlf_kobo = max(int(wlf.get("total_contributed_kobo") or 0), naira_to_kobo(wlf.get("cumulative_contributions") or 0))
+                    wlf["total_contributed_kobo"] = base_wlf_kobo + amt_kobo
                     wlf["total_contributed"] = kobo_to_naira(wlf["total_contributed_kobo"])
+                    wlf["cumulative_contributions"] = wlf["total_contributed"]
+                    wlf["last_updated"] = now_iso
 
                 gl_lines.append({
                     "account_code": gl_credit_map.get(cat, "2040"),
@@ -1055,6 +1085,7 @@ class WealthbridgeFirestoreDB(
                     reference=payment_ref or je_doc["entry_number"],
                     narration=narration,
                     breakdown={k: kobo_to_naira(v) for k, v in alloc_kobo.items()},
+                    transaction_date=payment_date,
                 )
             except Exception:
                 pass
