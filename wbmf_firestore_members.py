@@ -85,17 +85,60 @@ class FirestoreMembersMixin:
         m = self.fs.get_doc("members", str(member_id))
         if not m:
             raise ValueError("Member not found.")
-        g1 = bool(m.get("first_name") and m.get("last_name") and m.get("email") and m.get("phone"))
-        g2 = bool(m.get("identification_number") and m.get("residential_address"))
-        g3 = bool(m.get("registration_fee_paid"))
-        g4 = m.get("status") == "ACTIVE"
+        kyc_eval = self.evaluate_compulsory_kyc(member_id)
+        kyc_pct = int(m.get("kyc_completion_percent") or kyc_eval.get("kyc_completion_percent") or 0)
+        threshold_met = kyc_pct >= 50
+
+        g1_core = bool(m.get("first_name") and m.get("last_name") and (m.get("email") or m.get("phone")))
+        g1_ok = g1_core and threshold_met
+        g2_ok = bool(m.get("identification_number") or m.get("bvn")) or threshold_met
+        g3_ok = bool(m.get("registration_fee_paid") or str(m.get("registration_verification_status") or "").upper() == "CONFIRMED")
+        g4_ok = bool(m.get("next_of_kin_name")) or threshold_met
+
+        full_name = str(m.get("full_name") or f"{m.get('first_name', '')} {m.get('last_name', '')}").strip()
         return {
             "member_id": member_id,
-            "gate_1_biodata": g1,
-            "gate_2_kyc_docs": g2,
-            "gate_3_registration_fee": g3,
-            "gate_4_executive_approval": g4,
-            "ready_for_approval": g1 and g2 and g3,
+            "member_code": m.get("member_code") or f"WMC-PENDING-{member_id}",
+            "full_name": full_name,
+            "tier": str(m.get("contribution_tier") or "STANDARD").upper(),
+            "kyc_completion_percent": kyc_pct,
+            "gate_1_biodata": g1_ok,
+            "gate_2_kyc_docs": g2_ok,
+            "gate_3_registration_fee": g3_ok,
+            "gate_4_executive_approval": m.get("status") == "ACTIVE",
+            "ready_for_approval": g1_ok and g3_ok,
+            "all_satisfied": g1_ok and g2_ok and g3_ok and g4_ok,
+            "gates": {
+                "biodata": {
+                    "satisfied": g1_ok,
+                    "summary": f"KYC at {kyc_pct}% (≥50% threshold {'met' if g1_ok else 'not yet met'})",
+                },
+                "identity": {
+                    "satisfied": g2_ok,
+                    "summary": (
+                        f"ID recorded ({m.get('identification_number') or m.get('bvn')})"
+                        if (m.get("identification_number") or m.get("bvn"))
+                        else ("Admissible under ≥50% KYC gateway (complete ID post-admission)" if threshold_met else "NIN/BVN or ≥50% KYC required")
+                    ),
+                },
+                "registration_fee": {
+                    "satisfied": g3_ok,
+                    "summary": "Registration fee confirmed" if g3_ok else "Awaiting registration fee confirmation (or Chairman Override)",
+                    "details": {
+                        "receipt_url": m.get("registration_receipt_url"),
+                        "payment_reference": m.get("registration_payment_reference"),
+                        "payment_date": m.get("registration_payment_date"),
+                    },
+                },
+                "compliance": {
+                    "satisfied": g4_ok,
+                    "summary": (
+                        f"Next of Kin: {m.get('next_of_kin_name')}"
+                        if m.get("next_of_kin_name")
+                        else ("Admissible under ≥50% KYC gateway (complete NOK post-admission)" if threshold_met else "Next of Kin or ≥50% KYC required")
+                    ),
+                },
+            },
         }
 
     def evaluate_compulsory_kyc(self, member_id: int) -> Dict[str, Any]:
@@ -104,17 +147,32 @@ class FirestoreMembersMixin:
             raise ValueError("Member not found.")
         required = ("first_name", "last_name", "email", "phone", "residential_address", "identification_number")
         missing = [f for f in required if not m.get(f)]
-        pct = int(((len(required) - len(missing)) / len(required)) * 100)
-        self.fs.set_doc("members", str(member_id), {"kyc_completion_percent": pct, "updated_at": self._now_iso()})
+        calc_pct = int(((len(required) - len(missing)) / len(required)) * 100)
+        pct = max(int(m.get("kyc_completion_percent") or 0), calc_pct)
+        if pct != int(m.get("kyc_completion_percent") or 0):
+            self.fs.set_doc("members", str(member_id), {"kyc_completion_percent": pct, "updated_at": self._now_iso()})
         return {"member_id": member_id, "kyc_completion_percent": pct, "missing_fields": missing, "is_complete": len(missing) == 0}
 
-    def approve_member_kyc(self, member_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
+    def approve_member_kyc(self, member_id: int, officer_id: Any = None, chairman_override: bool = False, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
         if not m:
             raise ValueError("Member not found.")
+        kyc_eval = self.evaluate_compulsory_kyc(member_id)
+        kyc_pct = int(m.get("kyc_completion_percent") or kyc_eval.get("kyc_completion_percent") or 0)
+        if kyc_pct < 50 and not chairman_override:
+            raise ValueError(f"Member KYC completion is {kyc_pct}%. At least 50% KYC is required for Secretariat admission (or use Chairman Override).")
+        reg_paid = bool(m.get("registration_fee_paid") or str(m.get("registration_verification_status") or "").upper() == "CONFIRMED")
+        if not reg_paid and not chairman_override:
+            raise ValueError("Registration fee must be confirmed before admission (or use Chairman Override).")
         now_iso = self._now_iso()
-        self.fs.set_doc("members", str(member_id), {"status": "ACTIVE", "kyc_completion_percent": 100, "approved_by": officer_id, "updated_at": now_iso})
-        return {"status": "success", "member_id": member_id, "membership_status": "ACTIVE"}
+        self.fs.set_doc("members", str(member_id), {
+            "status": "ACTIVE",
+            "kyc_completion_percent": max(kyc_pct, 50),
+            "approved_by": officer_id,
+            "admission_date": m.get("admission_date") or now_iso[:10],
+            "updated_at": now_iso,
+        })
+        return {"status": "success", "member_id": member_id, "membership_status": "ACTIVE", "message": f"Member admitted at {kyc_pct}% KYC."}
 
     def reject_member_kyc(self, member_id: int, reason: str = "", officer_id: Any = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
