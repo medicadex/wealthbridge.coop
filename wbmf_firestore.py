@@ -270,16 +270,27 @@ class FirestoreRestClient:
         return out
 
     def list_collection(self, collection: str, page_size: int = 200) -> List[Dict[str, Any]]:
-        r = requests.get(
-            f"{self.docs_url}/{collection}",
-            headers=self._headers(),
-            params={"pageSize": page_size},
-            timeout=15,
-        )
-        if r.status_code == 404:
-            return []
-        r.raise_for_status()
-        return [_decode_doc(d) for d in r.json().get("documents", [])]
+        results: List[Dict[str, Any]] = []
+        page_token: Optional[str] = None
+        while True:
+            params: Dict[str, Any] = {"pageSize": page_size}
+            if page_token:
+                params["pageToken"] = page_token
+            r = requests.get(
+                f"{self.docs_url}/{collection}",
+                headers=self._headers(),
+                params=params,
+                timeout=15,
+            )
+            if r.status_code == 404:
+                return results
+            r.raise_for_status()
+            payload = r.json()
+            results.extend(_decode_doc(d) for d in payload.get("documents", []))
+            page_token = payload.get("nextPageToken")
+            if not page_token or len(results) >= max(page_size, 500):
+                break
+        return results
 
     def delete_doc(self, collection: str, doc_id: str) -> None:
         r = requests.delete(f"{self.docs_url}/{collection}/{doc_id}", headers=self._headers(), timeout=15)
