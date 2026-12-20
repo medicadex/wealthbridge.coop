@@ -191,10 +191,38 @@ class FirestoreCreditReportsMixin:
         sel_fy = int(fiscal_year or current_fy)
 
         txns = self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
-        credit_txns = [
+        # Map refunded original references so refunded credits are excluded from credit totals & counts
+        # without treating Squad refunds as regular member debits.
+        refunded_by_orig_ref: Dict[str, float] = {}
+        for t in txns:
+            if (
+                str(t.get("payment_method") or "").upper() == "SQUAD_REFUND"
+                and str(t.get("status") or "").upper() != "REVERSED"
+            ):
+                ch = str(t.get("channel_reference") or "").strip()
+                orig_ref = ch[7:] if ch.upper().startswith("REFUND-") else ch
+                if orig_ref:
+                    refunded_by_orig_ref[orig_ref] = round(
+                        refunded_by_orig_ref.get(orig_ref, 0.0) + float(t.get("amount") or 0.0), 2
+                    )
+
+        raw_credits = [
             t for t in txns
             if str(t.get("transaction_type") or "").upper() == "CREDIT"
             and str(t.get("status") or "").upper() != "REVERSED"
+        ]
+        credit_by_ref: Dict[str, float] = {}
+        for t in raw_credits:
+            rk = str(t.get("channel_reference") or "").strip() or str(t.get("transaction_ref") or t.get("id"))
+            credit_by_ref[rk] = round(credit_by_ref.get(rk, 0.0) + float(t.get("amount") or 0.0), 2)
+
+        fully_refunded_refs = {
+            rk for rk, ref_amt in refunded_by_orig_ref.items()
+            if ref_amt >= credit_by_ref.get(rk, 0.0) > 0.0
+        }
+        credit_txns = [
+            t for t in raw_credits
+            if (str(t.get("channel_reference") or "").strip() or str(t.get("transaction_ref") or t.get("id"))) not in fully_refunded_refs
         ]
 
         month_names = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
@@ -217,6 +245,10 @@ class FirestoreCreditReportsMixin:
                 str(t.get("channel_reference") or "").strip() or str(t.get("transaction_ref") or t.get("id"))
                 for t in m_txns
             }
+            # Subtract any partial refunds belonging to credits in this month
+            for rk in distinct_payments:
+                if rk in refunded_by_orig_ref and rk not in fully_refunded_refs:
+                    amt_paid = max(0.0, round(amt_paid - refunded_by_orig_ref[rk], 2))
             pay_count = len(distinct_payments) if amt_paid > 0 else 0
 
             if is_future:
