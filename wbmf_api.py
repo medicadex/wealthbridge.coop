@@ -1688,11 +1688,23 @@ def get_transactions(
     
     allowed_roles = {"PRESIDENT", "SUPER_ADMIN", "TREASURER", "FINANCIAL_SECRETARY", "GENERAL_SECRETARY", "INTERNAL_AUDITOR"}
     has_perm = "view_ledger_audit" in user.get("permissions", []) or bool(allowed_roles.intersection(user_roles)) or user.get("is_admin_only")
-    if not has_perm:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Ledger inspection clearance required.")
 
     try:
-        return db.get_recent_transactions(limit=limit, consolidated=consolidated, search=search)
+        if has_perm:
+            return db.get_recent_transactions(limit=limit, consolidated=consolidated, search=search)
+        # Standard member: return only their own recent transactions
+        if hasattr(db, "fs"):
+            rows = db.fs.query_eq("transactions", "member_id", int(user["id"]), limit=max(50, limit * 3))
+            rows = [r for r in rows if r.get("status") != "REVERSED"]
+            if search and search.strip():
+                q = search.strip().lower()
+                rows = [r for r in rows if q in str(r.get("transaction_ref", "")).lower() or q in str(r.get("narration", "")).lower()]
+            rows.sort(key=lambda x: (str(x.get("created_at", "")), int(x.get("id") or 0)), reverse=True)
+            return rows[:limit]
+        pl = db.get_member_passbook_ledger(member_id=int(user["id"]))
+        entries = list((pl or {}).get("entries") or [])
+        entries.reverse()
+        return entries[:limit]
     except Exception as e:
         logger.error(f"[GET TRANSACTIONS ERROR] {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -2534,6 +2546,8 @@ def get_current_payment_advice(
         if not _user_is_member(user, member_id) and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You may only view your own payment advice.")
         adv = db.generate_or_get_monthly_advice(member_id=member_id, billing_period=period)
+        if hasattr(db, "_format_advice_doc") and isinstance(adv, dict) and "breakdown" not in adv:
+            adv = db._format_advice_doc(adv)
         return {"status": "success", "data": adv}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
