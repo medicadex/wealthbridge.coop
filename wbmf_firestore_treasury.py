@@ -171,6 +171,15 @@ class FirestoreTreasuryMixin:
                     total += float(t.get("auto_save_amount") or 0.0)
         except Exception:
             pass
+        try:
+            grows = self.fs.query_eq("group_target_members", "member_id", int(member_id), limit=50)
+            for gr in grows:
+                if str(gr.get("status") or "").upper() == "ACCEPTED" and gr.get("include_in_advice") and float(gr.get("monthly_pledge") or 0.0) > 0:
+                    grp = self.fs.get_doc("group_target_savings", str(gr.get("group_id")))
+                    if grp and str(grp.get("status") or "").upper() == "ACTIVE":
+                        total += float(gr.get("monthly_pledge") or 0.0)
+        except Exception:
+            pass
         return round(total, 2)
 
     def _compute_prior_unpaid_dues_and_targets(
