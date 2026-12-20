@@ -3087,16 +3087,38 @@
                 Personal goal accounts separate from your monthly dues and savings. Pick a target with a maturity date, and withdraw at maturity.
               </p>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <button type="button" onclick="openCreateTargetSavingsModal()" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-bold text-xs shadow-md transition flex items-center gap-2">
                 <span class="text-sm font-bold">➕</span>
                 <span>Create Target</span>
               </button>
-              <button type="button" onclick="loadMemberTargetSavings()" class="p-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 text-xs transition" title="Refresh Targets">
+              <button type="button" onclick="openCreateGroupTargetModal()" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-700 hover:from-indigo-500 hover:to-blue-600 text-white font-bold text-xs shadow-md transition flex items-center gap-2">
+                <span class="text-sm font-bold">👥</span>
+                <span>Create Group Target</span>
+              </button>
+              <button type="button" onclick="refreshActiveTargetsTab()" class="p-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 text-xs transition" title="Refresh Targets">
                 ↻
               </button>
             </div>
           </div>
+
+          <!-- Personal vs Group vs Open Groups Sub-Tabs -->
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 text-xs font-bold">
+              <button type="button" id="tab-targets-personal" onclick="switchTargetsSubTab('personal')" class="px-3.5 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm transition">Personal Targets</button>
+              <button type="button" id="tab-targets-group" onclick="switchTargetsSubTab('group')" class="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition flex items-center gap-1.5">
+                <span>Group Targets</span>
+                <span id="group-invites-badge" class="hidden px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black">0</span>
+              </button>
+              <button type="button" id="tab-targets-open" onclick="switchTargetsSubTab('open')" class="px-3.5 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">Browse Open Groups</button>
+            </div>
+            <div class="flex items-center gap-2">
+              <input id="join-group-code-input" type="text" placeholder="Have a join code? e.g. GRP-1-A2B3" class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs w-52 focus:ring-2 focus:ring-indigo-500 focus:outline-none">
+              <button type="button" onclick="joinGroupTargetByCodeInput()" class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition">Join by Code</button>
+            </div>
+          </div>
+
+          <div id="personal-targets-panel" class="space-y-6">
 
           <!-- Target Savings Metric Highlights -->
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
@@ -3127,6 +3149,24 @@
             <!-- Dynamically populated by app.js -->
             <div class="col-span-full py-10 text-center text-slate-400 text-xs">
               Loading targets...
+            </div>
+          </div>
+          </div><!-- /#personal-targets-panel -->
+
+          <!-- Group Targets Panel -->
+          <div id="group-targets-panel" class="hidden space-y-5">
+            <div class="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-900 flex flex-wrap items-center justify-between gap-2">
+              <span><strong>Group Target Rules:</strong> Minimum <strong>5 accepted members</strong> required before submission to the <strong>President (Chairman)</strong> for approval. Each member's contribution is tracked individually; early exit incurs a 10% penalty on your share only.</span>
+            </div>
+            <div id="group-targets-container" class="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div class="col-span-full py-10 text-center text-slate-400 text-xs">Loading group targets...</div>
+            </div>
+          </div>
+
+          <!-- Browse Open Groups Panel -->
+          <div id="open-groups-panel" class="hidden space-y-5">
+            <div id="open-groups-container" class="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div class="col-span-full py-10 text-center text-slate-400 text-xs">Loading open cooperative groups...</div>
             </div>
           </div>
 
@@ -4670,9 +4710,40 @@
                   Overview of member target savings, goals, and maturity dates.
                 </p>
               </div>
-              <button onclick="loadAdminTargetSavings()" class="px-4 py-2 text-xs font-bold rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 transition shadow-sm flex items-center gap-1.5">
+              <button onclick="loadAdminTargetSavings(); if (typeof loadAdminGroupTargets === 'function') loadAdminGroupTargets();" class="px-4 py-2 text-xs font-bold rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 transition shadow-sm flex items-center gap-1.5">
                 <span>↻ Refresh</span>
               </button>
+            </div>
+
+            <!-- Group Target Savings Oversight & Chairman Approvals -->
+            <div id="exec-group-targets-section" class="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h5 class="font-bold text-sm text-indigo-950 flex items-center gap-2">
+                    <span>👥 Group Target Savings — Chairman Approval Queue &amp; Oversight</span>
+                    <span id="exec-group-pending-badge" class="hidden px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black">0 Pending</span>
+                  </h5>
+                  <p class="text-[11px] text-slate-600">Groups with 5+ accepted members appear here for President (Chairman) approval.</p>
+                </div>
+              </div>
+              <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                <table class="w-full text-left text-xs">
+                  <thead class="bg-slate-50 text-slate-500 uppercase font-semibold">
+                    <tr>
+                      <th class="p-3">Group / Creator</th>
+                      <th class="p-3">Members</th>
+                      <th class="p-3">Goal / Saved</th>
+                      <th class="p-3">Payout Mode</th>
+                      <th class="p-3">Maturity</th>
+                      <th class="p-3">Status</th>
+                      <th class="p-3">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="admin-group-targets-tbody" class="divide-y divide-slate-100">
+                    <tr><td colspan="7" class="p-4 text-center text-slate-400">Loading group targets...</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             <!-- Categories Aggregates Cards -->
@@ -7234,6 +7305,106 @@
         </div>
 
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE GROUP TARGET SAVINGS -->
+  <div id="modal-create-group-target" class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-md hidden flex items-center justify-center p-4 overflow-y-auto">
+    <div class="glass-panel bg-white w-full max-w-2xl rounded-3xl p-6 sm:p-8 shadow-2xl border border-slate-200 my-8">
+      <div class="flex justify-between items-start mb-4">
+        <div>
+          <span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-extrabold uppercase tracking-wider">Min 5 Members • Chairman Approval</span>
+          <h3 class="text-xl font-bold font-serif-title text-wmcNavy-950 mt-1">Create Group Target Savings</h3>
+          <p class="text-xs text-slate-500">Invite at least 4 cooperative members (5 total) or open the group so members can join via link.</p>
+        </div>
+        <button type="button" onclick="closeCreateGroupTargetModal()" class="text-slate-400 hover:text-slate-700 text-lg font-bold">✕</button>
+      </div>
+      <div id="create-group-target-alert" class="hidden p-3 rounded-xl text-xs mb-3"></div>
+      <form id="form-create-group-target" onsubmit="handleCreateGroupTargetSubmit(event)" class="space-y-4 text-xs">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Group Goal Title *</label>
+            <input id="grp-target-title" type="text" required placeholder="e.g. Lekki Land Bulk Purchase" class="w-full p-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:outline-none">
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Category *</label>
+            <select id="grp-target-type" class="w-full p-2.5 rounded-xl border border-slate-300 bg-white">
+              <option value="BUILDING">Building / Land Acquisition</option>
+              <option value="CHRISTMAS">Christmas Group Pool</option>
+              <option value="ILEYA">Ileya / Festive Group Pool</option>
+              <option value="EDUCATION">Education Group Fund</option>
+              <option value="PILGRIMAGE">Pilgrimage Group Fund</option>
+              <option value="OTHERS">Other Cooperative Group Goal</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Group Target Amount (₦) *</label>
+            <input id="grp-target-amount" type="number" min="1000" step="100" required placeholder="500000" class="w-full p-2.5 rounded-xl border border-slate-300">
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Maturity Date *</label>
+            <input id="grp-target-maturity" type="date" required class="w-full p-2.5 rounded-xl border border-slate-300">
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Suggested Monthly / Member (₦)</label>
+            <input id="grp-target-monthly" type="number" min="0" step="100" value="0" class="w-full p-2.5 rounded-xl border border-slate-300">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Maturity Payout Mode *</label>
+            <select id="grp-target-payout-mode" onchange="toggleGroupBeneficiaryFields(this.value)" class="w-full p-2.5 rounded-xl border border-slate-300 bg-white">
+              <option value="INDIVIDUAL_PRO_RATA">Individual Pro-Rata (Each member gets their own share)</option>
+              <option value="DESIGNATED_BENEFICIARY">Designated Beneficiary / Vendor Payout</option>
+            </select>
+          </div>
+          <div class="flex flex-col justify-end gap-2 pb-1">
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input id="grp-target-include-advice" type="checkbox" class="rounded border-slate-300 text-indigo-600">
+              <span class="font-semibold text-slate-700">Include suggested monthly pledge in Payment Advice</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input id="grp-target-open-coop" type="checkbox" class="rounded border-slate-300 text-indigo-600">
+              <span class="font-semibold text-slate-700">Open to Cooperative Members (allow browse &amp; join requests)</span>
+            </label>
+          </div>
+        </div>
+        <div id="grp-beneficiary-fields" class="hidden grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-amber-50 border border-amber-200">
+          <input id="grp-ben-bank" type="text" placeholder="Beneficiary Bank Name" class="p-2 rounded-lg border border-amber-300 bg-white">
+          <input id="grp-ben-acct-no" type="text" placeholder="Account Number (10 digits)" class="p-2 rounded-lg border border-amber-300 bg-white">
+          <input id="grp-ben-acct-name" type="text" placeholder="Beneficiary / Vendor Name" class="p-2 rounded-lg border border-amber-300 bg-white">
+        </div>
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label class="font-bold text-slate-700">Invite Cooperative Members (Selected: <span id="grp-selected-count" class="text-indigo-700">0</span>)</label>
+            <input id="grp-member-search" type="text" oninput="filterGroupInviteCandidates(this.value)" placeholder="Filter members..." class="px-2.5 py-1 rounded-lg border border-slate-300 text-[11px] w-44">
+          </div>
+          <div id="grp-invite-candidates-list" class="max-h-40 overflow-y-auto border border-slate-200 rounded-xl p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5 bg-slate-50">
+            <div class="col-span-full text-slate-400 text-center py-4">Loading cooperative members...</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-3 pt-2">
+          <button type="button" onclick="closeCreateGroupTargetModal()" class="flex-1 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold">Cancel</button>
+          <button type="submit" id="btn-submit-create-group-target" class="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-700 text-white font-black shadow-md">Create &amp; Send Invites &rarr;</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: GROUP TARGET DETAILS / DEPOSIT / INVITE -->
+  <div id="modal-group-target-detail" class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-md hidden flex items-center justify-center p-4 overflow-y-auto">
+    <div class="glass-panel bg-white w-full max-w-2xl rounded-3xl p-6 sm:p-8 shadow-2xl border border-slate-200 my-8 space-y-4">
+      <div class="flex justify-between items-start">
+        <div>
+          <span id="grp-detail-status-pill" class="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-indigo-100 text-indigo-800">FORMING</span>
+          <h3 id="grp-detail-title" class="text-xl font-bold font-serif-title text-wmcNavy-950 mt-1">Group Target</h3>
+          <p id="grp-detail-meta" class="text-xs text-slate-500"></p>
+        </div>
+        <button type="button" onclick="closeGroupTargetDetailModal()" class="text-slate-400 hover:text-slate-700 text-lg font-bold">✕</button>
+      </div>
+      <div id="grp-detail-body" class="space-y-4 text-xs"></div>
     </div>
   </div>
 

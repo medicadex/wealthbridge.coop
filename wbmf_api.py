@@ -674,6 +674,41 @@ class WithdrawTargetSavingsRequest(BaseModel):
     account_number: Optional[str] = Field(default=None, description="Destination 10-digit account number")
     account_name: Optional[str] = Field(default=None, description="Destination account holder name")
 
+
+class CreateGroupTargetSavingsRequest(BaseModel):
+    title: str = Field(..., min_length=2, description="Group target savings title")
+    target_type: str = Field(default="OTHERS", description="Goal category")
+    target_amount: float = Field(..., gt=0, description="Total group target amount in NGN")
+    maturity_date: str = Field(..., description="Maturity date YYYY-MM-DD")
+    invitee_member_ids: List[int] = Field(default_factory=list, description="Co-members to invite")
+    suggested_monthly_amount: Optional[float] = Field(default=0.0, ge=0)
+    include_in_advice: bool = Field(default=False)
+    payout_mode: str = Field(default="INDIVIDUAL_PRO_RATA", description="INDIVIDUAL_PRO_RATA or DESIGNATED_BENEFICIARY")
+    beneficiary_details: Optional[Dict[str, Any]] = Field(default=None)
+    is_open_to_coop: bool = Field(default=False)
+    description: Optional[str] = Field(default="")
+
+
+class GroupTargetInviteRequest(BaseModel):
+    invitee_member_ids: List[int] = Field(..., min_items=1)
+
+
+class GroupTargetRespondRequest(BaseModel):
+    accept: bool = Field(...)
+
+
+class GroupTargetJoinRequest(BaseModel):
+    invite_code: Optional[str] = Field(default=None)
+
+
+class GroupTargetAdminReviewRequest(BaseModel):
+    approve: bool = Field(...)
+    reason: Optional[str] = Field(default="")
+
+
+class GroupTargetPayoutRequest(BaseModel):
+    destination: str = Field(default="SAVINGS")
+
 class InitializePaymentRequest(BaseModel):
     amount: float = Field(..., gt=0, description="Amount in Naira")
     purpose: str = Field(default="SAVINGS", description="Payment purpose: SAVINGS, TARGET_SAVINGS, SHARE_CAPITAL, LOAN_REPAYMENT")
@@ -2021,6 +2056,207 @@ def get_all_target_savings(user: Dict[str, Any] = Depends(get_current_user)):
         if not ({"view_financial_reports", "view_ledger_audit", "manage_finances"}.intersection(user["permissions"]) or user.get("is_executive")):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. Requires executive or financial oversight permissions.")
         return db.get_all_target_savings_summary()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# GROUP TARGET SAVINGS (COLLABORATIVE SAVINGS, 5+ MEMBERS, CHAIRMAN APPROVAL)
+# -----------------------------------------------------------------------------
+@app.get("/api/group-target-savings/member-candidates")
+def get_group_target_member_candidates(user: Dict[str, Any] = Depends(get_current_user)):
+    """Lists active cooperative members available to invite to a Group Target Savings."""
+    try:
+        all_members = db.get_all_members(limit=500) if hasattr(db, "get_all_members") else db.fs.list_collection("members", page_size=500)
+        uid = int(user["id"])
+        candidates = [
+            {
+                "id": int(m["id"]),
+                "full_name": m.get("full_name") or "",
+                "member_code": m.get("member_code") or "",
+            }
+            for m in all_members
+            if int(m.get("id") or 0) != uid and str(m.get("status") or "ACTIVE").upper() not in ("EXITED", "SUSPENDED", "REJECTED")
+        ]
+        candidates.sort(key=lambda x: x["full_name"].lower())
+        return {"status": "success", "data": candidates}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/group-target-savings/mine")
+def get_my_group_targets(user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        return {"status": "success", "data": db.get_member_group_targets(int(user["id"]))}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/group-target-savings/open")
+def get_open_group_targets(user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        return {"status": "success", "data": db.get_open_group_targets(int(user["id"]))}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/group-target-savings/by-code/{invite_code}")
+def preview_group_target_by_code(invite_code: str, user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        return {"status": "success", "data": db.get_group_target_by_code(invite_code, viewer_member_id=int(user["id"]))}
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/group-target-savings")
+def create_group_target(payload: CreateGroupTargetSavingsRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        return db.create_group_target(
+            creator_member_id=int(user["id"]),
+            title=payload.title,
+            target_type=payload.target_type,
+            target_amount=payload.target_amount,
+            maturity_date=payload.maturity_date,
+            invitee_member_ids=payload.invitee_member_ids,
+            suggested_monthly_amount=payload.suggested_monthly_amount or 0.0,
+            include_in_advice=payload.include_in_advice,
+            payout_mode=payload.payout_mode,
+            beneficiary_details=payload.beneficiary_details,
+            is_open_to_coop=payload.is_open_to_coop,
+            description=payload.description or "",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/group-target-savings/{group_id}/invite")
+def invite_to_group_target(group_id: int, payload: GroupTargetInviteRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        return db.invite_to_group_target(group_id, int(user["id"]), payload.invitee_member_ids)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/group-target-savings/{group_id}/respond")
+def respond_group_target_invite(group_id: int, payload: GroupTargetRespondRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        return db.respond_group_target_invite(group_id, int(user["id"]), payload.accept)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/group-target-savings/join-by-code")
+def join_group_target_by_code(payload: GroupTargetJoinRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        return db.join_group_target(member_id=int(user["id"]), invite_code=payload.invite_code)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/group-target-savings/{group_id}/join")
+def join_or_request_group_target(group_id: int, payload: GroupTargetJoinRequest = Body(default=GroupTargetJoinRequest()), user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        return db.join_group_target(member_id=int(user["id"]), group_id=group_id, invite_code=payload.invite_code)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/group-target-savings/{group_id}/requests/{target_member_id}/review")
+def review_group_join_request(group_id: int, target_member_id: int, payload: GroupTargetRespondRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        return db.review_group_join_request(group_id, target_member_id, int(user["id"]), payload.accept)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/group-target-savings/{group_id}/deposit")
+def deposit_group_target(group_id: int, payload: DepositTargetSavingsRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        return db.deposit_group_target(
+            group_id=group_id,
+            member_id=int(user["id"]),
+            amount=payload.amount,
+            channel_reference=payload.channel_reference or "",
+            payment_method=payload.payment_method or "POLARIS_BANK_TRANSFER",
+            narration=payload.narration,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/group-target-savings/{group_id}/break")
+def break_group_target_member(group_id: int, payload: BreakTargetSavingsRequest = Body(...), user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        bank_details = None
+        if payload.destination.upper() == "BANK":
+            bank_details = {"bank_name": payload.bank_name, "account_number": payload.account_number, "account_name": payload.account_name}
+        return db.break_group_target_member(
+            group_id=group_id,
+            member_id=int(user["id"]),
+            destination=payload.destination,
+            bank_details=bank_details,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/admin/group-target-savings")
+def get_all_group_targets_admin(user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        if not ({"view_financial_reports", "view_ledger_audit", "manage_finances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. Executive permissions required.")
+        return {"status": "success", "data": db.get_all_group_targets_admin()}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/admin/group-target-savings/{group_id}/review")
+def admin_review_group_target(group_id: int, payload: GroupTargetAdminReviewRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Strictly restricted to President (Chairman) & Super Admin."""
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+    if "PRESIDENT" not in user_roles and "SUPER_ADMIN" not in user_roles and not user.get("is_super_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the President (Chairman) can approve or reject Group Target Savings.")
+    try:
+        return db.admin_review_group_target(group_id=group_id, officer_id=user["id"], approve=payload.approve, reason=payload.reason or "")
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/admin/group-target-savings/{group_id}/payout")
+def payout_matured_group_target(group_id: int, payload: GroupTargetPayoutRequest = Body(default=GroupTargetPayoutRequest()), user: Dict[str, Any] = Depends(get_current_user)):
+    user_roles = set(user.get("roles", []))
+    if user.get("primary_role"):
+        user_roles.add(user["primary_role"])
+    if "PRESIDENT" not in user_roles and "SUPER_ADMIN" not in user_roles and "TREASURER" not in user_roles and not user.get("is_super_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Chairman or Treasurer authorization required for group maturity payout.")
+    try:
+        return db.payout_matured_group_target(group_id=group_id, officer_id=user["id"], destination=payload.destination)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

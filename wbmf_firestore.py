@@ -35,6 +35,7 @@ from wbmf_firestore_treasury import FirestoreTreasuryMixin
 from wbmf_firestore_accounting import FirestoreAccountingMixin
 from wbmf_firestore_credit_reports import FirestoreCreditReportsMixin
 from wbmf_firestore_marketplace import FirestoreMarketplaceMixin
+from wbmf_firestore_group_targets import FirestoreGroupTargetsMixin
 
 logger = logging.getLogger("wealthbridge_firestore")
 
@@ -361,6 +362,7 @@ class WealthbridgeFirestoreDB(
     FirestoreAccountingMixin,
     FirestoreCreditReportsMixin,
     FirestoreMarketplaceMixin,
+    FirestoreGroupTargetsMixin,
 ):
     """Drop-in NoSQL repository preserving Wealthbridge cooperative invariants."""
 

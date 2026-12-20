@@ -10248,6 +10248,8 @@ async function handleCreateTargetSavingsSubmit(event) {
 
 async function loadMemberTargetSavings() {
   if (!currentUser || currentUser.is_admin_only) return;
+  if (typeof handleGroupTargetHashJoinLink === "function") handleGroupTargetHashJoinLink();
+  if (typeof loadMemberGroupTargets === "function") loadMemberGroupTargets();
   const container = document.getElementById("target-savings-container");
   if (!container) return;
 
@@ -10733,6 +10735,7 @@ async function handleWithdrawTargetSavingsSubmit(event) {
 }
 
 async function loadAdminTargetSavings() {
+  if (typeof loadAdminGroupTargets === "function") loadAdminGroupTargets();
   const catGrid = document.getElementById("admin-target-categories-grid");
   const tbody = document.getElementById("admin-target-ledgers-tbody");
   if (!catGrid && !tbody) return;
@@ -22250,4 +22253,591 @@ async function downloadMasterAccountingPack() {
   await downloadAuthenticatedFile(url, "Wealthbridge_Master_Accounting_Pack_" + today.replace(/-/g, "") + ".xlsx");
 }
 window.downloadMasterAccountingPack = downloadMasterAccountingPack;
+
+// =========================================================================
+// GROUP TARGET SAVINGS (5+ MEMBERS, CHAIRMAN APPROVAL, JOIN LINKS & EMAILS)
+// =========================================================================
+let _activeTargetsSubTab = "personal";
+let _groupInviteCandidatesCache = [];
+let _selectedGroupInviteIds = new Set();
+let _myGroupTargetsCache = [];
+let _openGroupTargetsCache = [];
+let _handledJoinCodeThisSession = null;
+
+function switchTargetsSubTab(tab) {
+  _activeTargetsSubTab = tab;
+  const panels = {
+    personal: document.getElementById("personal-targets-panel"),
+    group: document.getElementById("group-targets-panel"),
+    open: document.getElementById("open-groups-panel"),
+  };
+  const btns = {
+    personal: document.getElementById("tab-targets-personal"),
+    group: document.getElementById("tab-targets-group"),
+    open: document.getElementById("tab-targets-open"),
+  };
+  Object.keys(panels).forEach((k) => {
+    if (panels[k]) panels[k].classList.toggle("hidden", k !== tab);
+    if (btns[k]) {
+      if (k === tab) {
+        btns[k].classList.add("bg-white", "text-slate-900", "shadow-sm");
+        btns[k].classList.remove("text-slate-600");
+      } else {
+        btns[k].classList.remove("bg-white", "text-slate-900", "shadow-sm");
+        btns[k].classList.add("text-slate-600");
+      }
+    }
+  });
+  if (tab === "group") loadMemberGroupTargets();
+  if (tab === "open") loadOpenGroupTargets();
+}
+window.switchTargetsSubTab = switchTargetsSubTab;
+
+function refreshActiveTargetsTab() {
+  if (_activeTargetsSubTab === "group") return loadMemberGroupTargets();
+  if (_activeTargetsSubTab === "open") return loadOpenGroupTargets();
+  return loadMemberTargetSavings();
+}
+window.refreshActiveTargetsTab = refreshActiveTargetsTab;
+
+function toggleGroupBeneficiaryFields(mode) {
+  const el = document.getElementById("grp-beneficiary-fields");
+  if (el) el.classList.toggle("hidden", mode !== "DESIGNATED_BENEFICIARY");
+}
+window.toggleGroupBeneficiaryFields = toggleGroupBeneficiaryFields;
+
+async function openCreateGroupTargetModal() {
+  const modal = document.getElementById("modal-create-group-target");
+  if (!modal) return;
+  _selectedGroupInviteIds = new Set();
+  const countEl = document.getElementById("grp-selected-count");
+  if (countEl) countEl.textContent = "0";
+  const alertEl = document.getElementById("create-group-target-alert");
+  if (alertEl) alertEl.classList.add("hidden");
+  modal.classList.remove("hidden");
+
+  try {
+    const res = await fetch(`${API_BASE_URL}/group-target-savings/member-candidates`);
+    const json = await res.json();
+    _groupInviteCandidatesCache = Array.isArray(json.data) ? json.data : [];
+    renderGroupInviteCandidates(_groupInviteCandidatesCache);
+  } catch (err) {
+    const list = document.getElementById("grp-invite-candidates-list");
+    if (list) list.innerHTML = `<div class="col-span-full text-red-600 text-center py-3">Could not load members.</div>`;
+  }
+}
+window.openCreateGroupTargetModal = openCreateGroupTargetModal;
+
+function closeCreateGroupTargetModal() {
+  const modal = document.getElementById("modal-create-group-target");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeCreateGroupTargetModal = closeCreateGroupTargetModal;
+
+function filterGroupInviteCandidates(q) {
+  const query = String(q || "").trim().toLowerCase();
+  const filtered = !query
+    ? _groupInviteCandidatesCache
+    : _groupInviteCandidatesCache.filter((m) =>
+        `${m.full_name} ${m.member_code}`.toLowerCase().includes(query)
+      );
+  renderGroupInviteCandidates(filtered);
+}
+window.filterGroupInviteCandidates = filterGroupInviteCandidates;
+
+function renderGroupInviteCandidates(list) {
+  const container = document.getElementById("grp-invite-candidates-list");
+  if (!container) return;
+  if (!list.length) {
+    container.innerHTML = `<div class="col-span-full text-slate-400 text-center py-3">No matching cooperative members.</div>`;
+    return;
+  }
+  container.innerHTML = list
+    .map((m) => {
+      const checked = _selectedGroupInviteIds.has(Number(m.id)) ? "checked" : "";
+      return `<label class="flex items-center gap-2 p-2 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 cursor-pointer">
+        <input type="checkbox" ${checked} onchange="toggleGroupInviteCandidate(${Number(m.id)}, this.checked)" class="rounded text-indigo-600">
+        <span class="truncate font-semibold text-slate-800">${escapeHtml(m.full_name || "Member")}</span>
+        <span class="text-[10px] text-slate-400 ml-auto">${escapeHtml(m.member_code || "")}</span>
+      </label>`;
+    })
+    .join("");
+}
+
+function toggleGroupInviteCandidate(memberId, isChecked) {
+  if (isChecked) _selectedGroupInviteIds.add(Number(memberId));
+  else _selectedGroupInviteIds.delete(Number(memberId));
+  const countEl = document.getElementById("grp-selected-count");
+  if (countEl) countEl.textContent = String(_selectedGroupInviteIds.size);
+}
+window.toggleGroupInviteCandidate = toggleGroupInviteCandidate;
+
+async function handleCreateGroupTargetSubmit(event) {
+  event.preventDefault();
+  const alertEl = document.getElementById("create-group-target-alert");
+  const btn = document.getElementById("btn-submit-create-group-target");
+  const isOpen = Boolean(document.getElementById("grp-target-open-coop")?.checked);
+  const invitees = Array.from(_selectedGroupInviteIds);
+
+  if (!isOpen && invitees.length < 4) {
+    if (alertEl) {
+      alertEl.textContent = "Please select at least 4 co-members (5 total including you), or enable 'Open to Cooperative Members'.";
+      alertEl.className = "p-3 rounded-xl text-xs mb-3 bg-amber-50 text-amber-800 border border-amber-200";
+      alertEl.classList.remove("hidden");
+    }
+    return;
+  }
+
+  const pmode = document.getElementById("grp-target-payout-mode")?.value || "INDIVIDUAL_PRO_RATA";
+  const benDetails =
+    pmode === "DESIGNATED_BENEFICIARY"
+      ? {
+          bank_name: document.getElementById("grp-ben-bank")?.value || "",
+          account_number: document.getElementById("grp-ben-acct-no")?.value || "",
+          account_name: document.getElementById("grp-ben-acct-name")?.value || "",
+        }
+      : null;
+
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(`${API_BASE_URL}/group-target-savings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: document.getElementById("grp-target-title")?.value,
+        target_type: document.getElementById("grp-target-type")?.value || "OTHERS",
+        target_amount: Number(document.getElementById("grp-target-amount")?.value || 0),
+        maturity_date: document.getElementById("grp-target-maturity")?.value,
+        suggested_monthly_amount: Number(document.getElementById("grp-target-monthly")?.value || 0),
+        include_in_advice: Boolean(document.getElementById("grp-target-include-advice")?.checked),
+        payout_mode: pmode,
+        beneficiary_details: benDetails,
+        is_open_to_coop: isOpen,
+        invitee_member_ids: invitees,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to create Group Target Savings.");
+    closeCreateGroupTargetModal();
+    switchTargetsSubTab("group");
+    if (typeof showToast === "function") showToast("Group Target created & email/in-app invites sent!", "success");
+  } catch (err) {
+    if (alertEl) {
+      alertEl.textContent = err.message;
+      alertEl.className = "p-3 rounded-xl text-xs mb-3 bg-red-50 text-red-700 border border-red-200";
+      alertEl.classList.remove("hidden");
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.handleCreateGroupTargetSubmit = handleCreateGroupTargetSubmit;
+
+function _groupStatusBadge(status) {
+  const st = String(status || "").toUpperCase();
+  const map = {
+    FORMING: "bg-slate-100 text-slate-700 border-slate-200",
+    PENDING_ADMIN_APPROVAL: "bg-amber-100 text-amber-800 border-amber-200",
+    ACTIVE: "bg-emerald-100 text-emerald-800 border-emerald-200",
+    MATURED: "bg-blue-100 text-blue-800 border-blue-200",
+    COMPLETED: "bg-teal-100 text-teal-800 border-teal-200",
+    REJECTED: "bg-red-100 text-red-800 border-red-200",
+  };
+  const label = {
+    FORMING: "Forming (Needs 5 Members)",
+    PENDING_ADMIN_APPROVAL: "Pending Chairman Approval",
+    ACTIVE: "Active",
+    MATURED: "Matured",
+    COMPLETED: "Completed",
+    REJECTED: "Rejected",
+  };
+  return `<span class="px-2.5 py-0.5 rounded-full text-[10px] font-black border ${map[st] || map.FORMING}">${label[st] || st}</span>`;
+}
+
+async function loadMemberGroupTargets() {
+  const container = document.getElementById("group-targets-container");
+  if (!container || !currentUser || currentUser.is_admin_only) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/group-target-savings/mine`);
+    const json = await res.json();
+    _myGroupTargetsCache = Array.isArray(json.data) ? json.data : [];
+
+    const pendingInvites = _myGroupTargetsCache.filter((g) => g.my_membership?.status === "INVITED").length;
+    const badge = document.getElementById("group-invites-badge");
+    if (badge) {
+      badge.textContent = String(pendingInvites);
+      badge.classList.toggle("hidden", pendingInvites === 0);
+    }
+
+    if (!_myGroupTargetsCache.length) {
+      container.innerHTML = `<div class="col-span-full py-10 text-center text-slate-400 text-xs">You have not joined or created any Group Target Savings yet. Click <strong>Create Group Target</strong> or browse open groups.</div>`;
+      return;
+    }
+
+    container.innerHTML = _myGroupTargetsCache.map((g) => {
+      const pct = g.target_amount > 0 ? Math.min(100, Math.round((Number(g.current_balance || 0) / Number(g.target_amount)) * 100)) : 0;
+      const myStatus = g.my_membership?.status || "";
+      const myContrib = Number(g.my_membership?.contributed_amount || 0);
+      const pendingReqs = (g.members || []).filter((m) => m.status === "REQUESTED").length;
+      const inviteActions = myStatus === "INVITED"
+        ? `<div class="flex gap-2 pt-2">
+             <button type="button" onclick="respondGroupTargetInvite(${g.id}, true)" class="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold">Accept Invite</button>
+             <button type="button" onclick="respondGroupTargetInvite(${g.id}, false)" class="flex-1 py-2 rounded-xl border border-red-200 text-red-700 hover:bg-red-50 font-bold">Decline</button>
+           </div>`
+        : myStatus === "REQUESTED"
+        ? `<div class="text-[11px] font-bold text-amber-700 pt-2">⏳ Join request pending creator approval</div>`
+        : `<div class="flex flex-wrap gap-2 pt-2">
+             <button type="button" onclick="openGroupTargetDetailModal(${g.id})" class="flex-1 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">Manage / Deposit ${pendingReqs ? `(${pendingReqs} Req)` : ""}</button>
+             <button type="button" onclick="copyGroupJoinLink('${escapeHtml(g.invite_code)}')" class="px-3 py-2 rounded-xl border border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-bold">🔗 Copy Link</button>
+           </div>`;
+
+      return `<div class="p-5 rounded-2xl border border-slate-200 bg-white shadow-sm space-y-3 text-xs">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            ${_groupStatusBadge(g.status)}
+            <h4 class="font-black text-sm text-wmcNavy-950 mt-1.5">${escapeHtml(g.title)}</h4>
+            <p class="text-[11px] text-slate-500">By ${escapeHtml(g.creator_name || "Member")} • ${g.accepted_count || 1}/${g.min_members || 5} min members • Maturity ${escapeHtml(g.maturity_date || "-")}</p>
+          </div>
+          <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[10px]">${escapeHtml(g.invite_code)}</span>
+        </div>
+        <div class="space-y-1">
+          <div class="flex justify-between font-bold">
+            <span class="text-emerald-800">Group Saved: ₦${Number(g.current_balance || 0).toLocaleString()}</span>
+            <span class="text-slate-500">Goal: ₦${Number(g.target_amount || 0).toLocaleString()} (${pct}%)</span>
+          </div>
+          <div class="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div class="h-full bg-gradient-to-r from-indigo-500 to-emerald-500" style="width:${pct}%"></div>
+          </div>
+          <div class="text-[11px] text-slate-600">Your Contribution: <strong class="text-indigo-800">₦${myContrib.toLocaleString()}</strong></div>
+        </div>
+        ${inviteActions}
+      </div>`;
+    }).join("");
+  } catch (err) {
+    container.innerHTML = `<div class="col-span-full py-8 text-center text-red-500 text-xs">${escapeHtml(err.message)}</div>`;
+  }
+}
+window.loadMemberGroupTargets = loadMemberGroupTargets;
+
+async function loadOpenGroupTargets() {
+  const container = document.getElementById("open-groups-container");
+  if (!container) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/group-target-savings/open`);
+    const json = await res.json();
+    _openGroupTargetsCache = Array.isArray(json.data) ? json.data : [];
+    if (!_openGroupTargetsCache.length) {
+      container.innerHTML = `<div class="col-span-full py-10 text-center text-slate-400 text-xs">No open cooperative Group Targets available right now.</div>`;
+      return;
+    }
+    container.innerHTML = _openGroupTargetsCache.map((g) => {
+      const mySt = g.my_membership?.status;
+      const btn = mySt === "ACCEPTED"
+        ? `<button type="button" onclick="switchTargetsSubTab('group')" class="w-full py-2 rounded-xl bg-emerald-50 text-emerald-800 font-bold">Already a Member</button>`
+        : mySt === "REQUESTED"
+        ? `<button type="button" disabled class="w-full py-2 rounded-xl bg-amber-50 text-amber-800 font-bold">Request Pending</button>`
+        : `<button type="button" onclick="requestJoinOpenGroup(${g.id})" class="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold">Request to Join</button>`;
+      return `<div class="p-5 rounded-2xl border border-slate-200 bg-white shadow-sm space-y-3 text-xs">
+        <div class="flex items-start justify-between">
+          <div>
+            ${_groupStatusBadge(g.status)}
+            <h4 class="font-black text-sm text-wmcNavy-950 mt-1">${escapeHtml(g.title)}</h4>
+            <p class="text-[11px] text-slate-500">By ${escapeHtml(g.creator_name)} • ${g.accepted_count} members • Goal ₦${Number(g.target_amount || 0).toLocaleString()}</p>
+          </div>
+        </div>
+        ${btn}
+      </div>`;
+    }).join("");
+  } catch (err) {
+    container.innerHTML = `<div class="col-span-full py-8 text-center text-red-500 text-xs">${escapeHtml(err.message)}</div>`;
+  }
+}
+window.loadOpenGroupTargets = loadOpenGroupTargets;
+
+async function respondGroupTargetInvite(groupId, accept) {
+  try {
+    const res = await fetch(`${API_BASE_URL}/group-target-savings/${groupId}/respond`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accept }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not update invitation.");
+    await loadMemberGroupTargets();
+    if (typeof showToast === "function") showToast(accept ? "Joined Group Target!" : "Invitation declined.", "success");
+  } catch (err) {
+    alert(err.message);
+  }
+}
+window.respondGroupTargetInvite = respondGroupTargetInvite;
+
+async function requestJoinOpenGroup(groupId) {
+  try {
+    const res = await fetch(`${API_BASE_URL}/group-target-savings/${groupId}/join`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not send join request.");
+    await loadOpenGroupTargets();
+    if (typeof showToast === "function") showToast("Join request sent to group creator!", "success");
+  } catch (err) {
+    alert(err.message);
+  }
+}
+window.requestJoinOpenGroup = requestJoinOpenGroup;
+
+async function joinGroupTargetByCodeInput(explicitCode) {
+  const input = document.getElementById("join-group-code-input");
+  const code = (explicitCode || input?.value || "").trim().toUpperCase();
+  if (!code) return alert("Enter a group invite code first.");
+  try {
+    const res = await fetch(`${API_BASE_URL}/group-target-savings/join-by-code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite_code: code }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Invalid join code.");
+    if (input) input.value = "";
+    switchTargetsSubTab("group");
+    if (typeof showToast === "function") showToast("Successfully joined Group Target!", "success");
+  } catch (err) {
+    alert(err.message);
+  }
+}
+window.joinGroupTargetByCodeInput = joinGroupTargetByCodeInput;
+
+function handleGroupTargetHashJoinLink() {
+  const hash = window.location.hash || "";
+  const qIdx = hash.indexOf("?");
+  if (qIdx === -1) return;
+  const params = new URLSearchParams(hash.slice(qIdx + 1));
+  const code = (params.get("join") || "").trim().toUpperCase();
+  if (!code || _handledJoinCodeThisSession === code) return;
+  _handledJoinCodeThisSession = code;
+  if (confirm(`You opened a Group Target invite link (${code}). Join this Group Target Savings now?`)) {
+    joinGroupTargetByCodeInput(code);
+  }
+}
+window.handleGroupTargetHashJoinLink = handleGroupTargetHashJoinLink;
+
+function copyGroupJoinLink(inviteCode) {
+  const url = `${window.location.origin}/#/targets?join=${encodeURIComponent(inviteCode)}`;
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(url);
+    if (typeof showToast === "function") showToast(`Copied join link (${inviteCode})`, "success");
+    else alert(`Join link copied:\n${url}`);
+  } else {
+    prompt("Copy this Group Target join link:", url);
+  }
+}
+window.copyGroupJoinLink = copyGroupJoinLink;
+
+function openGroupTargetDetailModal(groupId) {
+  const g = _myGroupTargetsCache.find((x) => Number(x.id) === Number(groupId));
+  if (!g) return;
+  const modal = document.getElementById("modal-group-target-detail");
+  const titleEl = document.getElementById("grp-detail-title");
+  const metaEl = document.getElementById("grp-detail-meta");
+  const pillEl = document.getElementById("grp-detail-status-pill");
+  const bodyEl = document.getElementById("grp-detail-body");
+  if (!modal || !bodyEl) return;
+
+  if (titleEl) titleEl.textContent = g.title;
+  if (metaEl) metaEl.textContent = `Goal: ₦${Number(g.target_amount || 0).toLocaleString()} • Saved: ₦${Number(g.current_balance || 0).toLocaleString()} • Maturity: ${g.maturity_date} • Join Code: ${g.invite_code}`;
+  if (pillEl) pillEl.textContent = g.status;
+
+  const isCreator = Number(g.creator_member_id) === Number(currentUser?.id);
+  const canDeposit = g.status === "ACTIVE" || g.status === "MATURED";
+  const myContrib = Number(g.my_membership?.contributed_amount || 0);
+
+  const memberRows = (g.members || []).map((m) => {
+    const reqActions = isCreator && m.status === "REQUESTED"
+      ? `<button type="button" onclick="reviewGroupJoinRequest(${g.id}, ${m.member_id}, true)" class="px-2 py-0.5 rounded bg-emerald-600 text-white font-bold">Approve</button>
+         <button type="button" onclick="reviewGroupJoinRequest(${g.id}, ${m.member_id}, false)" class="px-2 py-0.5 rounded bg-red-600 text-white font-bold">Decline</button>`
+      : `<span class="font-bold text-slate-600">${escapeHtml(m.status)}</span>`;
+    return `<tr class="border-b border-slate-100">
+      <td class="py-2 pr-2 font-semibold text-slate-800">${escapeHtml(m.member_name)} ${m.role === "CREATOR" ? '<span class="text-[10px] text-indigo-600">(Creator)</span>' : ""}</td>
+      <td class="py-2 px-2">${reqActions}</td>
+      <td class="py-2 pl-2 text-right font-mono font-bold text-emerald-800">₦${Number(m.contributed_amount || 0).toLocaleString()}</td>
+    </tr>`;
+  }).join("");
+
+  bodyEl.innerHTML = `
+    <div class="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+      <button type="button" onclick="copyGroupJoinLink('${escapeHtml(g.invite_code)}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold">🔗 Copy Shareable Join Link</button>
+      ${canDeposit ? `
+        <input id="grp-deposit-amt-input" type="number" min="100" step="100" placeholder="Deposit ₦" class="px-3 py-1.5 rounded-lg border border-slate-300 w-32">
+        <button type="button" onclick="submitGroupTargetDeposit(${g.id})" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold">Deposit to Group</button>
+      ` : `<span class="text-amber-700 font-semibold">Deposits unlock once Chairman approves (${g.accepted_count || 1}/${g.min_members || 5} accepted).</span>`}
+      ${myContrib > 0 || g.my_membership?.status === "ACCEPTED" ? `
+        <button type="button" onclick="breakMyGroupTargetShare(${g.id}, ${myContrib}, ${Boolean(g.is_matured)})" class="ml-auto px-3 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-bold">${g.is_matured ? "Withdraw My Share" : "Exit Group (10% Penalty)"}</button>
+      ` : ""}
+    </div>
+    <div class="overflow-x-auto border border-slate-200 rounded-xl p-2">
+      <table class="w-full text-left">
+        <thead class="text-[10px] uppercase text-slate-400 border-b border-slate-200">
+          <tr><th class="py-1.5">Member</th><th class="py-1.5">Status</th><th class="py-1.5 text-right">Individual Contribution</th></tr>
+        </thead>
+        <tbody>${memberRows}</tbody>
+      </table>
+    </div>
+  `;
+  modal.classList.remove("hidden");
+}
+window.openGroupTargetDetailModal = openGroupTargetDetailModal;
+
+function closeGroupTargetDetailModal() {
+  const modal = document.getElementById("modal-group-target-detail");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeGroupTargetDetailModal = closeGroupTargetDetailModal;
+
+async function reviewGroupJoinRequest(groupId, targetMemberId, accept) {
+  try {
+    const res = await fetch(`${API_BASE_URL}/group-target-savings/${groupId}/requests/${targetMemberId}/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accept }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not review request.");
+    await loadMemberGroupTargets();
+    openGroupTargetDetailModal(groupId);
+  } catch (err) {
+    alert(err.message);
+  }
+}
+window.reviewGroupJoinRequest = reviewGroupJoinRequest;
+
+async function submitGroupTargetDeposit(groupId) {
+  const amt = Number(document.getElementById("grp-deposit-amt-input")?.value || 0);
+  if (amt <= 0) return alert("Enter a valid deposit amount.");
+  try {
+    const res = await fetch(`${API_BASE_URL}/group-target-savings/${groupId}/deposit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amount: amt, payment_method: "POLARIS_BANK_TRANSFER" }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Deposit failed.");
+    await loadMemberGroupTargets();
+    openGroupTargetDetailModal(groupId);
+    if (typeof showToast === "function") showToast(`Deposited ₦${amt.toLocaleString()} to group target!`, "success");
+  } catch (err) {
+    alert(err.message);
+  }
+}
+window.submitGroupTargetDeposit = submitGroupTargetDeposit;
+
+async function breakMyGroupTargetShare(groupId, myContrib, isMatured) {
+  const msg = isMatured
+    ? `Withdraw your ₦${Number(myContrib).toLocaleString()} share to Regular Savings?`
+    : `Exit this Group Target early? A 10% early-break penalty applies to your share (₦${Number(myContrib).toLocaleString()}) only; net proceeds move to your Regular Savings.`;
+  if (!confirm(msg)) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/group-target-savings/${groupId}/break`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ destination: "SAVINGS" }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not exit group target.");
+    closeGroupTargetDetailModal();
+    await loadMemberGroupTargets();
+    if (typeof showToast === "function") showToast(`Exited group. Net payout: ₦${Number(data.net_payout || 0).toLocaleString()}`, "success");
+  } catch (err) {
+    alert(err.message);
+  }
+}
+window.breakMyGroupTargetShare = breakMyGroupTargetShare;
+
+async function loadAdminGroupTargets() {
+  const tbody = document.getElementById("admin-group-targets-tbody");
+  const badge = document.getElementById("exec-group-pending-badge");
+  if (!tbody) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/admin/group-target-savings`);
+    const json = await res.json();
+    const groups = Array.isArray(json.data) ? json.data : [];
+    const pendingCount = groups.filter((g) => g.status === "PENDING_ADMIN_APPROVAL").length;
+    if (badge) {
+      badge.textContent = `${pendingCount} Pending`;
+      badge.classList.toggle("hidden", pendingCount === 0);
+    }
+    if (!groups.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="p-4 text-center text-slate-400">No Group Target Savings proposals yet.</td></tr>`;
+      return;
+    }
+    const roles = new Set([...(currentUser?.roles || []), currentUser?.primary_role].filter(Boolean));
+    const isChairman = roles.has("PRESIDENT") || roles.has("SUPER_ADMIN") || Boolean(currentUser?.is_super_admin);
+
+    tbody.innerHTML = groups.map((g) => {
+      let actionHtml = `<span class="text-slate-400">—</span>`;
+      if (g.status === "PENDING_ADMIN_APPROVAL") {
+        actionHtml = isChairman
+          ? `<div class="flex gap-1.5">
+               <button type="button" onclick="adminReviewGroupTarget(${g.id}, true)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">Approve</button>
+               <button type="button" onclick="adminReviewGroupTarget(${g.id}, false)" class="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold">Reject</button>
+             </div>`
+          : `<span class="text-[10px] text-amber-700 font-bold">Chairman Only</span>`;
+      } else if (g.status === "MATURED" && isChairman) {
+        actionHtml = `<button type="button" onclick="adminPayoutGroupTarget(${g.id})" class="px-2.5 py-1 rounded-lg bg-blue-600 text-white font-bold">Disburse Payout</button>`;
+      }
+      return `<tr>
+        <td class="p-3"><div class="font-bold text-slate-800">${escapeHtml(g.title)}</div><div class="text-[10px] text-slate-500">By ${escapeHtml(g.creator_name || "")} (${escapeHtml(g.invite_code)})</div></td>
+        <td class="p-3 font-bold">${g.accepted_count || 1} / ${g.min_members || 5}</td>
+        <td class="p-3"><div class="font-mono font-bold text-emerald-800">₦${Number(g.current_balance || 0).toLocaleString()}</div><div class="text-[10px] text-slate-400">of ₦${Number(g.target_amount || 0).toLocaleString()}</div></td>
+        <td class="p-3 text-[11px]">${escapeHtml(g.payout_mode || "INDIVIDUAL_PRO_RATA")}</td>
+        <td class="p-3 font-mono">${escapeHtml(g.maturity_date || "-")}</td>
+        <td class="p-3">${_groupStatusBadge(g.status)}</td>
+        <td class="p-3">${actionHtml}</td>
+      </tr>`;
+    }).join("");
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="7" class="p-4 text-center text-red-500">${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+window.loadAdminGroupTargets = loadAdminGroupTargets;
+
+async function adminReviewGroupTarget(groupId, approve) {
+  let reason = "";
+  if (!approve) {
+    reason = prompt("Enter reason for rejecting this Group Target Savings:") || "";
+  }
+  try {
+    const res = await fetch(`${API_BASE_URL}/admin/group-target-savings/${groupId}/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ approve, reason }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Review failed.");
+    await loadAdminGroupTargets();
+    if (typeof showToast === "function") showToast(approve ? "Group Target approved & activated!" : "Group Target rejected.", "success");
+  } catch (err) {
+    alert(err.message);
+  }
+}
+window.adminReviewGroupTarget = adminReviewGroupTarget;
+
+async function adminPayoutGroupTarget(groupId) {
+  if (!confirm("Disburse matured Group Target funds according to its payout mode?")) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/admin/group-target-savings/${groupId}/payout`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ destination: "SAVINGS" }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Payout failed.");
+    await loadAdminGroupTargets();
+    if (typeof showToast === "function") showToast(`Disbursed ₦${Number(data.total_disbursed || 0).toLocaleString()}`, "success");
+  } catch (err) {
+    alert(err.message);
+  }
+}
+window.adminPayoutGroupTarget = adminPayoutGroupTarget;
 
