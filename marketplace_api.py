@@ -93,6 +93,165 @@ def _one(db, query: str, params: tuple = ()) -> Optional[Dict[str, Any]]:
     return rows[0] if rows else None
 
 
+def _mp_post_gl_firestore(
+    db,
+    source_reference: str,
+    narration: str,
+    lines: List[Dict[str, Any]],
+    seller_id: Any = None,
+    seller_credit_ngn: float = 0.0,
+    tx_ref: Optional[str] = None,
+    officer_id: Any = None,
+) -> Dict[str, Any]:
+    """Firestore equivalent of Marketplace GL posting + seller savings settlement."""
+    existing = [
+        j for j in db.fs.query_eq("journal_entries", "source_reference", source_reference, limit=5)
+        if str(j.get("status") or "").upper() == "POSTED"
+    ]
+    if existing:
+        return {"status": "ALREADY_POSTED", "journal_entry_id": existing[0].get("id")}
+
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    today_str = now_iso[:10]
+    norm_lines: List[Dict[str, Any]] = []
+    dr_kobo = 0
+    cr_kobo = 0
+    for ln in lines:
+        amt_f = round(float(ln.get("amount") or 0.0), 2)
+        amt_k = int(round(amt_f * 100))
+        etype = str(ln.get("line_type") or ln.get("entry_type") or "DEBIT").upper()
+        if etype == "DEBIT":
+            dr_kobo += amt_k
+        else:
+            cr_kobo += amt_k
+        norm_lines.append({
+            "account_code": str(ln["account_code"]),
+            "entry_type": etype,
+            "line_type": etype,
+            "amount_kobo": amt_k,
+            "amount": amt_f,
+            "memo": ln.get("memo") or narration,
+        })
+
+    je_id = db.fs.next_seq("journal_entries")
+    je_ref = f"JE-MP-{today_str.replace('-', '')}-{je_id:05d}"
+    db.fs.set_doc("journal_entries", str(je_id), {
+        "id": je_id,
+        "entry_ref": je_ref,
+        "entry_date": today_str,
+        "source_module": "MARKETPLACE_SETTLEMENT",
+        "source_reference": source_reference,
+        "description": narration,
+        "narration": narration,
+        "status": "POSTED",
+        "total_debit_kobo": dr_kobo,
+        "total_credit_kobo": cr_kobo,
+        "lines": norm_lines,
+        "created_by": officer_id,
+        "approved_by": officer_id,
+        "created_at": now_iso,
+    })
+
+    if seller_id is not None and float(seller_credit_ngn or 0.0) > 0:
+        sid = str(seller_id)
+        cred_kobo = int(round(float(seller_credit_ngn) * 100))
+        sav = db.fs.get_doc("savings_accounts", sid) or {"member_id": int(seller_id) if str(seller_id).isdigit() else seller_id, "total_balance_kobo": 0, "encumbered_balance_kobo": 0}
+        new_kobo = int(sav.get("total_balance_kobo") or int(round(float(sav.get("total_balance") or 0) * 100))) + cred_kobo
+        sav["total_balance_kobo"] = new_kobo
+        sav["total_balance"] = round(new_kobo / 100.0, 2)
+        sav["updated_at"] = now_iso
+        db.fs.set_doc("savings_accounts", sid, sav)
+
+        tid = db.fs.next_seq("transactions")
+        db.fs.set_doc("transactions", str(tid), {
+            "id": tid,
+            "transaction_ref": tx_ref or f"TXN-MPS-{tid:05d}",
+            "member_id": int(seller_id) if str(seller_id).isdigit() else seller_id,
+            "transaction_type": "CREDIT",
+            "ledger_category": "MARKETPLACE_SETTLEMENT",
+            "amount_kobo": cred_kobo,
+            "amount": round(cred_kobo / 100.0, 2),
+            "payment_method": "INTERNAL_SET_OFF",
+            "channel_reference": source_reference,
+            "narration": narration[:255],
+            "status": "VERIFIED",
+            "transaction_date": today_str,
+            "created_at": now_iso,
+        })
+    return {"status": "POSTED", "journal_entry_id": je_id, "entry_ref": je_ref}
+
+
+def _mp_reverse_gl_firestore(
+    db,
+    source_reference: str,
+    narration: str,
+    seller_id: Any = None,
+    seller_debit_ngn: float = 0.0,
+    tx_ref: Optional[str] = None,
+    officer_id: Any = None,
+) -> Dict[str, Any]:
+    """Firestore equivalent of Marketplace GL reversal + seller savings debit."""
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    today_str = now_iso[:10]
+    originals = [
+        j for j in db.fs.query_eq("journal_entries", "source_reference", source_reference, limit=5)
+        if str(j.get("status") or "").upper() == "POSTED"
+    ]
+    rev_id = None
+    for orig in originals:
+        rev_lines = []
+        for ln in (orig.get("lines") or []):
+            cur_type = str(ln.get("entry_type") or ln.get("line_type") or "DEBIT").upper()
+            opp = "CREDIT" if cur_type == "DEBIT" else "DEBIT"
+            rev_lines.append({**ln, "entry_type": opp, "line_type": opp})
+        rev_id = db.fs.next_seq("journal_entries")
+        db.fs.set_doc("journal_entries", str(rev_id), {
+            "id": rev_id,
+            "entry_ref": f"JE-MP-REV-{rev_id:05d}",
+            "entry_date": today_str,
+            "source_module": "MARKETPLACE_SETTLEMENT",
+            "source_reference": f"REV-{source_reference}",
+            "description": narration,
+            "narration": narration,
+            "status": "POSTED",
+            "total_debit_kobo": int(orig.get("total_credit_kobo") or 0),
+            "total_credit_kobo": int(orig.get("total_debit_kobo") or 0),
+            "lines": rev_lines,
+            "created_by": officer_id,
+            "approved_by": officer_id,
+            "created_at": now_iso,
+        })
+        db.fs.set_doc("journal_entries", str(orig["id"]), {**orig, "status": "REVERSED", "updated_at": now_iso})
+
+    if seller_id is not None and float(seller_debit_ngn or 0.0) > 0:
+        sid = str(seller_id)
+        deb_kobo = int(round(float(seller_debit_ngn) * 100))
+        sav = db.fs.get_doc("savings_accounts", sid) or {"member_id": int(seller_id) if str(seller_id).isdigit() else seller_id, "total_balance_kobo": 0, "encumbered_balance_kobo": 0}
+        new_kobo = max(0, int(sav.get("total_balance_kobo") or int(round(float(sav.get("total_balance") or 0) * 100))) - deb_kobo)
+        sav["total_balance_kobo"] = new_kobo
+        sav["total_balance"] = round(new_kobo / 100.0, 2)
+        sav["updated_at"] = now_iso
+        db.fs.set_doc("savings_accounts", sid, sav)
+
+        tid = db.fs.next_seq("transactions")
+        db.fs.set_doc("transactions", str(tid), {
+            "id": tid,
+            "transaction_ref": tx_ref or f"TXN-MPS-REV-{tid:05d}",
+            "member_id": int(seller_id) if str(seller_id).isdigit() else seller_id,
+            "transaction_type": "DEBIT",
+            "ledger_category": "MARKETPLACE_SETTLEMENT",
+            "amount_kobo": deb_kobo,
+            "amount": round(deb_kobo / 100.0, 2),
+            "payment_method": "INTERNAL_SET_OFF",
+            "channel_reference": source_reference,
+            "narration": narration[:255],
+            "status": "VERIFIED",
+            "transaction_date": today_str,
+            "created_at": now_iso,
+        })
+    return {"status": "REVERSED", "journal_entry_id": rev_id}
+
+
 def _write(db, query: str, params: tuple = ()) -> Optional[int]:
     """
     Execute a write statement and return the inserted row id (when available).
@@ -3506,7 +3665,21 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         fin_amt = _money(order.get("financing_amount") or 0)
         cash_amt = _money(order.get("deposit_amount") or 0) if fin_amt > 0 else _money(order.get("total_amount") or 0)
         pay_ref_gl = f"MP-PAY-{order.get('order_reference')}"
-        if cash_amt > 0 and not _one(db, "SELECT id FROM journal_entries WHERE source_reference=%s AND status='POSTED' LIMIT 1", (pay_ref_gl,)):
+        if cash_amt > 0 and _is_firestore(db):
+            try:
+                _mp_post_gl_firestore(
+                    db,
+                    source_reference=pay_ref_gl,
+                    narration=f"Marketplace buyer payment confirmed ({order.get('order_reference')})",
+                    lines=[
+                        {"account_code": "1010", "line_type": "DEBIT", "amount": cash_amt, "memo": f"Buyer cash inflow ({order.get('order_reference')})"},
+                        {"account_code": MARKETPLACE_CLEARING_GL, "line_type": "CREDIT", "amount": cash_amt, "memo": f"Marketplace Clearing funded ({order.get('order_reference')})"},
+                    ],
+                    officer_id=user.get("id"),
+                )
+            except Exception as gl_err:
+                logger.warning(f"[MARKETPLACE] Firestore GL 1010/1050 post failed for order {order_id}: {gl_err}")
+        elif cash_amt > 0 and not _one(db, "SELECT id FROM journal_entries WHERE source_reference=%s AND status='POSTED' LIMIT 1", (pay_ref_gl,)):
             conn_gl = db.get_connection()
             cur_gl = conn_gl.cursor(dictionary=True)
             try:
@@ -3733,20 +3906,33 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         Cr 2010 Member Regular Savings      (seller net proceeds)
         Cr 4090 Marketplace Commission Income (commission)
         """
+        lines = [
+            {"account_code": MARKETPLACE_CLEARING_GL, "line_type": "DEBIT",
+             "amount": amounts["gross"],
+             "memo": f"Marketplace sale {order.get('order_reference')} — clearing"},
+            {"account_code": SELLER_LEDGER_GL, "line_type": "CREDIT",
+             "amount": amounts["net"],
+             "memo": f"Seller proceeds for {order.get('order_reference')}"},
+            {"account_code": MARKETPLACE_COMMISSION_GL, "line_type": "CREDIT",
+             "amount": amounts["commission"],
+             "memo": f"Marketplace commission for {order.get('order_reference')}"},
+        ]
+        if _is_firestore(db):
+            je = _mp_post_gl_firestore(
+                db,
+                source_reference=settlement["settlement_reference"],
+                narration=f"Seller settlement for marketplace sale {order.get('order_reference')}",
+                lines=lines,
+                seller_id=settlement.get("seller_member_id"),
+                seller_credit_ngn=float(amounts["net"] or 0),
+                tx_ref=f"TXN-MPS-{settlement['id']}",
+                officer_id=officer_id,
+            )
+            return {"journal_entry_id": je.get("journal_entry_id")}
+
         conn = db.get_connection()
         cur = conn.cursor(dictionary=True)
         try:
-            lines = [
-                {"account_code": MARKETPLACE_CLEARING_GL, "line_type": "DEBIT",
-                 "amount": amounts["gross"],
-                 "memo": f"Marketplace sale {order.get('order_reference')} — clearing"},
-                {"account_code": SELLER_LEDGER_GL, "line_type": "CREDIT",
-                 "amount": amounts["net"],
-                 "memo": f"Seller proceeds for {order.get('order_reference')}"},
-                {"account_code": MARKETPLACE_COMMISSION_GL, "line_type": "CREDIT",
-                 "amount": amounts["commission"],
-                 "memo": f"Marketplace commission for {order.get('order_reference')}"},
-            ]
             je = db._post_journal_entry_with_cursor(
                 cursor=cur,
                 entry_date=datetime.date.today(),
@@ -3923,6 +4109,18 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         officer_id = user.get("id")
         net = _money(settlement.get("net_amount"))
         seller_id = settlement.get("seller_member_id")
+        if _is_firestore(db):
+            je_rev = _mp_reverse_gl_firestore(
+                db,
+                source_reference=settlement["settlement_reference"],
+                narration=f"Reversal of marketplace settlement {settlement['settlement_reference']}",
+                seller_id=seller_id,
+                seller_debit_ngn=float(net or 0),
+                tx_ref=f"TXN-MPS-REV-{settlement['id']}",
+                officer_id=officer_id,
+            )
+            db.mp_settle_action(settlement_id, "REVERSED", reason or "Reversed")
+            return {"status": "SUCCESS", "settlement_status": "REVERSED", "journal_entry_id": je_rev.get("journal_entry_id")}
         conn = db.get_connection()
         cur = conn.cursor(dictionary=True)
         try:
@@ -4439,7 +4637,25 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
         payable_amt = _money(row.get("payable_amount") or row.get("approved_amount") or row.get("requested_amount") or 0)
         comm_amt = _money(row.get("commission_amount") or 0)
         clearing_amt = max(Decimal("0.00"), payable_amt - comm_amt)
-        if payable_amt > 0 and not _one(db, "SELECT id FROM journal_entries WHERE source_reference=%s AND status='POSTED' LIMIT 1", (ext_pay_ref,)):
+        if payable_amt > 0 and _is_firestore(db):
+            try:
+                ext_lines = [
+                    {"account_code": "1010", "line_type": "DEBIT", "amount": payable_amt, "memo": f"External request payment ({row.get('request_reference')})"},
+                ]
+                if clearing_amt > 0:
+                    ext_lines.append({"account_code": MARKETPLACE_CLEARING_GL, "line_type": "CREDIT", "amount": clearing_amt, "memo": f"External procurement clearing ({row.get('request_reference')})"})
+                if comm_amt > 0:
+                    ext_lines.append({"account_code": MARKETPLACE_COMMISSION_GL, "line_type": "CREDIT", "amount": comm_amt, "memo": f"External procurement commission ({row.get('request_reference')})"})
+                _mp_post_gl_firestore(
+                    db,
+                    source_reference=ext_pay_ref,
+                    narration=f"External marketplace payment confirmed ({row.get('request_reference')})",
+                    lines=ext_lines,
+                    officer_id=user.get("id"),
+                )
+            except Exception as gl_err:
+                logger.warning(f"[MARKETPLACE] Firestore External GL post failed for request {request_id}: {gl_err}")
+        elif payable_amt > 0 and not _one(db, "SELECT id FROM journal_entries WHERE source_reference=%s AND status='POSTED' LIMIT 1", (ext_pay_ref,)):
             conn_ext = db.get_connection()
             cur_ext = conn_ext.cursor(dictionary=True)
             try:
@@ -4709,7 +4925,17 @@ def build_marketplace_router(db, get_current_user: Callable) -> APIRouter:
             (note, request_id),
         )
         ext_pay_ref = f"MP-EXT-PAY-{row.get('request_reference')}"
-        if _one(db, "SELECT id FROM journal_entries WHERE source_reference=%s AND status='POSTED' LIMIT 1", (ext_pay_ref,)):
+        if _is_firestore(db):
+            try:
+                _mp_reverse_gl_firestore(
+                    db,
+                    source_reference=ext_pay_ref,
+                    narration=f"Refund reversal for external request {row.get('request_reference')}",
+                    officer_id=user.get("id"),
+                )
+            except Exception as gl_err:
+                logger.warning(f"[MARKETPLACE] Firestore External refund GL reversal failed for request {request_id}: {gl_err}")
+        elif _one(db, "SELECT id FROM journal_entries WHERE source_reference=%s AND status='POSTED' LIMIT 1", (ext_pay_ref,)):
             conn_ref = db.get_connection()
             cur_ref = conn_ref.cursor(dictionary=True)
             try:
