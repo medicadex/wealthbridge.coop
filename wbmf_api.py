@@ -1864,12 +1864,14 @@ def admin_update_member_biodata(member_id: int, payload: AdminUpdateBiodataReque
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/admin/members/{member_id}/reset-password")
-def admin_reset_member_password(member_id: int, user: Dict[str, Any] = Depends(require_permission("manage_members"))):
+def admin_reset_member_password(member_id: int, request: Request, user: Dict[str, Any] = Depends(require_permission("manage_members"))):
     """Resets a member's access password to the official default and revokes all active sessions."""
     try:
-        result = db.admin_reset_member_password(member_id, user["id"])
-        # Revoke every active session for the member across both session stores.
-        _revoke_sessions_for(member_id)
+        result = db.admin_reset_member_password(member_id, reset_by=user["id"])
+        # Revoke every active session for the member across both session stores (keep caller's current token if self-resetting).
+        auth_hdr = request.headers.get("authorization", "")
+        caller_token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else None
+        _revoke_sessions_for(member_id, keep_token=caller_token if str(user.get("id")) == str(member_id) else None)
         return result
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
