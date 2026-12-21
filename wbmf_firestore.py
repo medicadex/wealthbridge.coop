@@ -393,8 +393,18 @@ class WealthbridgeFirestoreDB(
         uname = (username or os.getenv("ADMIN_USERNAME") or "admin").strip().lower()
         if self.fs.query_eq("admin_users", "username", uname, limit=1):
             return
+        # No hardcoded credential fallback: the password must come from an explicit
+        # argument or the ADMIN_PASSWORD environment variable. If neither is set the
+        # admin is NOT created, rather than falling back to a well-known password.
+        pw = password or os.getenv("ADMIN_PASSWORD")
+        if not pw:
+            logger.error(
+                "[RBAC] ADMIN_PASSWORD is not set (and no password was supplied). "
+                "Refusing to create the super admin with a default credential. Set "
+                "ADMIN_PASSWORD in the environment and restart to provision it."
+            )
+            return
         aid = self.fs.next_seq("admin_users")
-        pw = password or os.getenv("ADMIN_PASSWORD") or "Pass123*"
         self.fs.set_doc("admin_users", str(aid), {
             "id": aid,
             "username": uname,

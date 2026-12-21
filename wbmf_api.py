@@ -21,7 +21,10 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 )
 logger = logging.getLogger('wealthbridge_api')
-DEFAULT_INITIAL_PASSWORD = 'Wealthbridge@2026'
+# No hardcoded credential fallback: the member initial password is the operator-
+# configured SEED_INITIAL_PASSWORD when set, otherwise the DB layer generates a
+# strong random value per provisioning.
+DEFAULT_INITIAL_PASSWORD = os.getenv('SEED_INITIAL_PASSWORD')
 import time
 import shutil
 import csv
@@ -706,7 +709,7 @@ class RegistrationRequest(BaseModel):
     last_name: str = Field(..., min_length=2, description="Last Name")
     other_names: Optional[str] = Field(default=None, description="Other Names / Middle Name")
     email: str = Field(..., min_length=5, description="Official or Personal Email Address")
-    password: Optional[str] = Field(default="Wealthbridge@2026", description="Account Password")
+    password: Optional[str] = Field(default=None, description="Account Password (optional; a secure initial password is issued if omitted)")
     phone: str = Field(..., min_length=7, description="Active WhatsApp / Phone Number")
     gender: Optional[str] = Field(default="MALE", description="Gender (MALE or FEMALE)")
     residential_address: str = Field(..., min_length=2, description="Residential Address in Lagos State")
@@ -1561,8 +1564,6 @@ def register_member(payload: RegistrationRequest):
     """
     try:
         data = payload.dict()
-        if not data.get("password") or not str(data.get("password")).strip():
-            data["password"] = "Wealthbridge@2026"
         result = db.register_new_member(data)
         _emit_notification(
             "EXCO",
@@ -1586,8 +1587,8 @@ def register_member(payload: RegistrationRequest):
             )
         except Exception:
             pass
-        pwd = result.get("default_password") or data["password"]
-        is_custom_pw = bool(data.get("password") and data["password"] not in ("Wealthbridge@2026", "Pass123*", DEFAULT_INITIAL_PASSWORD))
+        pwd = result.get("default_password")
+        is_custom_pw = bool(data.get("password") and str(data.get("password")).strip() and data["password"] not in ("Pass123*", DEFAULT_INITIAL_PASSWORD))
         if is_custom_pw:
             resp_msg = f"Registration successful! Member Code {result['member_code']} assigned. You may now sign in with your chosen password."
         else:
@@ -1725,7 +1726,7 @@ async def bulk_import_members_csv(
     """
     Bulk enrolls cooperators from verified CSV data:
     - Auto-generates sequential WMC-YYYY-XXX member codes.
-    - Sets default initial password (Wealthbridge@2026).
+    - Sets the configured/issued initial password (never a static default).
     - Provisions tripartite accounts (Savings, Shares, Welfare).
     - Allocates initial opening balances if provided.
     - Records forensic audit trail.

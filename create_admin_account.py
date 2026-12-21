@@ -5,7 +5,7 @@ DEVELOPER ADMIN ACCOUNT CREATOR (create_admin_account.py)
 -----------------------------------------------------------------------------
 Creates the Developer Admin Account:
   Username: admin
-  Password: Pass123*
+  Password: supplied via ADMIN_PASSWORD (no hardcoded default)
   RBAC Role: SUPER_ADMIN & TECHNOLOGY_SYSTEMS_LEAD (Full Platform Clearance)
 
 Official Invariant Email: wealthbridge.coopsociety@gmail.com
@@ -27,14 +27,19 @@ DB_USER = os.getenv("DB_USER", "root")
 DB_PASSWORD = os.getenv("DB_PASSWORD")
 DB_NAME = os.getenv("DB_NAME", "wbmf")
 
-ADMIN_USERNAME = "admin"
-ADMIN_PASSWORD = "Pass123*"
-FOUNDER_PASSWORD = "Wealthbridge@2026"
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
+# No hardcoded credential fallback: require operator-provided secrets.
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
+FOUNDER_PASSWORD = os.getenv("SEED_INITIAL_PASSWORD")
 
 def setup_admin():
     print("=" * 60)
     print("WEALTHBRIDGE COOPERATIVE: DEVELOPER ADMIN SETUP")
     print("=" * 60)
+    if not ADMIN_PASSWORD:
+        raise SystemExit("Refusing to create the admin with a default password. Set ADMIN_PASSWORD.")
+    if not FOUNDER_PASSWORD:
+        raise SystemExit("Refusing to reset founding members with a default password. Set SEED_INITIAL_PASSWORD.")
 
     admin_hash = wbmf_db.hash_password(ADMIN_PASSWORD)
     founder_hash = wbmf_db.hash_password(FOUNDER_PASSWORD)

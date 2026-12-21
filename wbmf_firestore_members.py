@@ -7,9 +7,21 @@ registration payments, and admin/RBAC role management.
 """
 import csv
 import io
+import os
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+
+
+def _initial_credential() -> str:
+    """Returns the initial password for a newly provisioned member/admin.
+
+    Uses the operator-configured SEED_INITIAL_PASSWORD when set; otherwise a
+    strong random password is generated so that no well-known, shared static
+    default ever exists. Callers surface the value in the API response and force
+    a change on first sign-in.
+    """
+    return os.getenv("SEED_INITIAL_PASSWORD") or secrets.token_urlsafe(12)
 
 
 class FirestoreMembersMixin:
@@ -32,7 +44,7 @@ class FirestoreMembersMixin:
         mid = self.fs.next_seq("members")
         year = datetime.now(timezone.utc).year
         mcode = str(payload.get("member_code") or f"WMC-{year}-{mid:03d}").upper()
-        pw = payload.get("password") or "Wealthbridge@2026"
+        pw = payload.get("password") or _initial_credential()
         now_iso = self._now_iso()
 
         doc = {
@@ -69,7 +81,7 @@ class FirestoreMembersMixin:
         self.fs.set_doc("savings_accounts", str(mid), {"member_id": mid, "total_balance_kobo": 0, "total_balance": 0.0, "encumbered_balance_kobo": 0, "encumbered_balance": 0.0})
         self.fs.set_doc("share_accounts", str(mid), {"member_id": mid, "units_held": 0, "paid_up_amount_kobo": 0, "paid_up_amount": 0.0, "is_minimum_met": False, "benefits_qualified": False})
         self.fs.set_doc("welfare_accounts", str(mid), {"member_id": mid, "total_contributed_kobo": 0, "total_contributed": 0.0})
-        return {"status": "success", "member_id": mid, "member_code": mcode, "data": self._safe_member(doc)}
+        return {"status": "success", "member_id": mid, "member_code": mcode, "default_password": pw, "data": self._safe_member(doc)}
 
     def get_pending_members(self) -> List[Dict[str, Any]]:
         rows = self.fs.query_eq("members", "status", "PENDING_KYC", limit=200)
@@ -200,12 +212,13 @@ class FirestoreMembersMixin:
         m.update(patch)
         return {"status": "success", "data": self._safe_member(m)}
 
-    def admin_reset_member_password(self, member_id: int, new_password: str = "Wealthbridge@2026", **kwargs) -> Dict[str, Any]:
+    def admin_reset_member_password(self, member_id: int, new_password: str = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
         if not m:
             raise ValueError("Member not found.")
+        new_password = new_password or _initial_credential()
         self.fs.set_doc("members", str(member_id), {"password_hash": self._hash_password(new_password), "must_change_password": True, "updated_at": self._now_iso()})
-        return {"status": "success", "message": "Password reset to temporary credential; member must change on next login."}
+        return {"status": "success", "default_password": new_password, "message": "Password reset to temporary credential; member must change on next login."}
 
     def admin_get_member_full(self, member_id: int, viewer_roles: Optional[List[str]] = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
@@ -215,14 +228,26 @@ class FirestoreMembersMixin:
         return {**self._safe_member(m), "statement": stmt}
 
     def bulk_import_members(self, cooperator_rows: List[Dict[str, Any]], admin_id: Any = None) -> Dict[str, Any]:
-        imported, skipped = 0, []
+        imported, skipped, issued = 0, [], []
         for row in cooperator_rows or []:
             try:
-                self.admin_add_member(row)
+                res = self.admin_add_member(row)
                 imported += 1
+                if res.get("default_password"):
+                    issued.append({
+                        "email": row.get("email"),
+                        "member_code": res.get("member_code"),
+                        "default_password": res.get("default_password"),
+                    })
             except Exception as exc:
                 skipped.append({"email": row.get("email"), "reason": str(exc)})
-        return {"status": "success", "imported_count": imported, "skipped_count": len(skipped), "skipped": skipped}
+        return {
+            "status": "success",
+            "imported_count": imported,
+            "skipped_count": len(skipped),
+            "skipped": skipped,
+            "issued_credentials": issued,
+        }
 
     def export_members_directory_csv(self) -> str:
         members = self.list_members()
@@ -405,10 +430,11 @@ class FirestoreMembersMixin:
         return {"status": "success", "data": doc}
 
     # ── Admin Users & RBAC Roles ──────────────────────────────────────────
-    def create_admin_user(self, creator_admin_id: Any = None, username: str = "", email: str = "", full_name: str = "", role: str = "ADMIN", password: str = "Wealthbridge@2026", linked_member_id: Optional[int] = None, extra_permissions: Optional[List[str]] = None, permissions: Optional[List[str]] = None, created_by: Any = None, **kwargs) -> Dict[str, Any]:
+    def create_admin_user(self, creator_admin_id: Any = None, username: str = "", email: str = "", full_name: str = "", role: str = "ADMIN", password: str = None, linked_member_id: Optional[int] = None, extra_permissions: Optional[List[str]] = None, permissions: Optional[List[str]] = None, created_by: Any = None, **kwargs) -> Dict[str, Any]:
         uname = username.strip().lower()
         if self.fs.query_eq("admin_users", "username", uname, limit=1):
             raise ValueError(f"Username '{uname}' already exists.")
+        password = password or _initial_credential()
         aid = self.fs.next_seq("admin_users")
         doc = {
             "id": aid,
@@ -425,7 +451,7 @@ class FirestoreMembersMixin:
             "created_at": self._now_iso(),
         }
         self.fs.set_doc("admin_users", str(aid), doc)
-        return {"status": "success", "data": {k: v for k, v in doc.items() if k != "password_hash"}}
+        return {"status": "success", "default_password": password, "data": {k: v for k, v in doc.items() if k != "password_hash"}}
 
     def update_admin_user(self, admin_id: int, updates: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
         patch = {**(updates or {}), **kwargs}
@@ -439,10 +465,11 @@ class FirestoreMembersMixin:
         self.fs.set_doc("admin_users", str(tid), {"is_active": False, "updated_at": self._now_iso()})
         return {"status": "success"}
 
-    def reset_admin_password(self, actor_admin_id: Any = None, target_admin_id: Any = None, new_password: str = "Wealthbridge@2026", admin_id: Any = None, **kwargs) -> Dict[str, Any]:
+    def reset_admin_password(self, actor_admin_id: Any = None, target_admin_id: Any = None, new_password: str = None, admin_id: Any = None, **kwargs) -> Dict[str, Any]:
         tid = target_admin_id if target_admin_id is not None else (admin_id if admin_id is not None else actor_admin_id)
+        new_password = new_password or _initial_credential()
         self.fs.set_doc("admin_users", str(tid), {"password_hash": self._hash_password(new_password), "must_change_password": True})
-        return {"status": "success"}
+        return {"status": "success", "default_password": new_password}
 
     def link_member_to_admin(self, admin_id: int, member_code_or_id: Any = None, member_password: str = "", member_id: Optional[int] = None, **kwargs) -> Dict[str, Any]:
         mid = member_id if member_id is not None else member_code_or_id

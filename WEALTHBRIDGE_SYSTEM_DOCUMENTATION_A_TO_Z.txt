@@ -2026,14 +2026,119 @@ SAFEGUARDS OBSERVED
 - All changes are traceable (git) and independently re-verified in-process;
   throwaway harnesses were deleted after use.
 
-OPEN ITEMS (NOT YET REMEDIATED — PENDING OWNER DECISION)
---------------------------------------------------------
-- CRITICAL #2: default admin password `Pass123*` (and default member password
-  `Wealthbridge@2026`) hardcoded as fallbacks (`wbmf_db.py`). NOT yet changed —
-  it would alter first-run provisioning and needs an explicit decision.
+OPEN ITEMS
+----------
+- CRITICAL #2 (hardcoded default admin password `Pass123*` and default member
+  password `Wealthbridge@2026` fallbacks): **REMEDIATED** — see SECTION 30 below.
 - MEDIUM findings remain open: `PRESIDENT` role bypass (god mode);
   `TECHNOLOGY_SYSTEMS_LEAD` auto-granted all roles; legacy static password salt;
   60-second permission cache delaying revocation; `/api/config` reachable
   without authentication.
+================================================================================
+
+
+SECTION 30: SECURITY AUDIT — CRITICAL #2 REMEDIATION (NO HARDCODED CREDENTIALS)
+================================================================================
+Owner decision: "Remediate remaining CRITICAL #2" — remove the hardcoded default
+super-admin password (`Pass123*`) and default member password
+(`Wealthbridge@2026`) fallbacks, and force env-configured secrets for first-run
+provisioning. Constraint: do NOT weaken auth, expose secrets, or break working
+functionality; every change is documented here and re-verified.
+
+DESIGN (fail-closed provisioning)
+---------------------------------
+1. Super admin: the initial password is taken ONLY from the `ADMIN_PASSWORD`
+   environment variable (or an explicitly supplied `--password`). If it is not
+   set, provisioning REFUSES to create the admin (logs an error) instead of
+   falling back to a well-known default.
+2. New members (register / admin-create / bulk import): the initial password is
+   the operator-configured `SEED_INITIAL_PASSWORD` when set; otherwise a strong
+   random password is generated per member (`secrets.token_urlsafe(12)`). No
+   static shared default ever exists. The issued password is returned in the API
+   response and surfaced to the creating officer, and `must_change_password=True`
+   forces a change on first sign-in.
+3. Frontend never injects a default password: leaving the registration password
+   blank sends no password, so the backend issues a secure one and returns it as
+   `default_password`.
+
+FILES CHANGED
+-------------
+Backend (runtime = Firestore):
+- `wbmf_firestore.py` — `ensure_super_admin_exists`: requires `ADMIN_PASSWORD`;
+  if unset it logs `[RBAC] ADMIN_PASSWORD is not set ...` and returns WITHOUT
+  creating the admin (no default credential).
+- `wbmf_firestore_members.py` — new module helper `_initial_credential()` =
+  `os.getenv("SEED_INITIAL_PASSWORD") or secrets.token_urlsafe(12)`; used by
+  `register_new_member`, `admin_reset_member_password`, `create_admin_user`,
+  `reset_admin_password`. Each returns the issued password (`default_password`);
+  `bulk_import_members` returns `issued_credentials` (email/member_code/
+  default_password per member).
+- `wbmf_api.py` — `DEFAULT_INITIAL_PASSWORD = os.getenv('SEED_INITIAL_PASSWORD')`
+  (was `'Wealthbridge@2026'`); `RegistrationRequest.password` is now optional;
+  `register_member` no longer injects a default password, reads the issued
+  `default_password`, and returns it.
+
+Backend (legacy SQL path, sandbox only):
+- `wbmf_db.py` — `DEFAULT_INITIAL_PASSWORD = os.getenv("SEED_INITIAL_PASSWORD")`
+  (no literal fallback) plus an `_initial_member_password()` helper;
+  `ensure_super_admin_exists` requires `ADMIN_PASSWORD` and refuses creation when
+  unset; `admin_reset_member_password`, member create, `bulk_import_members` and
+  `main()` issue a configured/random password (bulk import returns
+  `initial_password`).
+
+First-run seeding scripts:
+- `seed_super_admin.py` / `create_admin_account.py` / `setup_pure_admin.py` —
+  passwords read from `ADMIN_PASSWORD` / `SEED_INITIAL_PASSWORD`; each raises
+  `SystemExit` with guidance if the required secret is unset (no default).
+- `migrate_payment_advice.py` and `migrations/migrate_payment_advice.py` —
+  `DB_PASSWORD` no longer defaults to `Pass123*`; the migration refuses to run
+  without the env var.
+
+Frontend:
+- `app.js` (served) and `_app_head.js` (scratch copy) — removed the hardcoded
+  default password in `quickLoginAs` (a dead helper; now requires an explicit
+  password); registration no longer falls back to `"Wealthbridge@2026"`
+  (`const password = rawPass || null`); the initial password now comes from the
+  backend `default_password`; the reset-password button tooltip text corrected.
+
+Configuration / deployment:
+- `.env.example` — added `SESSION_SECRET`, and a FIRST-RUN PROVISIONING
+  CREDENTIALS block (`ADMIN_PASSWORD`, `SEED_INITIAL_PASSWORD`) with comments.
+- `render.staging.yaml` — added `SESSION_SECRET`, `ADMIN_PASSWORD`,
+  `SEED_INITIAL_PASSWORD` (all `sync: false`) to the Authentication envVars.
+
+PRODUCTION SESSION-KEY REQUIREMENT (verified)
+---------------------------------------------
+`_EPHEMERAL_SESSION_SECRET = secrets.token_hex(32)` is generated once at process
+start; `_session_signing_key()` uses `SESSION_SECRET`/`SECRET_KEY`, else the
+ephemeral key. Therefore if `SESSION_SECRET` is UNSET on the host (e.g. Render),
+EVERY restart invalidates all session tokens and logs users out. Set a long
+random `SESSION_SECRET` in the host environment group (documented in
+`.env.example` and `render.staging.yaml`).
+
+VERIFICATION
+------------
+- `python -m py_compile` on all changed Python files: PASS (exit 0).
+- `node --check app.js` and `node --check _app_head.js`: PASS (exit 0).
+- Credential scan across `.py`/`.js`: no hardcoded admin/member password
+  fallbacks remain in runtime code. The only remaining references are (a) the
+  intentional "is this a known default → force change" detection tuples in
+  `wbmf_db.py` / `wbmf_firestore.py` / `wbmf_api.py` (they flag defaults, they do
+  not source them) and (b) test fixtures.
+
+SAFEGUARDS
+----------
+- No financial formula, business rule, or settlement logic changed.
+- Auth was NOT weakened; provisioning now FAILS CLOSED (missing secret ⇒ no
+  account, with a clear error) rather than issuing a guessable password.
+- Secrets are read only from the environment; no secret is written to logs or
+  responses other than the one-time issued member credential returned to the
+  creating officer (consistent with prior behaviour).
+
+REMAINING OPEN ITEMS
+--------------------
+- MEDIUM findings unchanged (see OPEN ITEMS above): `PRESIDENT` god-mode bypass;
+  `TECHNOLOGY_SYSTEMS_LEAD` auto-granted all roles; legacy static password salt;
+  60-second permission cache; unauthenticated `/api/config`.
 ================================================================================
 

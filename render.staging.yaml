@@ -55,6 +55,15 @@ services:
         value: HS256
       - key: ACCESS_TOKEN_EXPIRE_MINUTES
         value: "60"
+      # Session-token signing key. If unset, the server uses an ephemeral key and
+      # logs every user out on each restart. Supply a long random value here.
+      - key: SESSION_SECRET
+        sync: false
+      # First-run credentials (no hardcoded defaults in code).
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SEED_INITIAL_PASSWORD
+        sync: false
 
       # ── App identity ────────────────────────────────────────────────────
       - key: COOP_NAME

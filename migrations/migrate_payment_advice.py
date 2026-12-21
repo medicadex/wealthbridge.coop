@@ -19,10 +19,12 @@ load_dotenv(override=True)
 DB_HOST = os.getenv("DB_HOST", "127.0.0.1")
 DB_PORT = int(os.getenv("DB_PORT", "3306"))
 DB_USER = os.getenv("DB_USER", "root")
-DB_PASSWORD = os.getenv("DB_PASSWORD", "Pass123*")
+DB_PASSWORD = os.getenv("DB_PASSWORD")
 DB_NAME = os.getenv("DB_NAME", "wbmf")
 
 def run_migration():
+    if not DB_PASSWORD:
+        raise SystemExit("Refusing to run: set the DB_PASSWORD environment variable (no hardcoded default).")
     print(f"Connecting to MySQL database '{DB_NAME}' on {DB_HOST}:{DB_PORT}...")
     conn = mysql.connector.connect(
         host=DB_HOST,
