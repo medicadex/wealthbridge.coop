@@ -2228,3 +2228,71 @@ SAFEGUARDS
 - Delivery status is now truthful (no false "emailed" claims).
 ================================================================================
 
+
+================================================================================
+SECTION 32: EMAIL PORTAL URL CORRECTION & PER-MEMBER RANDOM PASSWORDS
+================================================================================
+REPORTED ISSUE
+--------------
+The credential email sent after an admin password reset pointed members to
+`https://wealthbridge-coop.onrender.com`, but the main live website is
+`https://wealthbridge-app.onrender.com`. The same email also showed the temporary
+password `Wealthbridge@2026` — the old, well-known shared default that SECTION 30
+had removed — so every reset reused one publicly-known password.
+
+ROOT CAUSE
+----------
+1. Wrong portal host. `email_service.py` reads `PORTAL_URL` from the environment
+   but its fallback default was the retired host
+   `https://wealthbridge-coop.onrender.com`. `PORTAL_URL` was not set, so the
+   wrong host was embedded in every email body and CTA link.
+2. Shared password. Member/admin provisioning read the operator-configured
+   `SEED_INITIAL_PASSWORD` (`= "Wealthbridge@2026"` in `.env`) as the issued
+   password, so `_initial_credential()` returned that single static value for
+   every account instead of a per-member random value.
+
+FIXES APPLIED
+-------------
+- `email_service.py` — `PORTAL_URL` fallback corrected to
+  `https://wealthbridge-app.onrender.com` (still overridable via the `PORTAL_URL`
+  env var; `OFFICIAL_EMAIL` unchanged).
+- `wbmf_firestore_members.py` — `_initial_credential()` now ALWAYS returns a
+  strong random value (`secrets.token_urlsafe(12)`); it no longer reads
+  `SEED_INITIAL_PASSWORD`. Applies to member registration, admin password reset,
+  admin creation, and admin password reset.
+- `wbmf_db.py` — `_initial_member_password()` mirrors the behaviour (always
+  random); `DEFAULT_INITIAL_PASSWORD` retained for legacy default-detection only.
+- `wbmf_api.py` — comment corrected; `DEFAULT_INITIAL_PASSWORD` is now used only
+  for legacy default-password detection in `register_member`.
+- `.env` — corrected `PAYSTACK_CALLBACK_URL` / `PAYSTACK_WEBHOOK_URL` to
+  `wealthbridge-app.onrender.com` (Squad/GTCO callback + webhook).
+- `create_admin_account.py` — unchanged; it still uses `SEED_INITIAL_PASSWORD`
+  for founding-admin seeding (and refuses to run if unset).
+
+BEHAVIOUR AFTER FIX
+-------------------
+- Every reset/registration issues a UNIQUE random temporary password, emailed to
+  the member (when email is configured) and shown to the admin in the modal;
+  `must_change_password` is set.
+- `SEED_INITIAL_PASSWORD` no longer affects member provisioning; it is reserved
+  for the founding-admin bootstrap script.
+
+DEPLOYMENT NOTE
+---------------
+The corrected `email_service.py` default takes effect on the next deploy of the
+live service. If the live Render service sets a `PORTAL_URL` env var, update it to
+`https://wealthbridge-app.onrender.com` (or remove it to use the corrected
+default). Also align any `PAYSTACK_CALLBACK_URL` / `PAYSTACK_WEBHOOK_URL` Render
+env vars with the app host.
+
+VERIFICATION
+------------
+- `python -m py_compile email_service.py wbmf_firestore_members.py wbmf_db.py
+  wbmf_api.py`: PASS.
+
+SAFEGUARDS
+----------
+- No financial formula, business rule, or settlement logic changed.
+- Auth not weakened; per-member randomness strengthens credential hygiene.
+================================================================================
+

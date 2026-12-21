@@ -21,9 +21,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 )
 logger = logging.getLogger('wealthbridge_api')
-# No hardcoded credential fallback: the member initial password is the operator-
-# configured SEED_INITIAL_PASSWORD when set, otherwise the DB layer generates a
-# strong random value per provisioning.
+# Retained for legacy default-password detection only (see register_member). The
+# member initial password is ALWAYS a strong random value minted by the DB layer.
 DEFAULT_INITIAL_PASSWORD = os.getenv('SEED_INITIAL_PASSWORD')
 import time
 import shutil

@@ -14,14 +14,14 @@ from typing import Any, Dict, List, Optional
 
 
 def _initial_credential() -> str:
-    """Returns the initial password for a newly provisioned member/admin.
+    """Returns a fresh per-entity temporary password for a member/admin.
 
-    Uses the operator-configured SEED_INITIAL_PASSWORD when set; otherwise a
-    strong random password is generated so that no well-known, shared static
-    default ever exists. Callers surface the value in the API response and force
-    a change on first sign-in.
+    Always a strong random value so that no two accounts ever share a static,
+    well-known default (e.g. the old shared 'Wealthbridge@2026'). Callers surface
+    the value in the API response / credential email and force a change on first
+    sign-in.
     """
-    return os.getenv("SEED_INITIAL_PASSWORD") or secrets.token_urlsafe(12)
+    return secrets.token_urlsafe(12)
 
 
 class FirestoreMembersMixin:

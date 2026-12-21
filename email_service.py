@@ -35,7 +35,7 @@ logger = logging.getLogger("wealthbridge_email")
 
 OFFICIAL_EMAIL = os.getenv("OFFICIAL_EMAIL", "wealthbridge.coopsociety@gmail.com").strip() or "wealthbridge.coopsociety@gmail.com"
 SOCIETY_NAME = os.getenv("SOCIETY_NAME", "Wealthbridge Multipurpose Cooperative Society Limited").strip()
-PORTAL_URL = os.getenv("PORTAL_URL", "https://wealthbridge-coop.onrender.com").strip()
+PORTAL_URL = os.getenv("PORTAL_URL", "https://wealthbridge-app.onrender.com").strip()
 
 EMAIL_SETTINGS_KEY = "EMAIL_NOTIFICATION_SETTINGS"
 DEFAULT_EMAIL_CATEGORIES: Dict[str, bool] = {

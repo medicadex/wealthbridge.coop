@@ -47,21 +47,21 @@ logger = logging.getLogger("wealthbridge_db")
 # CRYPTOGRAPHIC PASSWORD HASHING (PBKDF2-HMAC-SHA256)
 # -----------------------------------------------------------------------------
 DEFAULT_SALT = os.getenv("AUTH_SALT", "wealthbridge_coop_pbkdf2_salt_2026")
-# No hardcoded credential fallback: the member initial password is the operator-
-# configured SEED_INITIAL_PASSWORD when set, otherwise a strong random value is
-# generated per provisioning (see _initial_member_password()).
+# No hardcoded credential fallback: member provisioning always mints a strong,
+# random per-member password (see _initial_member_password()). Kept for legacy
+# default-password detection only.
 DEFAULT_INITIAL_PASSWORD = os.getenv("SEED_INITIAL_PASSWORD")
 
 
 def _initial_member_password() -> str:
-    """Returns the password assigned to a newly provisioned member.
+    """Returns a fresh per-member temporary password.
 
-    Uses the operator-configured SEED_INITIAL_PASSWORD when set; otherwise it
-    generates a strong random password so that no well-known, shared static
-    default ever exists. The creating officer receives the value from the API
-    response and the member must change it on first sign-in.
+    Always a strong random value so that no two members ever share a static,
+    well-known default (e.g. the old shared 'Wealthbridge@2026'). The creating
+    officer receives the value from the API response and the member must change
+    it on first sign-in.
     """
-    return DEFAULT_INITIAL_PASSWORD or secrets.token_urlsafe(12)
+    return secrets.token_urlsafe(12)
 
 def mask_pii_identifier(val: Optional[str]) -> Optional[str]:
     """Masks sensitive PII (BVN, NIN) according to NDPA 2023 guidelines (e.g. 222*****890)."""
