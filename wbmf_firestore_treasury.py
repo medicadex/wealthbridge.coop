@@ -291,7 +291,13 @@ class FirestoreTreasuryMixin:
             admin_levy = round(base_a + prior["admin_levy"], 2)
             target_savings = round(base_t + prior["target_savings"], 2)
             shares = round((pref_sav * 0.10 + 499) // 500 * 500, 2)
-            reg_fee = 0.0 if m.get("registration_fee_paid") else 3000.0
+            reg_fee = 0.0
+            if not m.get("registration_fee_paid"):
+                try:
+                    cfg = self.get_system_config() if hasattr(self, "get_system_config") else {}
+                    reg_fee = float((cfg or {}).get("REGISTRATION_FEE") or 2000.0) + float((cfg or {}).get("PASSBOOK_FEE") or 1000.0)
+                except Exception:
+                    reg_fee = 3000.0
 
         total = round(pref_sav + welfare + admin_levy + target_savings + shares + reg_fee, 2)
         doc = {
