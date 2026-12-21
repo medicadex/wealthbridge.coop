@@ -219,7 +219,6 @@ function formatApiErrorMessage(detail, fallback = "An unexpected error occurred.
 
   // Detect and translate internal database/network errors into cooperative friendly language
   const technicalKeywords = [
-    "pooler.supabase",
     "could not translate host",
     "name or service not known",
     "connection to server",
@@ -11295,6 +11294,7 @@ async function handleSquadPaymentSubmit(event) {
           if (pkRes.ok) {
             const pkData = await pkRes.json();
             squadKey = pkData.public_key || "";
+            if (squadKey) window.appConfig = Object.assign({}, window.appConfig || {}, { squad_public_key: squadKey });
           }
         } catch (pkErr) {
           console.warn("Could not fetch Squad public key:", pkErr);
@@ -11407,7 +11407,12 @@ function SquadPay(options = {}) {
 
   const squadKey = (options && options.key)
     || (window.appConfig && window.appConfig.squad_public_key)
-    || "sandbox_pk_cf923d803400b5fc734105f22bad087f2209b10ef359";
+    || "";
+
+  if (!squadKey) {
+    alert("Payment gateway public key is not loaded yet. Please refresh and try again.");
+    return null;
+  }
 
   const customerName = (options && options.customer_name)
     || (typeof currentUser !== "undefined" && currentUser ? `${currentUser.first_name || ''} ${currentUser.last_name || ''}`.trim() : "")
@@ -20193,7 +20198,7 @@ async function handleRegistrationReceiptUploadSubmit(e) {
 }
 window.handleRegistrationReceiptUploadSubmit = handleRegistrationReceiptUploadSubmit;
 
-function launchSquadRegistrationPayment() {
+async function launchSquadRegistrationPayment() {
   if (!currentUser) return;
 
   const email = currentUser.email;
@@ -20201,15 +20206,35 @@ function launchSquadRegistrationPayment() {
   const amountKobo = Math.round(totalAmount * 100);
   const txRef = `WMC_REG_${currentUser.member_code}_${Date.now()}`;
 
-  // Check if Squad widget is loaded
-  if (typeof Squad === "undefined" && typeof SquadWidget === "undefined") {
+  const SquadCtor = (typeof window.squad !== "undefined" && window.squad)
+    || (typeof Squad !== "undefined" && Squad)
+    || (typeof SquadWidget !== "undefined" && SquadWidget)
+    || null;
+
+  if (!SquadCtor) {
     alert("Online Payment Gateway is initializing or offline. Please use the Polaris Bank transfer option and upload your receipt.");
     openUploadRegistrationReceiptModal();
     return;
   }
 
+  let squadKey = (window.appConfig && window.appConfig.squad_public_key) || "";
+  if (!squadKey) {
+    try {
+      const pkRes = await fetch(`${API_BASE_URL}/squad/public-key`);
+      if (pkRes.ok) {
+        const pkData = await pkRes.json();
+        squadKey = pkData.public_key || "";
+        if (squadKey) window.appConfig = Object.assign({}, window.appConfig || {}, { squad_public_key: squadKey });
+      }
+    } catch (_) {}
+  }
+  if (!squadKey) {
+    alert("Could not load GTSquad merchant key. Please refresh or use Polaris Bank transfer.");
+    return;
+  }
+
   try {
-    const squadInstance = new Squad({
+    const squadInstance = new SquadCtor({
       onClose: () => {
         console.log("Squad widget closed.");
       },
@@ -20242,7 +20267,7 @@ function launchSquadRegistrationPayment() {
           hydrateOnboardingStatusCard();
         }
       },
-      key: "test_pk_sample_key_wmc", // Standard Squad Public Key parameter
+      key: squadKey,
       email: email,
       amount: amountKobo,
       currency_code: "NGN",

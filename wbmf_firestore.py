@@ -763,13 +763,126 @@ class WealthbridgeFirestoreDB(
         self.fs.set_doc("members", str(member_id), {"password_hash": hash_password(new_password), "must_change_password": False})
         return {"status": "success", "message": "Member password updated."}
 
+    def _get_member_label_map(self) -> Dict[int, Dict[str, Any]]:
+        now = time.time()
+        cache = getattr(self, "_member_label_cache", None)
+        if cache and (now - cache.get("ts", 0)) < 120:
+            return cache["data"]
+        members: List[Dict[str, Any]] = []
+        try:
+            r = requests.post(
+                f"{self.fs.docs_url}:runQuery",
+                headers=self.fs._headers(),
+                json={
+                    "structuredQuery": {
+                        "from": [{"collectionId": "members"}],
+                        "select": {
+                            "fields": [
+                                {"fieldPath": "id"},
+                                {"fieldPath": "full_name"},
+                                {"fieldPath": "first_name"},
+                                {"fieldPath": "last_name"},
+                                {"fieldPath": "member_code"},
+                            ]
+                        },
+                        "limit": 500,
+                    }
+                },
+                timeout=15,
+            )
+            if r.status_code == 200:
+                for item in r.json():
+                    if "document" in item:
+                        from wbmf_firestore import _decode_fields
+                        members.append(_decode_fields(item["document"].get("fields", {})))
+        except Exception:
+            members = []
+        member_map: Dict[int, Dict[str, Any]] = {}
+        for m in members:
+            try:
+                mid = int(m.get("id") or 0)
+            except Exception:
+                continue
+            fname = str(m.get("full_name") or "").strip() or f"{m.get('first_name') or ''} {m.get('last_name') or ''}".strip()
+            member_map[mid] = {
+                "member_name": fname or str(m.get("member_code") or f"Member #{mid}"),
+                "member_code": str(m.get("member_code") or f"ID-{mid}"),
+            }
+        if member_map:
+            self._member_label_cache = {"ts": now, "data": member_map}
+        return member_map
+
     def get_recent_transactions(self, limit: int = 15, consolidated: bool = False, search: Optional[str] = None) -> List[Dict[str, Any]]:
         txns = self.fs.list_collection("transactions", page_size=500)
+        member_map = self._get_member_label_map()
+
+        enriched: List[Dict[str, Any]] = []
+        for t in txns:
+            row = dict(t)
+            try:
+                mid = int(row.get("member_id") or 0)
+            except Exception:
+                mid = 0
+            minfo = member_map.get(mid) or {}
+            if not row.get("member_name"):
+                row["member_name"] = minfo.get("member_name") or (f"Member #{mid}" if mid else "Society")
+            if not row.get("member_code"):
+                row["member_code"] = minfo.get("member_code") or (f"ID-{mid}" if mid else "-")
+            enriched.append(row)
+
         if search and search.strip():
             q = search.strip().lower()
-            txns = [t for t in txns if q in str(t.get("transaction_ref", "")).lower() or q in str(t.get("narration", "")).lower()]
-        txns.sort(key=lambda x: (str(x.get("created_at", "")), int(x.get("id") or 0)), reverse=True)
-        return txns[:limit]
+            enriched = [
+                t for t in enriched
+                if q in str(t.get("transaction_ref", "")).lower()
+                or q in str(t.get("channel_reference", "")).lower()
+                or q in str(t.get("narration", "")).lower()
+                or q in str(t.get("member_name", "")).lower()
+                or q in str(t.get("member_code", "")).lower()
+            ]
+
+        enriched.sort(key=lambda x: (str(x.get("created_at", "")), int(x.get("id") or 0)), reverse=True)
+        if not consolidated:
+            return enriched[:limit]
+
+        grouped: Dict[str, Dict[str, Any]] = {}
+        order: List[str] = []
+        for t in enriched:
+            mid = int(t.get("member_id") or 0)
+            ttype = str(t.get("transaction_type") or "CREDIT").upper()
+            cref = str(t.get("channel_reference") or "").strip()
+            tref = str(t.get("transaction_ref") or "").strip()
+            if not cref or cref == tref or cref.startswith("TXN-"):
+                batch_ts = str(t.get("created_at") or t.get("transaction_date") or "")[:19]
+                gkey = f"BATCH|{mid}|{ttype}|{batch_ts}"
+            else:
+                gkey = f"REF|{mid}|{ttype}|{cref}"
+
+            amt_kobo = int(t.get("amount_kobo") or naira_to_kobo(t.get("amount") or 0.0))
+            cat = str(t.get("ledger_category") or "SAVINGS").upper()
+            if gkey not in grouped:
+                grouped[gkey] = {
+                    **t,
+                    "group_key": gkey,
+                    "channel_reference": cref if (cref and not cref.startswith("TXN-")) else (tref or gkey),
+                    "amount_kobo": 0,
+                    "amount": 0.0,
+                    "distributions": [],
+                    "child_transaction_ids": [],
+                }
+                order.append(gkey)
+            grp = grouped[gkey]
+            grp["amount_kobo"] += amt_kobo
+            grp["amount"] = kobo_to_naira(grp["amount_kobo"])
+            grp["child_transaction_ids"].append(t.get("id"))
+            grp["distributions"].append({
+                "id": t.get("id"),
+                "transaction_ref": tref,
+                "category": cat,
+                "amount": kobo_to_naira(amt_kobo),
+            })
+
+        return [grouped[k] for k in order[:limit]]
 
     def log_manual_bank_payment(
         self,
@@ -833,9 +946,39 @@ class WealthbridgeFirestoreDB(
     def get_inward_upload_queue(self) -> List[Dict[str, Any]]:
         rows = self.fs.query_eq("manual_bank_payments", "status", "PENDING_RECONCILIATION", limit=200)
         rows.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
+        seen_keys = set()
         for r in rows:
             r["raw_status"] = r.get("status")
             r["status"] = "UPLOADED"
+            if not r.get("receipt_url") and r.get("receipt_file_path"):
+                r["receipt_url"] = r.get("receipt_file_path")
+            seen_keys.add((int(r.get("member_id") or 0), str(r.get("payment_reference") or "").strip().upper()))
+
+        reg_members = self.fs.query_eq("members", "registration_verification_status", "RECEIPT_UPLOADED", limit=100)
+        for m in reg_members:
+            mid = int(m.get("id") or 0)
+            ref = str(m.get("registration_payment_reference") or f"REG-{m.get('member_code') or mid}").strip()
+            if (mid, ref.upper()) in seen_keys:
+                continue
+            fname = str(m.get("full_name") or "").strip() or f"{m.get('first_name') or ''} {m.get('last_name') or ''}".strip()
+            rows.append({
+                "id": -mid,
+                "linked_payment_id": None,
+                "is_registration_upload": True,
+                "member_id": mid,
+                "member_code": m.get("member_code") or f"WMC-{mid}",
+                "member_name": fname or f"Member #{mid}",
+                "phone": m.get("phone"),
+                "amount": 3000.0,
+                "payment_date": str(m.get("updated_at") or m.get("created_at") or "")[:10],
+                "bank_name": "Polaris Bank Limited (Registration)",
+                "payment_reference": ref,
+                "narration": "Statutory Registration & Passbook Onboarding Fee",
+                "receipt_url": m.get("registration_receipt_url"),
+                "status": "UPLOADED",
+                "raw_status": "RECEIPT_UPLOADED",
+                "created_at": m.get("updated_at") or m.get("created_at") or "",
+            })
         return rows
 
     def process_simplified_remittance(
@@ -1000,6 +1143,15 @@ class WealthbridgeFirestoreDB(
                     wlf["total_contributed"] = kobo_to_naira(wlf["total_contributed_kobo"])
                     wlf["cumulative_contributions"] = wlf["total_contributed"]
                     wlf["last_updated"] = now_iso
+                elif cat == "REGISTRATION_FEE":
+                    m_reg = self.fs.get_doc("members", str(member_id), transaction=tx)
+                    if m_reg:
+                        m_reg["registration_fee_paid"] = True
+                        m_reg["registration_verification_status"] = "CONFIRMED"
+                        m_reg["registration_verified_by"] = officer_id
+                        m_reg["registration_paid_at"] = now_iso
+                        m_reg["updated_at"] = now_iso
+                        writes.append({"update": {"name": self.fs.doc_path("members", str(member_id)), "fields": _encode_fields(m_reg)}})
 
                 gl_lines.append({
                     "account_code": gl_credit_map.get(cat, "2040"),
@@ -1038,7 +1190,7 @@ class WealthbridgeFirestoreDB(
             }
             writes.append({"update": {"name": self.fs.doc_path("journal_entries", str(je_id)), "fields": _encode_fields(je_doc)}})
 
-            if linked_payment_id:
+            if linked_payment_id and int(linked_payment_id) > 0:
                 pmt = self.fs.get_doc("manual_bank_payments", str(linked_payment_id), transaction=tx)
                 if pmt:
                     pmt["status"] = "VERIFIED"
