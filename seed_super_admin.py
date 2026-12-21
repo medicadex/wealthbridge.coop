@@ -35,7 +35,9 @@ load_dotenv(override=True)
 import wbmf_db
 
 DEFAULT_ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
-DEFAULT_ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "Pass123*")
+# No hardcoded credential fallback: the super admin password must be supplied via
+# --password or the ADMIN_PASSWORD environment variable.
+DEFAULT_ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
 DEFAULT_ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@wealthbridge.ng")
 DEFAULT_ADMIN_FULLNAME = os.getenv("ADMIN_FULLNAME", "System Super Administrator")
 
@@ -49,6 +51,11 @@ def seed_super_admin(
     print("=" * 70)
     print("  WEALTHBRIDGE COOPERATIVE - BACKEND SUPER ADMIN SEEDER")
     print("=" * 70)
+    if not password:
+        raise SystemExit(
+            "Refusing to seed the super admin with a default/well-known password. "
+            "Pass --password or set the ADMIN_PASSWORD environment variable."
+        )
     DBClass = getattr(wbmf_db, "WBMFDB", getattr(wbmf_db, "WealthbridgeDB", None))
     db = DBClass()
     

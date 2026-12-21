@@ -1587,11 +1587,12 @@ async function handleLoginSubmit(e) {
   }
 }
 
-function quickLoginAs(memberCode, password = "Wealthbridge@2026") {
+function quickLoginAs(memberCode, password) {
+  // No embedded default credential: callers must pass the password explicitly.
   const idInput = document.getElementById("login-identifier");
   const passInput = document.getElementById("login-password");
   if (idInput) idInput.value = memberCode;
-  if (passInput) passInput.value = password;
+  if (passInput) passInput.value = password || "";
   handleLoginSubmit(new Event("submit"));
 }
 
@@ -2733,7 +2734,7 @@ function renderMembersManagementTable(list) {
               <span>✏️</span>
               <span class="hidden sm:inline">Edit</span>
             </button>
-            <button type="button" onclick="openAdminResetPasswordModal(${m.id}, '${escapeAttr(m.member_code)}', '${escapeAttr(m.full_name)}')" title="Reset Password to Default (Wealthbridge@2026)" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-bold text-[11px] transition flex items-center gap-1 shadow-sm">
+            <button type="button" onclick="openAdminResetPasswordModal(${m.id}, '${escapeAttr(m.member_code)}', '${escapeAttr(m.full_name)}')" title="Reset Password (generates a new temporary password)" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-bold text-[11px] transition flex items-center gap-1 shadow-sm">
               <span>🔑</span>
               <span class="hidden sm:inline">Reset</span>
             </button>
@@ -8680,7 +8681,9 @@ async function handleRegistrationSubmit(e) {
   const preferredSavings = rawPrefSavings ? parseFloat(rawPrefSavings) : null;
   const passEl = document.getElementById("reg-password");
   const rawPass = passEl ? passEl.value.trim() : "";
-  const password = rawPass || "Wealthbridge@2026";
+  // No embedded default credential: if the applicant leaves this blank the
+  // backend issues a secure initial password and returns it as default_password.
+  const password = rawPass || null;
 
   if (!firstName || !lastName || !email || !phone || !address) {
     showRegAlert("⚠️ Incomplete Entry: Please fill in all required fields marked with an asterisk (*).", "error");
@@ -8721,11 +8724,11 @@ async function handleRegistrationSubmit(e) {
 
     const assignedCode = data.member_code || "";
     const memberName = data.full_name || `${firstName} ${lastName}`;
-    const initialPwd = data.default_password || password;
+    const initialPwd = data.default_password || rawPass || "";
 
     // Enroll in Firebase Auth and send email verification link
     let fbVerifyNote = "";
-    if (typeof window.firebase !== "undefined" && firebase.apps && firebase.apps.length > 0 && email) {
+    if (typeof window.firebase !== "undefined" && firebase.apps && firebase.apps.length > 0 && email && initialPwd) {
       try {
         let fbUser = null;
         try {
@@ -16538,7 +16541,17 @@ async function handleBulkMemberCsvUpload(event) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Bulk import failed.");
 
-    alert(`Bulk Import Complete:\n• Successfully Imported: ${data.imported_count}\n• Skipped / Duplicate: ${data.skipped_count}`);
+    let credNote = "";
+    if (data.initial_password) {
+      credNote = `\n• Initial Password (all imported members): ${data.initial_password}`;
+    } else if (Array.isArray(data.issued_credentials) && data.issued_credentials.length) {
+      const preview = data.issued_credentials.slice(0, 10)
+        .map(c => `  - ${c.member_code || c.email}: ${c.default_password}`).join("\n");
+      const more = data.issued_credentials.length > 10
+        ? `\n  ...and ${data.issued_credentials.length - 10} more.` : "";
+      credNote = `\n• Issued Initial Passwords:\n${preview}${more}\n  (Members must change password on first sign-in.)`;
+    }
+    alert(`Bulk Import Complete:\n• Successfully Imported: ${data.imported_count}\n• Skipped / Duplicate: ${data.skipped_count}${credNote}`);
     event.target.value = "";
     if (typeof loadExecMembersRegistry === "function") loadExecMembersRegistry();
   } catch (err) {

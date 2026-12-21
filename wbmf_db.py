@@ -47,7 +47,21 @@ logger = logging.getLogger("wealthbridge_db")
 # CRYPTOGRAPHIC PASSWORD HASHING (PBKDF2-HMAC-SHA256)
 # -----------------------------------------------------------------------------
 DEFAULT_SALT = os.getenv("AUTH_SALT", "wealthbridge_coop_pbkdf2_salt_2026")
-DEFAULT_INITIAL_PASSWORD = os.getenv("SEED_INITIAL_PASSWORD", "Wealthbridge@2026")
+# No hardcoded credential fallback: the member initial password is the operator-
+# configured SEED_INITIAL_PASSWORD when set, otherwise a strong random value is
+# generated per provisioning (see _initial_member_password()).
+DEFAULT_INITIAL_PASSWORD = os.getenv("SEED_INITIAL_PASSWORD")
+
+
+def _initial_member_password() -> str:
+    """Returns the password assigned to a newly provisioned member.
+
+    Uses the operator-configured SEED_INITIAL_PASSWORD when set; otherwise it
+    generates a strong random password so that no well-known, shared static
+    default ever exists. The creating officer receives the value from the API
+    response and the member must change it on first sign-in.
+    """
+    return DEFAULT_INITIAL_PASSWORD or secrets.token_urlsafe(12)
 
 def mask_pii_identifier(val: Optional[str]) -> Optional[str]:
     """Masks sensitive PII (BVN, NIN) according to NDPA 2023 guidelines (e.g. 222*****890)."""
@@ -683,7 +697,11 @@ class WealthbridgeDB:
         """Idempotently ensures at least one active root SUPER_ADMIN user exists in admin_users."""
         import json as _json
         user_name = (username or os.getenv("ADMIN_USERNAME") or "admin").strip().lower()
-        user_pass = password or os.getenv("ADMIN_PASSWORD") or "Pass123*"
+        # No hardcoded credential fallback: the super admin password must come from
+        # an explicit argument or the ADMIN_PASSWORD environment variable. If neither
+        # is provided the admin is NOT created (see guard below) rather than falling
+        # back to a well-known password.
+        user_pass = password or os.getenv("ADMIN_PASSWORD")
         user_email = (email or os.getenv("ADMIN_EMAIL") or "admin@wealthbridge.ng").strip().lower()
         user_fn = full_name or os.getenv("ADMIN_FULLNAME") or "System Super Administrator"
 
@@ -735,21 +753,29 @@ class WealthbridgeDB:
                 cursor.execute("SELECT id, password_hash FROM admin_users WHERE LOWER(username) = LOWER(%s) LIMIT 1;", (user_name,))
                 row = cursor.fetchone()
                 if not row:
-                    # Create new super admin
-                    pwd_hash = hash_password(user_pass)
-                    all_desks = _json.dumps(["desk:members", "desk:treasury", "desk:credit", "desk:accounting", "desk:governance"])
-                    if self.is_postgres:
-                        cursor.execute("""
-                            INSERT INTO admin_users (username, email, password_hash, full_name, role, is_active, permissions)
-                            VALUES (%s, %s, %s, %s, 'SUPER_ADMIN', TRUE, %s::jsonb)
-                            ON CONFLICT (username) DO NOTHING;
-                        """, (user_name, user_email, pwd_hash, user_fn, all_desks))
+                    if not user_pass:
+                        # Refuse to provision with a default/well-known password.
+                        logger.error(
+                            "[RBAC] ADMIN_PASSWORD is not set (and no password was supplied). "
+                            "Refusing to create the super admin with a default credential. Set "
+                            "ADMIN_PASSWORD in the environment and restart to provision it."
+                        )
                     else:
-                        cursor.execute("""
-                            INSERT IGNORE INTO admin_users (username, email, password_hash, full_name, role, is_active, permissions)
-                            VALUES (%s, %s, %s, %s, 'SUPER_ADMIN', TRUE, %s);
-                        """, (user_name, user_email, pwd_hash, user_fn, all_desks))
-                    conn.commit()
+                        # Create new super admin
+                        pwd_hash = hash_password(user_pass)
+                        all_desks = _json.dumps(["desk:members", "desk:treasury", "desk:credit", "desk:accounting", "desk:governance"])
+                        if self.is_postgres:
+                            cursor.execute("""
+                                INSERT INTO admin_users (username, email, password_hash, full_name, role, is_active, permissions)
+                                VALUES (%s, %s, %s, %s, 'SUPER_ADMIN', TRUE, %s::jsonb)
+                                ON CONFLICT (username) DO NOTHING;
+                            """, (user_name, user_email, pwd_hash, user_fn, all_desks))
+                        else:
+                            cursor.execute("""
+                                INSERT IGNORE INTO admin_users (username, email, password_hash, full_name, role, is_active, permissions)
+                                VALUES (%s, %s, %s, %s, 'SUPER_ADMIN', TRUE, %s);
+                            """, (user_name, user_email, pwd_hash, user_fn, all_desks))
+                        conn.commit()
                 else:
                     # Admin exists — if password was explicitly provided (e.g. by test setup), re-hash and update it
                     if password:
@@ -2042,7 +2068,7 @@ class WealthbridgeDB:
                 kyc_pct += 15
             kyc_pct = min(100, kyc_pct)
 
-            default_password = DEFAULT_INITIAL_PASSWORD or "Wealthbridge@2026"
+            default_password = _initial_member_password()
             pwd_hash = hash_password(default_password)
 
             insert_member_query = """
@@ -2282,7 +2308,7 @@ class WealthbridgeDB:
             conn.close()
 
     def admin_reset_member_password(self, member_id: int, reset_by: Any = None) -> Dict[str, Any]:
-        """Resets a member's access password to the official initial default ('Wealthbridge@2026')."""
+        """Resets a member's access password to the configured/issued initial password."""
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -2291,7 +2317,7 @@ class WealthbridgeDB:
             if not member:
                 raise ValueError(f"Member with ID #{member_id} does not exist.")
 
-            default_password = DEFAULT_INITIAL_PASSWORD or "Wealthbridge@2026"
+            default_password = _initial_member_password()
             pwd_hash = hash_password(default_password)
 
             cursor.execute("UPDATE members SET password_hash = %s, must_change_password = TRUE WHERE id = %s;", (pwd_hash, member_id))
@@ -2443,10 +2469,12 @@ class WealthbridgeDB:
             # 4. Generate Next Sequential Member Code (strictly linear, independent of id gaps)
             generated_code = self._generate_next_member_code(cursor)
 
-            # Password setup - default to 'Wealthbridge@2026' if not provided
-            plain_pass = str(member_data.get("password") or "").strip() or "Wealthbridge@2026"
+            # Password setup - use the supplied password, else the configured/issued
+            # initial password (never a well-known static default).
+            provided_pass = str(member_data.get("password") or "").strip()
+            plain_pass = provided_pass or _initial_member_password()
             pwd_hash = hash_password(plain_pass)
-            is_custom_pw = bool(plain_pass and plain_pass not in ("Wealthbridge@2026", "Pass123*", DEFAULT_INITIAL_PASSWORD))
+            is_custom_pw = bool(provided_pass and provided_pass not in ("Pass123*", DEFAULT_INITIAL_PASSWORD))
             must_change = not is_custom_pw
 
             # Optional Preferred Monthly Savings
@@ -10605,7 +10633,7 @@ class WealthbridgeDB:
         """
         Bulk enrolls cooperators from verified CSV data:
         - Auto-generates sequential WMC-YYYY-XXX member codes.
-        - Sets default initial password (Wealthbridge@2026).
+        - Sets the configured/issued initial password (never a static default).
         - Provisions tripartite accounts (Savings, Shares, Welfare).
         - Allocates initial opening balances if provided.
         - Records forensic audit entry.
@@ -10616,7 +10644,8 @@ class WealthbridgeDB:
             imported = []
             skipped = []
             now_year = datetime.now().year
-            default_pw_hash = hash_password("Wealthbridge@2026")
+            bulk_initial_password = _initial_member_password()
+            default_pw_hash = hash_password(bulk_initial_password)
 
             # Determine starting sequence number
             cursor.execute("SELECT MAX(id) AS max_id FROM members;")
@@ -10730,7 +10759,8 @@ class WealthbridgeDB:
                 "imported_count": len(imported),
                 "skipped_count": len(skipped),
                 "imported_members": imported,
-                "skipped_details": skipped
+                "skipped_details": skipped,
+                "initial_password": bulk_initial_password
             }
         finally:
             cursor.close()
@@ -17317,9 +17347,12 @@ def main():
     print("=" * 80)
     db = WealthbridgeDB()
     
+    _auth_pw = os.getenv("SEED_INITIAL_PASSWORD")
     print("\n[1] Testing Authentication for Convener (Member Code: WMC-2026-001)...")
     try:
-        auth_res = db.authenticate_user("WMC-2026-001", "Wealthbridge@2026")
+        if not _auth_pw:
+            raise RuntimeError("SEED_INITIAL_PASSWORD not set; skipping authentication test.")
+        auth_res = db.authenticate_user("WMC-2026-001", _auth_pw)
         user = auth_res["user"]
         print(f"  + Authenticated: {user['full_name']} ({user['member_code']})")
         print(f"  + Roles:         {user['roles']}")

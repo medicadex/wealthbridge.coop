@@ -27,10 +27,13 @@ DB_USER = os.getenv("DB_USER", "root")
 DB_PASSWORD = os.getenv("DB_PASSWORD")
 DB_NAME = os.getenv("DB_NAME", "wbmf")
 
-ADMIN_USERNAME = "admin"
-ADMIN_PASSWORD = "Pass123*"
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
+# No hardcoded credential fallback: require an operator-provided secret.
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
 
 def setup():
+    if not ADMIN_PASSWORD:
+        raise SystemExit("Refusing to create the admin with a default password. Set ADMIN_PASSWORD.")
     conn = mysql.connector.connect(
         host=DB_HOST,
         port=DB_PORT,
