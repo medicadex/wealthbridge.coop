@@ -289,7 +289,7 @@ ROLE_DESK_MAP: Dict[str, List[str]] = {
 
 
 # -----------------------------------------------------------------------------
-# DUAL DATABASE ADAPTER (SUPABASE POSTGRESQL & MYSQL COMPATIBILITY LAYER)
+# DUAL DATABASE ADAPTER (POSTGRESQL & MYSQL COMPATIBILITY LAYER)
 # -----------------------------------------------------------------------------
 def translate_mysql_to_postgres(sql: str) -> str:
     """Translates MySQL SQL dialect into standard PostgreSQL dialect seamlessly."""
@@ -412,7 +412,7 @@ class PostgresCursorWrapper:
             else:
                 res_list[4] = "SUCCESS"
                 res_list[5] = "SUCCESS"
-                res_list[6] = "Executed successfully on Supabase PostgreSQL."
+                res_list[6] = "Executed successfully on PostgreSQL."
             return res_list
         except Exception as e:
             self._proc_results = []
@@ -502,15 +502,6 @@ class PostgresConnectionWrapper:
 class WealthbridgeDB:
     """Enterprise Database Connector and RBAC Controller for Wealthbridge Cooperative."""
 
-    # ---------------------------------------------------------------------------
-    # Supabase/PostgreSQL hardcoded fallback credentials (safe — same creds in env)
-    # These ensure the app connects even if Render env vars are not configured.
-    # ---------------------------------------------------------------------------
-    _SUPABASE_FALLBACK_URL = (
-        "postgresql://postgres.pdbirqjqcsuhdmzbtyel:Adavize%402026"
-        "@aws-1-eu-west-1.pooler.supabase.com:5432/postgres?sslmode=require"
-    )
-
     @staticmethod
     def _clean_officer_id(val: Any, default: int = 1) -> int:
         """Safely sanitizes officer/user IDs (e.g. 'admin-2' -> 2, None -> 1) for integer DB columns."""
@@ -537,11 +528,11 @@ class WealthbridgeDB:
         self.password = os.getenv("DB_PASSWORD")
         self.database = os.getenv("DB_NAME", "wbmf")
         self.official_email = os.getenv("OFFICIAL_EMAIL", "wealthbridge.coopsociety@gmail.com")
-        # Resolve PostgreSQL URL (local sandbox when DB_ENGINE=local_sandbox, else Supabase)
+        # Resolve PostgreSQL URL (local sandbox when DB_ENGINE=local_sandbox)
         self.database_url = self.__class__._resolve_pg_url()
         self.is_postgres = bool(
             (self.database_url and (self.database_url.startswith("postgres://") or self.database_url.startswith("postgresql://")))
-            or os.getenv("DB_ENGINE", "").strip().lower() in ["postgres", "postgresql", "supabase", "local_sandbox", "sandbox", "local"]
+            or os.getenv("DB_ENGINE", "").strip().lower() in ["postgres", "postgresql", "local_sandbox", "sandbox", "local"]
         )
 
     _pg_pool = None
@@ -549,37 +540,39 @@ class WealthbridgeDB:
 
     @classmethod
     def _resolve_pg_url(cls) -> str:
-        """Resolves PostgreSQL URL, prioritizing local sandbox when DB_ENGINE=local_sandbox."""
+        """Resolves the PostgreSQL URL strictly from explicit environment configuration.
+
+        There is intentionally NO hardcoded fallback: the application must be
+        pointed at a database via DATABASE_URL (or LOCAL_DB_URL for the sandbox).
+        """
         engine = os.getenv("DB_ENGINE", "").strip().lower()
         if engine in ("local_sandbox", "sandbox", "local") or os.getenv("USE_LOCAL_SANDBOX", "").strip().lower() == "true":
             local_url = os.getenv("LOCAL_DB_URL") or os.getenv("DATABASE_URL")
             if local_url:
                 return local_url
-        return os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL") or cls._SUPABASE_FALLBACK_URL
+        return os.getenv("DATABASE_URL") or ""
 
     @classmethod
     def _parse_pg_creds(cls) -> Dict[str, Any]:
-        """Extracts PostgreSQL credentials directly from resolved DB URL or environment."""
+        """Extracts PostgreSQL credentials exclusively from the configured DATABASE_URL."""
         url = cls._resolve_pg_url()
-        if url and ("postgres://" in url or "postgresql://" in url):
-            p = urllib.parse.urlparse(url)
-            host = p.hostname or "aws-1-eu-west-1.pooler.supabase.com"
-            is_local = host in ("127.0.0.1", "localhost", "::1")
-            return {
-                "host": host,
-                "port": p.port or 5432,
-                "user": urllib.parse.unquote(p.username or ("postgres" if is_local else "postgres.pdbirqjqcsuhdmzbtyel")),
-                "password": urllib.parse.unquote(p.password or "Adavize@2026"),
-                "dbname": p.path.lstrip('/') or ("wealthbridge_sandbox" if is_local else "postgres"),
-                "sslmode": "prefer" if is_local else "require",
-            }
+        if not url or ("postgres://" not in url and "postgresql://" not in url):
+            raise RuntimeError(
+                "PostgreSQL is selected (DB_ENGINE) but no DATABASE_URL is configured. "
+                "Set DATABASE_URL, or use DB_ENGINE=mysql / DB_ENGINE=firestore."
+            )
+        p = urllib.parse.urlparse(url)
+        host = p.hostname
+        if not host:
+            raise RuntimeError("DATABASE_URL is malformed: missing host component.")
+        is_local = host in ("127.0.0.1", "localhost", "::1")
         return {
-            "host": os.getenv("SUPABASE_POOLER_HOST", "aws-1-eu-west-1.pooler.supabase.com"),
-            "port": 5432,
-            "user": "postgres.pdbirqjqcsuhdmzbtyel",
-            "password": "Adavize@2026",
-            "dbname": "postgres",
-            "sslmode": "require",
+            "host": host,
+            "port": p.port or 5432,
+            "user": urllib.parse.unquote(p.username or "postgres"),
+            "password": urllib.parse.unquote(p.password or ""),
+            "dbname": (p.path or "").lstrip('/') or "postgres",
+            "sslmode": "prefer" if is_local else "require",
         }
 
     @classmethod
@@ -662,7 +655,7 @@ class WealthbridgeDB:
 
         # Fallback to MySQL
         if not MYSQL_AVAILABLE or mysql is None:
-            raise RuntimeError("mysql-connector-python is not installed. For cloud deployment with Supabase, set DB_ENGINE=supabase in your environment variables.")
+            raise RuntimeError("mysql-connector-python is not installed. Set DB_ENGINE=postgres with a DATABASE_URL, or install the MySQL driver.")
         if not self.password:
             raise RuntimeError("DB_PASSWORD must be set in the environment.")
         try:
@@ -7121,38 +7114,15 @@ class WealthbridgeDB:
         tenure_months: int,
         purpose_narration: str = None,
         product_id: int = 1,
-        guarantors: Optional[List[Dict[str, Any]]] = None,
-        idempotency_key: Optional[str] = None,
+        guarantors: Optional[List[Dict[str, Any]]] = None
     ) -> Dict[str, Any]:
         """
         Submits a new loan application into the Multi-Tier Sequential Governance Pipeline:
         Starts at GUARANTOR_CONSENT (if guarantors attached) or Stage 1 CREDIT_COMMITTEE (0%).
-
-        If an idempotency_key is provided, checks the loans table for a prior application
-        from the same member with the same key. Returns the existing loan if found (409-safe).
         """
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
-            # ── Idempotency guard ─────────────────────────────────────────
-            if idempotency_key and str(idempotency_key).strip():
-                clean_idem = str(idempotency_key).strip()
-                cursor.execute(
-                    "SELECT id, loan_reference, principal_amount, status, "
-                    "       approval_level_percent, current_approval_stage "
-                    "FROM loans WHERE member_id = %s AND idempotency_key = %s LIMIT 1;",
-                    (member_id, clean_idem)
-                )
-                existing = cursor.fetchone()
-                if existing:
-                    raise ValueError(
-                        f"Duplicate loan submission blocked: A loan application with this "
-                        f"idempotency key already exists (Ref: {existing['loan_reference']}, "
-                        f"Status: {existing['status']}). This is a safety mechanism to prevent "
-                        f"duplicate offline submissions."
-                    )
-            else:
-                clean_idem = None
             terms = self._compute_loan_product_terms(cursor, member_id, product_id, principal_amount, tenure_months)
             member = terms["member"]
             product = terms["product"]
@@ -7172,21 +7142,20 @@ class WealthbridgeDB:
                     admin_cost_fee, total_amount_payable, tenure_months,
                     monthly_installment, total_paid, outstanding_balance,
                     status, approval_level_percent, current_approval_stage,
-                    purpose_narration, application_date, idempotency_key
+                    purpose_narration, application_date
                 ) VALUES (
                     %s, %s, %s, %s,
                     %s, %s, %s,
                     %s, 0.00, %s,
                     'PENDING', 0, %s,
-                    %s, CURDATE(), %s
+                    %s, CURDATE()
                 );
             """, (
                 ref, member_id, product["id"], principal_dec,
                 admin_fee, total_payable, tenure_months,
                 monthly_inst, total_payable,
                 initial_stage,
-                purpose_narration,
-                clean_idem
+                purpose_narration
             ))
             loan_id = cursor.lastrowid
 
@@ -9896,6 +9865,26 @@ class WealthbridgeDB:
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
+            # Resolve true officer name and role from admin_users when generic placeholder is passed
+            if user_id is not None and (
+                not actor_name
+                or str(actor_name).startswith("Treasury Officer")
+                or str(actor_role).upper() == "EXECUTIVE"
+            ):
+                try:
+                    cursor.execute(
+                        "SELECT full_name, username, role FROM admin_users WHERE id = %s;",
+                        (user_id,)
+                    )
+                    adm = cursor.fetchone()
+                    if adm:
+                        if not actor_name or str(actor_name).startswith("Treasury Officer"):
+                            actor_name = adm.get("full_name") or adm.get("username") or actor_name
+                        if not actor_role or str(actor_role).upper() == "EXECUTIVE":
+                            actor_role = adm.get("role") or actor_role
+                except Exception:
+                    pass
+
             b_json = json.dumps(details_before, default=str) if details_before is not None else None
             a_json = json.dumps(details_after, default=str) if details_after is not None else None
 
@@ -10908,7 +10897,7 @@ class WealthbridgeDB:
             SELECT j.id as jid, l.account_id, l.line_type, l.amount, l.memo
             FROM journal_entries j
             JOIN journal_entry_lines l ON l.journal_entry_id = j.id
-            WHERE j.source_module = %s AND j.source_reference = %s AND j.status = 'POSTED'
+            WHERE j.source_module = %s AND j.source_reference = %s AND j.status IN ('POSTED', 'CONFIRMED')
             ORDER BY j.id ASC, l.id ASC;
         """, (source_module, source_reference))
         rows = cursor.fetchall() or []
@@ -11012,17 +11001,6 @@ class WealthbridgeDB:
                 cur.execute("""
                     ALTER TABLE loan_products
                     ADD COLUMN IF NOT EXISTS form_fee NUMERIC(12, 2) NOT NULL DEFAULT 1000.00;
-                """)
-
-                # Idempotently ensure loans.idempotency_key column + unique index exist (PWA offline-first duplicate prevention)
-                cur.execute("""
-                    ALTER TABLE loans
-                    ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(255) NULL;
-                """)
-                cur.execute("""
-                    CREATE UNIQUE INDEX IF NOT EXISTS uq_loans_member_idempotency
-                    ON loans (member_id, idempotency_key)
-                    WHERE idempotency_key IS NOT NULL;
                 """)
 
                 # Idempotently expand ledger_category & payment_method CHECK constraints if needed
@@ -11342,8 +11320,8 @@ class WealthbridgeDB:
                 SELECT 
                     c.id, c.account_code, c.account_name, c.account_type, c.description,
                     c.is_active, c.is_system_controlled,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' AND j.status = 'POSTED' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' AND j.status = 'POSTED' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
+                    COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' AND j.status IN ('POSTED', 'CONFIRMED') THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
+                    COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' AND j.status IN ('POSTED', 'CONFIRMED') THEN l.amount ELSE 0.00 END), 0.00) as total_credit
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON c.id = l.account_id
                 LEFT JOIN journal_entries j ON l.journal_entry_id = j.id
@@ -12302,11 +12280,11 @@ class WealthbridgeDB:
             cursor.execute("""
                 SELECT 
                     c.id, c.account_code, c.account_name, c.account_type,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON c.id = l.account_id
-                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date <= %s
+                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date <= %s
                 GROUP BY c.id, c.account_code, c.account_name, c.account_type
                 ORDER BY c.account_code ASC;
             """, (target_date,))
@@ -12380,11 +12358,11 @@ class WealthbridgeDB:
             cursor.execute("""
                 SELECT 
                     c.id, c.account_code, c.account_name, c.account_type,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON c.id = l.account_id
-                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date >= %s AND j.entry_date <= %s
+                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date >= %s AND j.entry_date <= %s
                 WHERE c.account_type IN ('INCOME', 'EXPENSE')
                 GROUP BY c.id, c.account_code, c.account_name, c.account_type
                 ORDER BY c.account_code ASC;
@@ -12451,11 +12429,11 @@ class WealthbridgeDB:
             cursor.execute("""
                 SELECT 
                     c.id, c.account_code, c.account_name, c.account_type,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
-                    COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_debit,
+                    COALESCE(SUM(CASE WHEN j.id IS NOT NULL AND l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_credit
                 FROM chart_of_accounts c
                 LEFT JOIN journal_entry_lines l ON c.id = l.account_id
-                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date <= %s
+                LEFT JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date <= %s
                 WHERE c.account_type IN ('ASSET', 'LIABILITY', 'EQUITY')
                 GROUP BY c.id, c.account_code, c.account_name, c.account_type
                 ORDER BY c.account_code ASC;
@@ -12468,7 +12446,7 @@ class WealthbridgeDB:
                     COALESCE(SUM(CASE WHEN c.account_type = 'EXPENSE' THEN l.amount * (CASE WHEN l.line_type = 'DEBIT' THEN 1 ELSE -1 END) ELSE 0.00 END), 0.00) as total_expense
                 FROM chart_of_accounts c
                 JOIN journal_entry_lines l ON c.id = l.account_id
-                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date <= %s
+                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date <= %s
                 WHERE c.account_type IN ('INCOME', 'EXPENSE');
             """, (target_date,))
             ie_res = cursor.fetchone()
@@ -12538,7 +12516,7 @@ class WealthbridgeDB:
                 SELECT 
                     COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' THEN l.amount ELSE -l.amount END), 0.00) as opening_cash
                 FROM journal_entry_lines l
-                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date < %s
+                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date < %s
                 JOIN chart_of_accounts c ON l.account_id = c.id
                 WHERE c.account_code IN ('1010', '1020');
             """, (d_from,))
@@ -12551,7 +12529,7 @@ class WealthbridgeDB:
                     COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' THEN l.amount ELSE 0.00 END), 0.00) as total_cash_in,
                     COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' THEN l.amount ELSE 0.00 END), 0.00) as total_cash_out
                 FROM journal_entry_lines l
-                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status = 'POSTED' AND j.entry_date >= %s AND j.entry_date <= %s
+                JOIN journal_entries j ON l.journal_entry_id = j.id AND j.status IN ('POSTED', 'CONFIRMED') AND j.entry_date >= %s AND j.entry_date <= %s
                 JOIN chart_of_accounts c ON l.account_id = c.id
                 WHERE c.account_code IN ('1010', '1020')
                 GROUP BY j.source_module;
@@ -12747,6 +12725,12 @@ class WealthbridgeDB:
                 WHERE t.status = 'VERIFIED'
                   AND t.transaction_ref NOT IN (
                       SELECT source_reference FROM journal_entries WHERE source_reference IS NOT NULL
+                  )
+                  AND (
+                      t.channel_reference IS NULL
+                      OR t.channel_reference NOT IN (
+                          SELECT source_reference FROM journal_entries WHERE source_reference IS NOT NULL
+                      )
                   )
                 ORDER BY t.id ASC;
             """)
@@ -13923,6 +13907,7 @@ class WealthbridgeDB:
         Safely purges/deletes an uploaded bank statement and its non-locked lines.
         Cleans up unallocated floating suspense deposits linked to this statement.
         """
+        officer_id = self._clean_officer_id(officer_id)
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -14053,6 +14038,7 @@ class WealthbridgeDB:
         if not parsed_rows:
             raise ValueError("No transaction lines provided in statement.")
 
+        uploaded_by = self._clean_officer_id(uploaded_by)
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -14101,9 +14087,42 @@ class WealthbridgeDB:
             verified_manual_pmts = cursor.fetchall()
             verified_refs = {str(vp["payment_reference"]).strip().upper(): vp for vp in verified_manual_pmts if vp.get("payment_reference")}
 
-            cursor.execute("SELECT transaction_ref, channel_reference, amount, member_id FROM transactions WHERE channel_reference IS NOT NULL;")
+            cursor.execute("SELECT transaction_ref, channel_reference, transaction_type, amount, transaction_date, narration, member_id FROM transactions WHERE status = 'VERIFIED';")
             existing_txs = cursor.fetchall()
             existing_channel_refs = {str(tx["channel_reference"]).strip().upper(): tx for tx in existing_txs if tx.get("channel_reference")}
+
+            cursor.execute("""
+                SELECT id, entry_number, entry_date, source_reference, narration, total_debit, total_credit
+                FROM journal_entries
+                WHERE status IN ('POSTED', 'CONFIRMED');
+            """)
+            posted_jes = cursor.fetchall()
+            posted_je_refs = {str(je["source_reference"]).strip().upper(): je for je in posted_jes if je.get("source_reference")}
+
+            def _parse_dt(val):
+                if not val:
+                    return None
+                if isinstance(val, datetime):
+                    return val.date()
+                if isinstance(val, date):
+                    return val
+                try:
+                    return datetime.strptime(str(val)[:10], "%Y-%m-%d").date()
+                except Exception:
+                    return None
+
+            _STOP_WORDS = {
+                "NIBSS", "TRANSFER", "FROM", "WEALTHBRIDGE", "SOCIETY", "POLARIS",
+                "BANK", "LIMITED", "PAYMENT", "REMITTANCE", "COOPERATIVE", "SAVINGS",
+                "ACCOUNT", "OUTWARD", "INWARD", "NONE", "ACCT", "VULTE", "MOB",
+                "DIRECT", "BANKING", "CHARGES", "CHARGE", "MONTHLY", "CONTRIBUTION"
+            }
+
+            def _meaningful_tokens(text):
+                if not text:
+                    return set()
+                words = re.findall(r"[A-Z0-9]{3,}", str(text).upper())
+                return {w for w in words if w not in _STOP_WORDS and not w.isdigit()}
 
             already_rec_count = 0
             confirmed_count = 0
@@ -14125,67 +14144,133 @@ class WealthbridgeDB:
                 matched_tx_ref = None
                 notes = None
 
-                # Only match credits (inflows)
-                if dep_amt > 0:
-                    clean_ref = ref.upper() if ref else ""
-                    norm_narration = narration.upper()
+                clean_ref = ref.upper() if ref else ""
+                norm_narration = narration.upper()
+                line_dt = _parse_dt(t_date)
+                line_amt = dep_amt if dep_amt > 0 else wth_amt
+                line_dir = "CREDIT" if dep_amt > 0 else "DEBIT"
+                line_tokens = _meaningful_tokens(narration)
 
-                    # 1. Anti-Duplication Check: Has this transaction already been verified?
-                    if clean_ref and (clean_ref in verified_refs or clean_ref in existing_channel_refs):
-                        match_status = "ALREADY_RECONCILED"
-                        vp = verified_refs.get(clean_ref) or existing_channel_refs.get(clean_ref)
-                        matched_member_id = vp.get("member_id")
-                        matched_tx_ref = clean_ref
-                        notes = "Transaction already verified and posted from prior bank alert/receipt."
-                        already_rec_count += 1
+                # Pre-identify member from narration for accurate duplicate & match checks
+                detected_member = None
+                for m in active_members:
+                    m_code = str(m.get("member_code") or "").upper()
+                    first = str(m.get("first_name") or "").upper()
+                    last = str(m.get("last_name") or "").upper()
+                    if m_code and m_code in norm_narration:
+                        detected_member = m
+                        break
+                    elif first and last and (first in norm_narration and last in norm_narration):
+                        detected_member = m
+                        break
 
-                    # 2. Match Level 1: Match against pending manual bank payment receipts
-                    elif clean_ref:
+                # 1. Anti-Duplication Check (Credits & Debits): Exact ref, embedded ref in narration, or Date+Amount+Narration/Member
+                if clean_ref and (clean_ref in verified_refs or clean_ref in existing_channel_refs or clean_ref in posted_je_refs):
+                    match_status = "ALREADY_RECONCILED"
+                    vp = verified_refs.get(clean_ref) or existing_channel_refs.get(clean_ref) or posted_je_refs.get(clean_ref)
+                    matched_member_id = vp.get("member_id")
+                    matched_tx_ref = clean_ref
+                    notes = f"Already recorded (Ref: {clean_ref}). Duplicate prevented."
+                    already_rec_count += 1
+
+                if match_status == "UNMATCHED" and line_amt > 0:
+                    # 1b. Check if any known channel/payment/JE reference (>= 5 chars) appears inside narration with same amount
+                    for ref_key, rec in list(existing_channel_refs.items()) + list(verified_refs.items()) + list(posted_je_refs.items()):
+                        if len(ref_key) >= 5 and ref_key in norm_narration:
+                            rec_amt = float(rec.get("amount") or rec.get("total_debit") or 0.0)
+                            if abs(rec_amt - line_amt) < 0.01:
+                                match_status = "ALREADY_RECONCILED"
+                                matched_member_id = rec.get("member_id") or (detected_member["id"] if detected_member else None)
+                                matched_tx_ref = rec.get("entry_number") or rec.get("transaction_ref") or ref_key
+                                notes = f"Matched existing record by reference '{ref_key}'. Duplicate prevented."
+                                already_rec_count += 1
+                                break
+
+                if match_status == "UNMATCHED" and line_amt > 0 and line_dt is not None:
+                    # 1c. Check transactions by Date (±3 days) + Amount + (Member OR Narration overlap)
+                    for tx in existing_txs:
+                        if str(tx.get("transaction_type") or "").upper() != line_dir:
+                            continue
+                        if abs(float(tx.get("amount") or 0.0) - line_amt) >= 0.01:
+                            continue
+                        tx_dt = _parse_dt(tx.get("transaction_date"))
+                        if tx_dt is None or abs((tx_dt - line_dt).days) > 3:
+                            continue
+                        tx_ch_ref = str(tx.get("channel_reference") or "").strip().upper()
+                        same_member = detected_member is not None and tx.get("member_id") == detected_member["id"]
+                        tx_tokens = _meaningful_tokens(tx.get("narration"))
+                        token_overlap = len(line_tokens & tx_tokens) >= 1
+                        ch_in_narr = bool(tx_ch_ref and len(tx_ch_ref) >= 4 and tx_ch_ref in norm_narration)
+                        if same_member or ch_in_narr or token_overlap:
+                            match_status = "ALREADY_RECONCILED"
+                            matched_member_id = tx.get("member_id")
+                            matched_tx_ref = tx.get("channel_reference") or tx.get("transaction_ref")
+                            notes = f"Already recorded in ledger on {tx_dt} (Ref: {matched_tx_ref}). Duplicate prevented."
+                            already_rec_count += 1
+                            break
+
+                if match_status == "UNMATCHED" and line_amt > 0 and line_dt is not None:
+                    # 1d. Check posted journal_entries by Date (±3 days) + Amount + Narration/Reference overlap (catches GL/SMS/Admin entries)
+                    for je in posted_jes:
+                        je_amt = float(je.get("total_debit") or 0.0)
+                        if abs(je_amt - line_amt) >= 0.01:
+                            continue
+                        je_dt = _parse_dt(je.get("entry_date"))
+                        if je_dt is None or abs((je_dt - line_dt).days) > 3:
+                            continue
+                        je_src = str(je.get("source_reference") or "").strip().upper()
+                        je_tokens = _meaningful_tokens(je.get("narration")) | _meaningful_tokens(je_src)
+                        src_in_narr = bool(je_src and len(je_src) >= 4 and je_src in norm_narration)
+                        # Check for keyword/name overlap (including stem prefix e.g. 'SMS' or 'CHARG')
+                        overlap = len(line_tokens & je_tokens) >= 1 or any(
+                            (len(lt) >= 4 and len(jt) >= 4 and (lt[:4] == jt[:4]))
+                            for lt in line_tokens for jt in je_tokens
+                        )
+                        if src_in_narr or overlap:
+                            match_status = "ALREADY_RECONCILED"
+                            matched_member_id = detected_member["id"] if detected_member else None
+                            matched_tx_ref = je.get("entry_number") or je.get("source_reference")
+                            notes = f"Already posted in GL on {je_dt} ({je.get('entry_number')}: {je.get('source_reference') or ''}). Duplicate prevented."
+                            already_rec_count += 1
+                            break
+
+                if match_status == "UNMATCHED":
+                    if dep_amt > 0:
+                        # 2. Match Level 1: Match against pending manual bank payment receipts
                         for pmp in pending_manual_pmts:
-                            if clean_ref == str(pmp.get("payment_reference") or "").strip().upper() or (
+                            if (clean_ref and clean_ref == str(pmp.get("payment_reference") or "").strip().upper()) or (
                                 abs(float(pmp["amount"]) - dep_amt) < 0.01 and str(pmp.get("payment_date")) == str(t_date)
+                                and (detected_member is None or pmp.get("member_id") == detected_member["id"])
                             ):
                                 match_status = "CONFIRMED_MATCH"
                                 matched_payment_id = pmp["id"]
                                 matched_member_id = pmp["member_id"]
-                                matched_tx_ref = clean_ref
+                                matched_tx_ref = clean_ref or str(pmp.get("payment_reference") or "")
                                 notes = f"Matched pending manual payment receipt #{pmp['id']}."
                                 confirmed_count += 1
                                 break
 
-                    # 3. Match Level 2: Match member code or full name inside narration
-                    if match_status == "UNMATCHED":
-                        matched_m = None
-                        for m in active_members:
-                            m_code = str(m.get("member_code") or "").upper()
-                            first = str(m.get("first_name") or "").upper()
-                            last = str(m.get("last_name") or "").upper()
-
-                            if m_code and m_code in norm_narration:
-                                matched_m = m
-                                break
-                            elif first and last and (first in norm_narration and last in norm_narration):
-                                matched_m = m
-                                break
-
-                        if matched_m:
-                            match_status = "CONFIRMED_MATCH"
-                            matched_member_id = matched_m["id"]
-                            notes = f"Matched cooperator {matched_m['first_name']} {matched_m['last_name']} ({matched_m['member_code']}) in narration."
-                            confirmed_count += 1
-                        else:
-                            # 4. Check for fuzzy suggested matches
-                            candidates = [m for m in active_members if str(m.get("last_name") or "").upper() in norm_narration]
-                            if candidates:
-                                match_status = "SUGGESTED_MATCH"
-                                matched_member_id = candidates[0]["id"]
-                                notes = f"Candidate match on surname: {candidates[0]['first_name']} {candidates[0]['last_name']}."
-                                suggested_count += 1
+                        # 3. Match Level 2: Match member code or full name inside narration
+                        if match_status == "UNMATCHED":
+                            if detected_member:
+                                match_status = "CONFIRMED_MATCH"
+                                matched_member_id = detected_member["id"]
+                                notes = f"Matched cooperator {detected_member['first_name']} {detected_member['last_name']} ({detected_member['member_code']}) in narration."
+                                confirmed_count += 1
                             else:
-                                unmatched_count += 1
-                else:
-                    # Debits (bank charges, disbursements)
-                    match_status = "DEBIT_OUTFLOW"
+                                # 4. Check for fuzzy suggested matches
+                                candidates = [m for m in active_members if str(m.get("last_name") or "").upper() and str(m.get("last_name") or "").upper() in norm_narration]
+                                if candidates:
+                                    match_status = "SUGGESTED_MATCH"
+                                    matched_member_id = candidates[0]["id"]
+                                    notes = f"Candidate match on surname: {candidates[0]['first_name']} {candidates[0]['last_name']}."
+                                    suggested_count += 1
+                                else:
+                                    unmatched_count += 1
+                    else:
+                        # Debits (bank charges, WHT, disbursements) not already in GL
+                        match_status = "DEBIT_OUTFLOW"
+                        unmatched_count += 1
 
                 cursor.execute("""
                     INSERT INTO bank_statement_lines (
@@ -14206,6 +14291,14 @@ class WealthbridgeDB:
                     match_status, matched_member_id, matched_payment_id,
                     matched_tx_ref, notes
                 ))
+
+                if match_status == "ALREADY_RECONCILED" and matched_tx_ref:
+                    cursor.execute("""
+                        UPDATE journal_entries
+                        SET status = 'CONFIRMED'
+                        WHERE status = 'POSTED'
+                          AND (entry_number = %s OR source_reference = %s);
+                    """, (matched_tx_ref, matched_tx_ref))
 
             cursor.execute("""
                 UPDATE bank_statements
@@ -14250,18 +14343,68 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+    def get_candidate_ledger_entries_for_line(self, line_id: int) -> Dict[str, Any]:
+        """
+        Fetches posted/confirmed journal entries around a bank statement line's date (±7 days),
+        prioritizing entries with matching amount so officers can link an already-recorded transaction.
+        """
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT * FROM bank_statement_lines WHERE id = %s;", (line_id,))
+            line = cursor.fetchone()
+            if not line:
+                raise ValueError("Statement line not found.")
+
+            dep = float(line.get("deposit_amount") or 0.0)
+            wth = float(line.get("withdrawal_amount") or 0.0)
+            target_amt = dep if dep > 0 else wth
+            target_date = line.get("transaction_date") or date.today()
+
+            cursor.execute("""
+                SELECT id, entry_number, entry_date, source_module, source_reference,
+                       narration, total_debit, total_credit, status
+                FROM journal_entries
+                WHERE status IN ('POSTED', 'CONFIRMED')
+                  AND entry_date BETWEEN (%s::date - INTERVAL '7 days') AND (%s::date + INTERVAL '7 days')
+                ORDER BY
+                    CASE WHEN ABS(total_debit - %s) < 0.01 THEN 0 ELSE 1 END ASC,
+                    ABS(entry_date - %s::date) ASC,
+                    ABS(total_debit - %s) ASC,
+                    id DESC
+                LIMIT 50;
+            """, (target_date, target_date, target_amt, target_date, target_amt))
+            candidates = cursor.fetchall()
+            for c in candidates:
+                c["total_debit"] = float(c.get("total_debit") or 0.0)
+                c["total_credit"] = float(c.get("total_credit") or 0.0)
+                if c.get("entry_date") and hasattr(c["entry_date"], "strftime"):
+                    c["entry_date"] = c["entry_date"].strftime("%Y-%m-%d")
+
+            return {"line_id": line_id, "target_amount": target_amt, "candidates": candidates}
+        finally:
+            cursor.close()
+            conn.close()
+
     def approve_statement_match(
         self,
         line_id: int,
-        member_id: int,
+        member_id: Optional[int] = None,
         officer_id: Optional[int] = 1,
-        notes: Optional[str] = None
+        notes: Optional[str] = None,
+        is_administrative: bool = False,
+        admin_gl_code: Optional[str] = None,
+        is_already_recorded: bool = False,
+        linked_journal_entry_id: Optional[int] = None,
+        linked_reference: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Approves a confirmed or suggested statement line match.
-        Allocates the deposit to the member via statutory Priority Waterfall,
-        marks the statement line RECONCILED, and avoids double-entry if previously verified.
+        Approves a statement line match:
+        - If is_already_recorded=True: links to existing journal entry without re-posting and tags JE CONFIRMED.
+        - If is_administrative=True: posts a balanced GL entry (Credit or Debit) against admin_gl_code and tags JE CONFIRMED.
+        - Otherwise: allocates the deposit to the member via statutory Priority Waterfall and tags JE CONFIRMED.
         """
+        officer_id = self._clean_officer_id(officer_id)
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -14273,30 +14416,122 @@ class WealthbridgeDB:
             if line["match_status"] in ("ALREADY_RECONCILED", "RECONCILED"):
                 raise ValueError(f"Statement line is already {line['match_status']}.")
 
-            amount = float(line["deposit_amount"])
-            if amount <= 0:
-                raise ValueError("Cannot allocate zero or negative deposit.")
-
-            ref = line["reference"] or f"STMT-DEP-{line['id']}"
+            dep_amt = float(line.get("deposit_amount") or 0.0)
+            wth_amt = float(line.get("withdrawal_amount") or 0.0)
             t_date = str(line["transaction_date"])
 
-            # 1. Distribute remittance to member via Priority Waterfall
+            if is_already_recorded:
+                linked_je = None
+                if linked_journal_entry_id:
+                    cursor.execute("SELECT id, entry_number, source_reference, total_debit, narration FROM journal_entries WHERE id = %s;", (linked_journal_entry_id,))
+                    linked_je = cursor.fetchone()
+                if not linked_je and not linked_reference:
+                    raise ValueError("Please select the existing ledger transaction that matches this bank statement line.")
+
+                matched_ref = (linked_je.get("entry_number") if linked_je else None) or linked_reference or (linked_je.get("source_reference") if linked_je else None)
+                rec_note = notes or f"Manually confirmed against existing ledger entry ({matched_ref}). Duplicate prevented."
+
+                cursor.execute("""
+                    UPDATE bank_statement_lines
+                    SET match_status = 'ALREADY_RECONCILED',
+                        matched_transaction_ref = %s,
+                        reconciliation_notes = %s,
+                        reconciled_by = %s,
+                        reconciled_at = NOW()
+                    WHERE id = %s;
+                """, (matched_ref, rec_note, officer_id or 1, line_id))
+
+                if linked_je:
+                    cursor.execute("UPDATE journal_entries SET status = 'CONFIRMED' WHERE id = %s AND status = 'POSTED';", (linked_je["id"],))
+                elif matched_ref:
+                    cursor.execute("UPDATE journal_entries SET status = 'CONFIRMED' WHERE (entry_number = %s OR source_reference = %s) AND status = 'POSTED';", (matched_ref, matched_ref))
+
+                cursor.execute("""
+                    UPDATE bank_statements
+                    SET reconciled_count = reconciled_count + 1,
+                        unreconciled_count = GREATEST(0, unreconciled_count - 1),
+                        updated_at = NOW()
+                    WHERE id = %s;
+                """, (line["statement_id"],))
+
+                conn.commit()
+
+                self.log_audit_event(
+                    user_id=officer_id or 1,
+                    actor_name="Treasury Operations",
+                    actor_role="EXECUTIVE",
+                    action="BANK_STATEMENT_LINE_CONFIRMED_EXISTING",
+                    resource_type="BANK_STATEMENT_LINE",
+                    resource_id=str(line_id),
+                    details_before={"match_status": line["match_status"]},
+                    details_after={"match_status": "ALREADY_RECONCILED", "linked_ref": matched_ref, "je_status": "CONFIRMED"},
+                    summary=f"Confirmed statement line #{line_id} against existing ledger entry {matched_ref} (tagged CONFIRMED)."
+                )
+                return {
+                    "status": "success",
+                    "line_id": line_id,
+                    "is_already_recorded": True,
+                    "linked_reference": matched_ref
+                }
+
+            if is_administrative:
+                if not admin_gl_code:
+                    raise ValueError("Administrative / GL account code is required.")
+                if dep_amt > 0:
+                    ttype = "CREDIT"
+                    amount = dep_amt
+                    default_ref = f"STMT-GL-CR-{line['id']}"
+                elif wth_amt > 0:
+                    ttype = "DEBIT"
+                    amount = wth_amt
+                    default_ref = f"STMT-GL-DR-{line['id']}"
+                else:
+                    raise ValueError("Statement line has zero amount.")
+                ref = (line.get("reference") or "").strip() or default_ref
+            else:
+                if not member_id:
+                    raise ValueError("Member ID is required for member allocation.")
+                if dep_amt <= 0:
+                    raise ValueError("Cannot allocate zero or debit line to member waterfall. Use Administrative / GL matching for debit lines.")
+                amount = dep_amt
+                ref = (line.get("reference") or "").strip() or f"STMT-DEP-{line['id']}"
+
+            # 1. Post to GL / Member Ledger
             cursor.close()
             conn.close()
 
-            dist_res = self.distribute_payment_by_advice(
-                member_id=member_id,
-                amount_paid=amount,
-                payment_method="BANK_TRANSFER",
-                payment_ref=ref,
-                narration=f"Bank statement remittance ({ref}): {line['narration'][:50]}",
-                payment_date=t_date
-            )
+            if is_administrative:
+                dist_res = self.process_simplified_remittance(
+                    member_id=None,
+                    source="Polaris Bank Limited",
+                    transaction_type=ttype,
+                    payment_date=t_date,
+                    total_amount=amount,
+                    payment_ref=ref,
+                    narration=(notes or line["narration"] or f"Bank statement GL {ttype}")[:200],
+                    allocations={},
+                    officer_id=officer_id,
+                    is_administrative=True,
+                    admin_gl_code=admin_gl_code
+                )
+            else:
+                dist_res = self.distribute_payment_by_advice(
+                    member_id=member_id,
+                    amount_paid=amount,
+                    payment_method="BANK_TRANSFER",
+                    payment_ref=ref,
+                    narration=f"Bank statement remittance ({ref}): {line['narration'][:50]}",
+                    payment_date=t_date
+                )
 
             # 2. Update statement line and statement counter
             conn = self.get_connection()
             cursor = conn.cursor(dictionary=True)
 
+            rec_note = notes or (
+                f"Posted to Administrative GL {admin_gl_code} ({ttype})." if is_administrative
+                else "Reconciled and allocated via statement match."
+            )
             cursor.execute("""
                 UPDATE bank_statement_lines
                 SET match_status = 'RECONCILED',
@@ -14307,10 +14542,19 @@ class WealthbridgeDB:
                     reconciled_at = NOW()
                 WHERE id = %s;
             """, (
-                member_id, ref,
-                notes or f"Reconciled and allocated via statement match.",
-                officer_id or 1, line_id
+                None if is_administrative else member_id,
+                ref,
+                rec_note,
+                officer_id or 1,
+                line_id
             ))
+
+            # Tag the newly posted journal entry as CONFIRMED (bank-statement verified)
+            cursor.execute("""
+                UPDATE journal_entries
+                SET status = 'CONFIRMED'
+                WHERE source_reference = %s AND status = 'POSTED';
+            """, (ref,))
 
             # If there was a pending manual payment receipt, mark it verified
             if line.get("matched_payment_id"):
@@ -14330,6 +14574,7 @@ class WealthbridgeDB:
 
             conn.commit()
 
+            target_desc = f"Administrative GL {admin_gl_code}" if is_administrative else f"Member #{member_id}"
             self.log_audit_event(
                 user_id=officer_id or 1,
                 actor_name="Treasury Operations",
@@ -14338,17 +14583,112 @@ class WealthbridgeDB:
                 resource_type="BANK_STATEMENT_LINE",
                 resource_id=str(line_id),
                 details_before={"match_status": line["match_status"]},
-                details_after={"match_status": "RECONCILED", "member_id": member_id, "amount": amount},
-                summary=f"Reconciled statement line #{line_id} (Ref: {ref}) to Member #{member_id} for NGN {amount:,.2f}."
+                details_after={
+                    "match_status": "RECONCILED",
+                    "member_id": None if is_administrative else member_id,
+                    "is_administrative": is_administrative,
+                    "admin_gl_code": admin_gl_code,
+                    "amount": amount
+                },
+                summary=f"Reconciled statement line #{line_id} (Ref: {ref}) to {target_desc} for NGN {amount:,.2f}."
             )
 
             return {
                 "status": "success",
                 "line_id": line_id,
-                "member_id": member_id,
+                "member_id": None if is_administrative else member_id,
+                "is_administrative": is_administrative,
+                "admin_gl_code": admin_gl_code,
                 "amount": amount,
                 "distribution": dist_res
             }
+        finally:
+            cursor.close()
+            conn.close()
+
+    def purge_statement_line(
+        self,
+        line_id: int,
+        officer_id: Optional[int] = 1,
+        comment: str = ""
+    ) -> Dict[str, Any]:
+        """
+        Purges a single bank statement line with a mandatory audit comment and recalculates statement totals.
+        Blocks purging lines already posted by this statement (RECONCILED / BOOKED_TO_SUSPENSE).
+        """
+        clean_comment = str(comment or "").strip()
+        if len(clean_comment) < 3:
+            raise ValueError("Please provide a brief comment/reason (at least 3 characters) to purge this statement line.")
+
+        officer_id = self._clean_officer_id(officer_id)
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT * FROM bank_statement_lines WHERE id = %s;", (line_id,))
+            line = cursor.fetchone()
+            if not line:
+                raise ValueError("Statement line not found.")
+
+            if line["match_status"] in ("RECONCILED", "BOOKED_TO_SUSPENSE"):
+                raise ValueError(f"Cannot purge line with status '{line['match_status']}' because it is already posted to the ledger.")
+
+            stmt_id = line["statement_id"]
+            cursor.execute("DELETE FROM bank_statement_lines WHERE id = %s;", (line_id,))
+
+            cursor.execute("""
+                SELECT
+                    COUNT(*) AS total_lines,
+                    COALESCE(SUM(deposit_amount), 0) AS total_credits,
+                    COALESCE(SUM(withdrawal_amount), 0) AS total_debits,
+                    COUNT(*) FILTER (WHERE match_status IN ('ALREADY_RECONCILED', 'RECONCILED')) AS reconciled_cnt
+                FROM bank_statement_lines
+                WHERE statement_id = %s;
+            """, (stmt_id,))
+            stats = cursor.fetchone()
+            tot_lines = int(stats["total_lines"] or 0)
+            rec_cnt = int(stats["reconciled_cnt"] or 0)
+            unrec_cnt = max(0, tot_lines - rec_cnt)
+
+            cursor.execute("""
+                UPDATE bank_statements
+                SET total_transactions = %s,
+                    total_credits = %s,
+                    total_debits = %s,
+                    reconciled_count = %s,
+                    unreconciled_count = %s,
+                    updated_at = NOW()
+                WHERE id = %s;
+            """, (
+                tot_lines,
+                stats["total_credits"],
+                stats["total_debits"],
+                rec_cnt,
+                unrec_cnt,
+                stmt_id
+            ))
+
+            conn.commit()
+
+            self.log_audit_event(
+                user_id=officer_id or 1,
+                actor_name="Treasury Operations",
+                actor_role="EXECUTIVE",
+                action="BANK_STATEMENT_LINE_PURGED",
+                resource_type="BANK_STATEMENT_LINE",
+                resource_id=str(line_id),
+                details_before={
+                    "statement_id": stmt_id,
+                    "transaction_date": str(line.get("transaction_date")),
+                    "narration": line.get("narration"),
+                    "deposit_amount": float(line.get("deposit_amount") or 0),
+                    "withdrawal_amount": float(line.get("withdrawal_amount") or 0),
+                    "match_status": line.get("match_status")
+                },
+                details_after={"purged": True, "comment": clean_comment},
+                summary=f"Purged statement line #{line_id} ({line.get('narration', '')[:50]}): {clean_comment}"
+            )
+
+            return {"status": "success", "line_id": line_id, "statement_id": stmt_id, "comment": clean_comment}
         finally:
             cursor.close()
             conn.close()
@@ -14363,6 +14703,7 @@ class WealthbridgeDB:
         Books an unidentifiable bank deposit into the Floating Suspense Ledger (GL 2040).
         Posts balanced double-entry: Dr 1010 Polaris Escrow / Cr 2040 Suspense.
         """
+        officer_id = self._clean_officer_id(officer_id)
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -15590,7 +15931,7 @@ class WealthbridgeDB:
             if _external_cursor is None:
                 if user_supplied_ref:
                     cursor.execute(
-                        "SELECT id FROM journal_entries WHERE source_reference = %s AND status = 'POSTED' LIMIT 1;",
+                        "SELECT id FROM journal_entries WHERE source_reference = %s AND status IN ('POSTED', 'CONFIRMED') LIMIT 1;",
                         (user_supplied_ref,)
                     )
                     if cursor.fetchone():
@@ -15598,7 +15939,7 @@ class WealthbridgeDB:
                 if idempotency_key:
                     idem_tag = f"[IDEM:{str(idempotency_key).strip()}]"
                     cursor.execute(
-                        "SELECT id FROM journal_entries WHERE narration LIKE %s AND status = 'POSTED' LIMIT 1;",
+                        "SELECT id FROM journal_entries WHERE narration LIKE %s AND status IN ('POSTED', 'CONFIRMED') LIMIT 1;",
                         (f"%{idem_tag}%",)
                     )
                     if cursor.fetchone():
@@ -15933,8 +16274,8 @@ class WealthbridgeDB:
             if ttype == "CREDIT":
                 if is_suspense_clearing:
                     cursor.execute("""
-                        SELECT COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' AND j.status = 'POSTED' THEN l.amount ELSE 0 END), 0) -
-                               COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' AND j.status = 'POSTED' THEN l.amount ELSE 0 END), 0) AS susp_bal
+                        SELECT COALESCE(SUM(CASE WHEN l.line_type = 'CREDIT' AND j.status IN ('POSTED', 'CONFIRMED') THEN l.amount ELSE 0 END), 0) -
+                               COALESCE(SUM(CASE WHEN l.line_type = 'DEBIT' AND j.status IN ('POSTED', 'CONFIRMED') THEN l.amount ELSE 0 END), 0) AS susp_bal
                         FROM chart_of_accounts c
                         LEFT JOIN journal_entry_lines l ON c.id = l.account_id
                         LEFT JOIN journal_entries j ON l.journal_entry_id = j.id

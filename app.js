@@ -2341,7 +2341,7 @@ async function loadPendingMembers() {
         feeBadge = `
           <div class="flex flex-col gap-0.5">
             <span class="px-2 py-0.5 rounded-full font-bold text-[10px] bg-blue-100 text-blue-800">📄 Receipt Uploaded</span>
-            ${m.registration_receipt_url ? `<button type="button" onclick="openViewReceiptModal('${m.registration_receipt_url}', '${m.registration_receipt_filename || 'Receipt'}', '${m.registration_payment_reference || ''}')" class="text-[9px] text-indigo-600 hover:underline font-bold text-left">View Proof</button>` : '<span class="text-[9px] text-slate-400">Awaiting Treasurer</span>'}
+            ${m.registration_receipt_url ? `<button type="button" onclick="openViewReceiptModal('${escapeAttr(m.registration_receipt_url)}', '${escapeAttr(m.registration_receipt_filename || 'Receipt')}', '${escapeAttr(m.registration_payment_reference)}')" class="text-[9px] text-indigo-600 hover:underline font-bold text-left">View Proof</button>` : '<span class="text-[9px] text-slate-400">Awaiting Treasurer</span>'}
           </div>`;
       } else {
         feeBadge = `<span class="px-2 py-0.5 rounded-full font-bold text-[10px] bg-amber-100 text-amber-800">⏳ Awaiting Payment</span>`;
@@ -2349,17 +2349,17 @@ async function loadPendingMembers() {
 
       return `
         <tr class="hover:bg-slate-50 transition border-b border-slate-100">
-          <td class="p-3 font-mono font-bold text-slate-800">${m.member_code}</td>
-          <td class="p-3 font-bold text-wmcNavy-950">${m.first_name} ${m.last_name}</td>
+          <td class="p-3 font-mono font-bold text-slate-800">${escapeHTML(m.member_code)}</td>
+          <td class="p-3 font-bold text-wmcNavy-950">${escapeHTML(m.first_name)} ${escapeHTML(m.last_name)}</td>
           <td class="p-3 text-slate-600">
-            <div>${m.email}</div>
-            <div class="text-[10px] text-slate-400">${m.phone}</div>
+            <div>${escapeHTML(m.email)}</div>
+            <div class="text-[10px] text-slate-400">${escapeHTML(m.phone)}</div>
           </td>
           <td class="p-3">
-            <span class="px-2 py-0.5 rounded font-bold text-[10px] bg-slate-100 text-slate-700">${m.contribution_tier}</span>
+            <span class="px-2 py-0.5 rounded font-bold text-[10px] bg-slate-100 text-slate-700">${escapeHTML(m.contribution_tier)}</span>
             <div class="mt-1"><span class="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">${m.kyc_completion_percent || 0}% KYC</span></div>
           </td>
-          <td class="p-3 text-slate-500 max-w-xs truncate">${m.residential_address}</td>
+          <td class="p-3 text-slate-500 max-w-xs truncate">${escapeHTML(m.residential_address)}</td>
           <td class="p-3"><span class="px-2 py-0.5 rounded-full font-bold text-[10px] bg-amber-100 text-amber-800">${m.status || 'PENDING_KYC'}</span></td>
           <td class="p-3">${feeBadge}</td>
           <td class="p-3 text-right space-x-1">
@@ -2468,7 +2468,7 @@ async function openAdmissionChecklistModal(memberId) {
             <span class="text-[10px] text-slate-500 font-bold">Teller / Ref:</span>
             <span class="font-mono text-[10px] text-slate-800 font-black">${gates.registration_fee.details.payment_reference || 'N/A'}</span>
             ${pDate}
-            <button type="button" onclick="openViewReceiptModal('${gates.registration_fee.details.receipt_url}', 'Registration Receipt', '${gates.registration_fee.details.payment_reference || ''}')" class="px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 font-bold text-[9px] ml-1">
+            <button type="button" onclick="openViewReceiptModal('${escapeAttr(gates.registration_fee.details.receipt_url)}', 'Registration Receipt', '${escapeAttr(gates.registration_fee.details.payment_reference)}')" class="px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 font-bold text-[9px] ml-1">
               📄 View Uploaded Proof
             </button>
           </div>
@@ -2622,8 +2622,8 @@ async function loadExecMembersRegistry() {
     if (tbodyLegacy) {
       tbodyLegacy.innerHTML = cachedMembers.map(m => `
         <tr class="hover:bg-slate-50 transition border-b border-slate-100">
-          <td class="p-3 font-mono font-bold text-slate-800">${m.member_code}</td>
-          <td class="p-3 font-bold text-wmcNavy-950">${m.full_name}</td>
+          <td class="p-3 font-mono font-bold text-slate-800">${escapeHTML(m.member_code)}</td>
+          <td class="p-3 font-bold text-wmcNavy-950">${escapeHTML(m.full_name)}</td>
           <td class="p-3">
             ${m.executive_portfolio 
               ? `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-200">${m.executive_portfolio.replace(/_/g, " ")}</span>` 
@@ -2642,7 +2642,7 @@ async function loadExecMembersRegistry() {
 
     if (fineDropdown) {
       fineDropdown.innerHTML = cachedMembers.map(m => `
-        <option value="${m.id}">${m.member_code} - ${m.full_name}</option>
+        <option value="${m.id}">${escapeHTML(m.member_code)} - ${escapeHTML(m.full_name)}</option>
       `).join("");
     }
 
@@ -2669,7 +2669,7 @@ function renderMembersManagementTable(list) {
       <tr class="hover:bg-slate-50 transition border-b border-slate-100 group">
         <!-- 1. Code & Portfolio -->
         <td class="p-3 align-middle">
-          <div class="font-mono font-bold text-slate-900 text-xs">${m.member_code}</div>
+          <div class="font-mono font-bold text-slate-900 text-xs">${escapeHTML(m.member_code)}</div>
           ${m.executive_portfolio 
             ? `<span class="inline-block px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-300 mt-1">${m.executive_portfolio.replace(/_/g, " ")}</span>` 
             : `<span class="text-[10px] text-slate-400">Member</span>`}
@@ -2677,17 +2677,17 @@ function renderMembersManagementTable(list) {
 
         <!-- 2. Biodata -->
         <td class="p-3 align-middle">
-          <div class="font-bold text-wmcNavy-950 text-xs">${m.full_name}</div>
+          <div class="font-bold text-wmcNavy-950 text-xs">${escapeHTML(m.full_name)}</div>
           <div class="text-[10px] text-slate-500 mt-0.5">
-            <span>${m.gender || 'MALE'}</span> &bull; <span>${m.marital_status || 'SINGLE'}</span>
-            ${m.employer_or_business_name ? ` &bull; <span class="text-slate-600 truncate max-w-[120px] inline-block align-bottom">${m.employer_or_business_name}</span>` : ''}
+            <span>${escapeHTML(m.gender || 'MALE')}</span> &bull; <span>${escapeHTML(m.marital_status || 'SINGLE')}</span>
+            ${m.employer_or_business_name ? ` &bull; <span class="text-slate-600 truncate max-w-[120px] inline-block align-bottom">${escapeHTML(m.employer_or_business_name)}</span>` : ''}
           </div>
         </td>
 
         <!-- 3. Contacts -->
         <td class="p-3 align-middle">
-          <div class="text-slate-800 font-semibold">${m.email}</div>
-          <div class="text-[10px] text-slate-500 font-mono">${m.phone}</div>
+          <div class="text-slate-800 font-semibold">${escapeHTML(m.email)}</div>
+          <div class="text-[10px] text-slate-500 font-mono">${escapeHTML(m.phone)}</div>
         </td>
 
         <!-- 4. Tier & Status -->
@@ -2733,7 +2733,7 @@ function renderMembersManagementTable(list) {
               <span>✏️</span>
               <span class="hidden sm:inline">Edit</span>
             </button>
-            <button type="button" onclick="openAdminResetPasswordModal(${m.id}, '${m.member_code}', '${(m.full_name || '').replace(/'/g, "\\'")}')" title="Reset Password to Default (Wealthbridge@2026)" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-bold text-[11px] transition flex items-center gap-1 shadow-sm">
+            <button type="button" onclick="openAdminResetPasswordModal(${m.id}, '${escapeAttr(m.member_code)}', '${escapeAttr(m.full_name)}')" title="Reset Password to Default (Wealthbridge@2026)" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-bold text-[11px] transition flex items-center gap-1 shadow-sm">
               <span>🔑</span>
               <span class="hidden sm:inline">Reset</span>
             </button>
@@ -4144,7 +4144,7 @@ async function openMatchStatementLineModal(lineId) {
     select.innerHTML = '<option value="">Select Member...</option>' +
       (cachedAllMembersList || []).map(m => {
         const isSelected = line.matched_member_id === m.id ? 'selected' : '';
-        return `<option value="${m.id}" ${isSelected}>${m.first_name} ${m.last_name} (${m.member_code})</option>`;
+        return `<option value="${m.id}" ${isSelected}>${escapeHTML(m.first_name)} ${escapeHTML(m.last_name)} (${escapeHTML(m.member_code)})</option>`;
       }).join("");
   }
 
@@ -4501,7 +4501,7 @@ function openAllocateSuspenseModal(depositId) {
   if (select) {
     select.innerHTML = '<option value="">Select the member who claimed this deposit...</option>' +
       (cachedAllMembersList || []).map(m => {
-        return `<option value="${m.id}">${m.first_name} ${m.last_name} (${m.member_code})</option>`;
+        return `<option value="${m.id}">${escapeHTML(m.first_name)} ${escapeHTML(m.last_name)} (${escapeHTML(m.member_code)})</option>`;
       }).join("");
   }
 
@@ -4578,12 +4578,12 @@ function renderStatementHistoryTable() {
     const totalCredits = s.total_credit_amount ?? s.total_credits ?? 0;
     const reconciledLines = s.reconciled_lines ?? s.reconciled_count ?? 0;
     const pct = totalLines > 0 ? Math.round((reconciledLines / totalLines) * 100) : 0;
-    const escapedFilename = (s.filename || 'Statement').replace(/'/g, "\\'");
+    const escapedFilename = escapeAttr(s.filename || 'Statement');
     return `
       <tr class="hover:bg-slate-50 transition border-b border-slate-100">
         <td class="p-3 font-mono text-slate-600 text-[11px] whitespace-nowrap">${dt}</td>
-        <td class="p-3 font-bold text-slate-900 text-xs">${s.filename}</td>
-        <td class="p-3 text-slate-700 text-xs">${s.bank_name}</td>
+        <td class="p-3 font-bold text-slate-900 text-xs">${escapeHTML(s.filename)}</td>
+        <td class="p-3 text-slate-700 text-xs">${escapeHTML(s.bank_name)}</td>
         <td class="p-3 font-mono font-bold text-slate-800 text-xs">${totalLines}</td>
         <td class="p-3 font-mono font-black text-emerald-800 text-xs">${formatNaira(totalCredits)}</td>
         <td class="p-3">
@@ -4689,8 +4689,8 @@ async function populateGuarantorCandidates() {
     window.cachedGuarantorCandidates = candidates;
 
     datalist.innerHTML = candidates.map(c => `
-      <option value="${c.member_code} - ${c.first_name} ${c.last_name}" data-id="${c.id}" data-code="${c.member_code}" data-name="${c.first_name} ${c.last_name}">
-        ${c.member_code} | ${c.first_name} ${c.last_name} | ${c.phone || c.email}
+      <option value="${escapeAttr(c.member_code)} - ${escapeAttr(c.first_name)} ${escapeAttr(c.last_name)}" data-id="${escapeAttr(c.id)}" data-code="${escapeAttr(c.member_code)}" data-name="${escapeAttr(c.first_name)} ${escapeAttr(c.last_name)}">
+        ${escapeHTML(c.member_code)} | ${escapeHTML(c.first_name)} ${escapeHTML(c.last_name)} | ${escapeHTML(c.phone || c.email)}
       </option>
     `).join("");
   } catch (err) {
@@ -8915,7 +8915,7 @@ function renderTransactionsTable(txns) {
             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
               ${t.status || 'VERIFIED'}
             </span>
-            <button type="button" onclick="openPaymentWaterfallModal('${t.channel_reference || t.transaction_ref}', '${t.amount}')" class="px-2 py-0.5 rounded text-[10px] font-extrabold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition flex items-center gap-1" title="View payment breakdown">
+            <button type="button" onclick="openPaymentWaterfallModal('${escapeAttr(t.channel_reference || t.transaction_ref)}', '${escapeAttr(t.amount)}')" class="px-2 py-0.5 rounded text-[10px] font-extrabold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition flex items-center gap-1" title="View payment breakdown">
               <span>💧</span>
               <span>Breakdown</span>
             </button>
@@ -9311,7 +9311,7 @@ function renderNotificationsList() {
           ${isRead
             ? `<button type="button" onclick="toggleNotificationRead(${n.id}, false)" class="text-slate-500 hover:text-slate-800">Mark Unread</button>`
             : `<button type="button" onclick="toggleNotificationRead(${n.id}, true)" class="text-emerald-700 hover:text-emerald-900">✓ Mark Read</button>`}
-          ${n.action_route ? `<button type="button" onclick="openNotificationRoute('${escapeHTML(n.action_route)}', ${n.id})" class="text-indigo-600 hover:text-indigo-800">Open &rarr;</button>` : ''}
+          ${n.action_route ? `<button type="button" onclick="openNotificationRoute('${escapeAttr(n.action_route)}', ${n.id})" class="text-indigo-600 hover:text-indigo-800">Open &rarr;</button>` : ''}
           <button type="button" onclick="clearSingleNotification(${n.id})" class="ml-auto text-rose-500 hover:text-rose-700">Clear</button>
         </div>
       </div>
@@ -9886,7 +9886,16 @@ function escapeHtml(str) {
 }
 
 function escapeAttr(str) {
-  return String(str).replace(/'/g, "\\'").replace(/"/g, "&quot;");
+  // Safe for a value embedded in a double-quoted HTML attribute that itself
+  // contains a single-quoted JS string, e.g. onclick="fn('${escapeAttr(v)}')".
+  // Escapes JS-breaking backslashes/single-quotes and HTML-breaking & < > ".
+  return String(str == null ? "" : str)
+    .replace(/\\/g, "\\\\")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "\\'");
 }
 
 function selectBank(prefix, bankName, bankCode) {
@@ -10020,8 +10029,8 @@ async function loadPendingContactChanges() {
         return `
           <tr class="hover:bg-slate-50 transition border-b border-slate-100">
             <td class="p-3">
-              <span class="font-mono font-bold text-slate-800 block">${item.member_code}</span>
-              <span class="font-bold text-wmcNavy-950">${item.full_name}</span>
+              <span class="font-mono font-bold text-slate-800 block">${escapeHTML(item.member_code)}</span>
+              <span class="font-bold text-wmcNavy-950">${escapeHTML(item.full_name)}</span>
             </td>
             <td class="p-3">
               <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800">${fields.join(", ")}</span>
@@ -10335,7 +10344,7 @@ async function loadMemberTargetSavings() {
         `;
       } else {
         statusBadge = `<span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 text-blue-800 border border-blue-200">⏳ Active &bull; ${tgt.days_remaining} Days Left</span>`;
-        const escapedTitle = (tgt.title || 'Goal').replace(/'/g, "\\'");
+        const escapedTitle = escapeAttr(tgt.title || 'Goal');
         actionButtons = `
           <div class="space-y-2">
             <div class="grid grid-cols-2 gap-2">
@@ -10787,8 +10796,8 @@ async function loadAdminTargetSavings() {
         rowsHtml += `
           <tr class="hover:bg-slate-50 transition text-xs">
             <td class="p-3">
-              <span class="font-bold text-wmcNavy-950 block">${l.member_name}</span>
-              <span class="font-mono text-[10px] text-amber-700 block">${l.member_code}</span>
+              <span class="font-bold text-wmcNavy-950 block">${escapeHTML(l.member_name)}</span>
+              <span class="font-mono text-[10px] text-amber-700 block">${escapeHTML(l.member_code)}</span>
             </td>
             <td class="p-3">
               <span class="font-bold text-slate-800 flex items-center gap-1">
@@ -12544,7 +12553,7 @@ function renderPaymentAdviceHistoryView(advices, bannerEl, periodLbl, kpiGrid, t
             <td class="p-3 text-right font-mono font-bold text-amber-700">${formatNaira(a.outstanding_balance)}</td>
             <td class="p-3 text-center">${statusBadge}</td>
             <td class="p-3 text-center">
-              <button onclick="downloadAdvicePdfForPeriod('${a.billing_period}')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[10px] transition">
+              <button onclick="downloadAdvicePdfForPeriod('${escapeAttr(a.billing_period)}')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[10px] transition">
                 📥 PDF Slip
               </button>
             </td>
@@ -13185,7 +13194,7 @@ function renderMemberLoanApplications() {
     } else if (!isDeclined && pct === 0 && l.status === "PENDING") {
       actionButtonsHtml = `
         <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
-          <button type="button" onclick="openModifyLoanModal(${l.id}, ${l.principal_amount}, ${tenure}, '${(l.purpose_narration || '').replace(/'/g, "\'")}', ${l.product_id || 1})" class="px-3.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold transition flex items-center gap-1 active:scale-95">
+          <button type="button" onclick="openModifyLoanModal(${l.id}, ${l.principal_amount}, ${tenure}, '${escapeAttr(l.purpose_narration)}', ${l.product_id || 1})" class="px-3.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold transition flex items-center gap-1 active:scale-95">
             <span>✏️</span>
             <span>Modify Request</span>
           </button>
@@ -13205,11 +13214,11 @@ function renderMemberLoanApplications() {
     } else if (isDeclined) {
       actionButtonsHtml = `
         <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-          <button type="button" onclick="openModifyLoanModal(${l.id}, ${l.principal_amount}, ${tenure}, '${(l.purpose_narration || '').replace(/'/g, "\'")}', ${l.product_id || 1})" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md transition flex items-center gap-1.5 active:scale-95">
+          <button type="button" onclick="openModifyLoanModal(${l.id}, ${l.principal_amount}, ${tenure}, '${escapeAttr(l.purpose_narration)}', ${l.product_id || 1})" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md transition flex items-center gap-1.5 active:scale-95">
             <span>✏️</span>
             <span>Modify &amp; Resubmit</span>
           </button>
-          <button type="button" onclick="openLoanAppealModal(${l.id}, '${l.loan_reference}', '${(l.decline_reason || '').replace(/'/g, "\'")}')" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-indigo-600 hover:from-rose-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md transition flex items-center gap-1.5 active:scale-95">
+          <button type="button" onclick="openLoanAppealModal(${l.id}, '${escapeAttr(l.loan_reference)}', '${escapeAttr(l.decline_reason)}')" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-indigo-600 hover:from-rose-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md transition flex items-center gap-1.5 active:scale-95">
             <span>⚖️</span>
             <span>File Appeal</span>
           </button>
@@ -13244,7 +13253,7 @@ function renderMemberLoanApplications() {
               <span class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
                 ✅ 100% Paid Out &amp; Active
               </span>
-              <button type="button" onclick="downloadLoanOfferSchedulePdf(${l.id}, '${l.loan_reference}')" class="ml-2 px-3 py-1 rounded-full text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition shadow-sm">
+              <button type="button" onclick="downloadLoanOfferSchedulePdf(${l.id}, '${escapeAttr(l.loan_reference)}')" class="ml-2 px-3 py-1 rounded-full text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition shadow-sm">
                 📄 Offer &amp; Schedule PDF
               </button>
             ` : isCancelled ? `
@@ -13494,15 +13503,15 @@ async function loadExecutiveLoans() {
             <div class="relative group inline-block m-0.5">
               <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 hover:bg-indigo-100 text-slate-800 border border-slate-200 cursor-pointer transition shadow-xs">
                 <span class="text-indigo-600">👤</span>
-                <span>${g.first_name} ${g.last_name}</span>
+                <span>${escapeHTML(g.first_name)} ${escapeHTML(g.last_name)}</span>
                 <span class="font-mono text-[10px] text-indigo-700 bg-white px-1.5 py-0.5 rounded border border-slate-200">₦${parseFloat(g.guaranteed_amount || 0).toLocaleString()}</span>
               </span>
               <!-- Tooltip Hover: Shows Total Savings of the Guarantor -->
               <div class="hidden group-hover:block absolute z-50 bottom-full left-0 mb-2 w-72 p-3.5 bg-slate-950 text-white rounded-2xl shadow-2xl border border-slate-700 text-xs pointer-events-none transform transition duration-150">
                 <div class="flex items-center justify-between border-b border-slate-800 pb-2 mb-2">
                   <div>
-                    <div class="font-bold text-amber-300 text-xs">${g.first_name} ${g.last_name}</div>
-                    <span class="text-[10px] font-mono text-slate-400">${g.member_code}</span>
+                    <div class="font-bold text-amber-300 text-xs">${escapeHTML(g.first_name)} ${escapeHTML(g.last_name)}</div>
+                    <span class="text-[10px] font-mono text-slate-400">${escapeHTML(g.member_code)}</span>
                   </div>
                   <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${g.is_adequate ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'}">
                     ${g.is_adequate ? 'Adequate' : 'Deficit'}
@@ -13538,12 +13547,12 @@ async function loadExecutiveLoans() {
       return `
         <tr class="hover:bg-slate-50 transition border-b border-slate-100">
           <td class="p-3 font-mono font-bold text-indigo-900">
-            <div>${l.loan_reference}</div>
-            <span class="text-[10px] text-slate-400 font-normal">${(l.application_date || '').substring(0, 10)}</span>
+            <div>${escapeHTML(l.loan_reference)}</div>
+            <span class="text-[10px] text-slate-400 font-normal">${escapeHTML((l.application_date || '').substring(0, 10))}</span>
           </td>
           <td class="p-3 font-bold text-slate-900">
-            <div>${l.first_name} ${l.last_name}</div>
-            <span class="text-[10px] font-mono text-slate-400">${l.member_code}</span>
+            <div>${escapeHTML(l.first_name)} ${escapeHTML(l.last_name)}</div>
+            <span class="text-[10px] font-mono text-slate-400">${escapeHTML(l.member_code)}</span>
           </td>
           <td class="p-3">
             <div class="font-bold text-slate-900">₦${principal}</div>
@@ -13586,7 +13595,7 @@ async function loadExecutiveLoans() {
               </button>
             ` : ``}
 
-            <button onclick="downloadLoanOfferSchedulePdf(${l.id}, '${l.loan_reference}')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-[10px] transition shadow-sm" title="Download Loan Offer &amp; Repayment Schedule PDF">
+            <button onclick="downloadLoanOfferSchedulePdf(${l.id}, '${escapeAttr(l.loan_reference)}')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-[10px] transition shadow-sm" title="Download Loan Offer &amp; Repayment Schedule PDF">
               📄 Offer PDF
             </button>
 
@@ -13605,9 +13614,18 @@ async function loadExecutiveLoans() {
 }
 window.loadExecutiveLoans = loadExecutiveLoans;
 
-function downloadLoanOfferSchedulePdf(loanId, loanRef) {
-  const token = localStorage.getItem("wmc_token") || localStorage.getItem("token") || localStorage.getItem("wbmf_session_token") || "";
-  const url = `${API_BASE_URL}/loans/${loanId}/offer-schedule/pdf?token=${encodeURIComponent(token)}`;
+async function downloadLoanOfferSchedulePdf(loanId, loanRef) {
+  // Fetch a short-lived download token so the long-lived session token never appears in the URL.
+  let dlToken = "";
+  try {
+    const res = await fetch(`${API_BASE_URL}/auth/download-token`, { method: "POST" });
+    if (res.ok) {
+      const data = await res.json();
+      dlToken = data.token || "";
+    }
+  } catch (_) {}
+  const query = dlToken ? `?token=${encodeURIComponent(dlToken)}` : "";
+  const url = `${API_BASE_URL}/loans/${loanId}/offer-schedule/pdf${query}`;
   window.open(url, "_blank");
 }
 window.downloadLoanOfferSchedulePdf = downloadLoanOfferSchedulePdf;
@@ -13887,7 +13905,7 @@ async function loadInwardUploadsQueue() {
     tbody.innerHTML = payments.map(p => {
       const amount = parseFloat(p.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 });
       const receiptLink = p.receipt_url ? `
-        <button type="button" onclick="openViewReceiptModal('${p.receipt_url}', '${(p.payment_reference || 'Receipt').replace(/'/g, '')}', '${(p.payment_reference || '').replace(/'/g, '')}')" class="px-2.5 py-1 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold inline-flex items-center gap-1">
+        <button type="button" onclick="openViewReceiptModal('${escapeAttr(p.receipt_url)}', '${escapeAttr(p.payment_reference || 'Receipt')}', '${escapeAttr(p.payment_reference)}')" class="px-2.5 py-1 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold inline-flex items-center gap-1">
           <span>🧾</span><span>View Proof</span>
         </button>
       ` : '<span class="text-slate-400 text-[10px]">No file</span>';
@@ -13895,18 +13913,18 @@ async function loadInwardUploadsQueue() {
       return `
         <tr class="hover:bg-slate-50 transition border-b border-slate-100">
           <td class="p-3">
-            <span class="font-mono font-bold text-amber-900 block text-xs">${p.payment_reference || 'N/A'}</span>
-            <span class="text-[10px] text-slate-500">${(p.payment_date || '').substring(0, 10)}</span>
+            <span class="font-mono font-bold text-amber-900 block text-xs">${escapeHTML(p.payment_reference || 'N/A')}</span>
+            <span class="text-[10px] text-slate-500">${escapeHTML((p.payment_date || '').substring(0, 10))}</span>
           </td>
           <td class="p-3 font-bold text-slate-900">
-            <div>${p.member_name}</div>
-            <span class="text-[10px] font-mono text-slate-400">${p.member_code}</span>
+            <div>${escapeHTML(p.member_name)}</div>
+            <span class="text-[10px] font-mono text-slate-400">${escapeHTML(p.member_code)}</span>
           </td>
           <td class="p-3">
             <div class="font-bold text-emerald-700 text-sm">₦${amount}</div>
           </td>
           <td class="p-3 text-slate-700 font-semibold text-[11px]">
-            ${p.bank_name || 'Polaris Bank Limited'}
+            ${escapeHTML(p.bank_name || 'Polaris Bank Limited')}
           </td>
           <td class="p-3">
             ${receiptLink}
@@ -13947,7 +13965,7 @@ async function populateRemittanceBankSources() {
       let opts = '';
       if (banks.length > 0) {
         banks.forEach(b => {
-          opts += `<option value="${b.bank_name} - ${b.account_number}">${b.bank_name} - ${b.account_number} (${b.account_name})</option>`;
+          opts += `<option value="${escapeAttr(b.bank_name)} - ${escapeAttr(b.account_number)}">${escapeHTML(b.bank_name)} - ${escapeHTML(b.account_number)} (${escapeHTML(b.account_name)})</option>`;
         });
       } else {
         opts += `<option value="Polaris Bank Limited - 1140591312">Polaris Bank Limited - 1140591312</option>`;
@@ -13970,7 +13988,7 @@ async function populateRemittanceMembersDropdown(selectedMemberId) {
     (mems || []).forEach(m => {
       const isSel = selectedMemberId && (m.id === parseInt(selectedMemberId)) ? 'selected' : '';
       const stLabel = m.status || m.membership_status || "ACTIVE";
-      html += `<option value="${m.id}" ${isSel}>${m.member_code} - ${m.first_name} ${m.last_name} (${stLabel})</option>`;
+      html += `<option value="${m.id}" ${isSel}>${escapeHTML(m.member_code)} - ${escapeHTML(m.first_name)} ${escapeHTML(m.last_name)} (${escapeHTML(stLabel)})</option>`;
     });
     sel._allOptions = null;
     sel.innerHTML = html;
@@ -14955,7 +14973,7 @@ async function populateDirectCreditMembers() {
     if (res.ok) {
       const members = await res.json();
       select.innerHTML = '<option value="">Select Member...</option>' + 
-        members.map(m => `<option value="${m.id}">${m.first_name} ${m.last_name} (${m.member_code})</option>`).join("");
+        members.map(m => `<option value="${m.id}">${escapeHTML(m.first_name)} ${escapeHTML(m.last_name)} (${escapeHTML(m.member_code)})</option>`).join("");
     }
   } catch (e) {
     console.warn("Could not populate members for direct credit:", e);
@@ -15015,7 +15033,7 @@ async function populateDirectDebitMembers() {
       const data = await res.json();
       const members = Array.isArray(data) ? data : (data.data || []);
       select.innerHTML = '<option value="">Select Member...</option>' + 
-        members.map(m => `<option value="${m.id}">${m.first_name} ${m.last_name} (${m.member_code})</option>`).join("");
+        members.map(m => `<option value="${m.id}">${escapeHTML(m.first_name)} ${escapeHTML(m.last_name)} (${escapeHTML(m.member_code)})</option>`).join("");
     }
   } catch (e) {
     console.warn("Could not populate members for direct debit:", e);
@@ -15191,19 +15209,19 @@ async function loadPendingExecutiveAdjustments() {
           </td>
           <td class="py-2.5 px-3">${typeBadge}</td>
           <td class="py-2.5 px-3">
-            <div class="font-bold text-slate-900">${adj.first_name} ${adj.last_name}</div>
-            <div class="text-[10px] font-mono text-slate-500">${adj.member_code}</div>
+            <div class="font-bold text-slate-900">${escapeHTML(adj.first_name)} ${escapeHTML(adj.last_name)}</div>
+            <div class="text-[10px] font-mono text-slate-500">${escapeHTML(adj.member_code)}</div>
           </td>
           <td class="py-2.5 px-3 font-mono">
             <div class="font-bold text-slate-900">₦${adj.amount.toLocaleString('en-NG', {minimumFractionDigits: 2})}</div>
             <div class="text-[10px] text-slate-500 font-sans">${adj.category.replace(/_/g, ' ')}${netPayout}</div>
           </td>
-          <td class="py-2.5 px-3 max-w-xs text-slate-600 truncate" title="${adj.narration}">
-            <span class="block truncate">${adj.narration}</span>
-            <span class="text-[10px] text-slate-400 font-mono">Ref: ${adj.bank_reference || 'N/A'}</span>
+          <td class="py-2.5 px-3 max-w-xs text-slate-600 truncate" title="${escapeAttr(adj.narration)}">
+            <span class="block truncate">${escapeHTML(adj.narration)}</span>
+            <span class="text-[10px] text-slate-400 font-mono">Ref: ${escapeHTML(adj.bank_reference || 'N/A')}</span>
           </td>
           <td class="py-2.5 px-3 text-slate-600">
-            <div class="font-medium text-slate-800">${adj.maker_name || ('Officer #' + adj.maker_id)}</div>
+            <div class="font-medium text-slate-800">${escapeHTML(adj.maker_name || ('Officer #' + adj.maker_id))}</div>
             <div class="text-[10px] text-slate-400">${adj.maker_role || 'Executive'}</div>
           </td>
           <td class="py-2.5 px-3 text-right">${actionCell}</td>
@@ -15302,14 +15320,14 @@ async function loadFinancialDeskAdvices() {
           ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">PARTIALLY PAID</span>`
           : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">DUE</span>`);
 
-      const escapedMemberName = (a.member_name || 'Member').replace(/'/g, "\\'");
+      const escapedMemberName = escapeAttr(a.member_name || 'Member');
 
       return `
         <tr class="hover:bg-slate-50 transition border-b border-slate-100">
-          <td class="p-3 font-mono text-indigo-900 font-bold">${a.advice_reference}</td>
+          <td class="p-3 font-mono text-indigo-900 font-bold">${escapeHTML(a.advice_reference)}</td>
           <td class="p-3 font-bold text-slate-900">
-            <div>${a.member_name}</div>
-            <span class="text-[10px] font-mono text-slate-400">${a.member_code} &bull; ${a.tier || 'STANDARD'}</span>
+            <div>${escapeHTML(a.member_name)}</div>
+            <span class="text-[10px] font-mono text-slate-400">${escapeHTML(a.member_code)} &bull; ${escapeHTML(a.tier || 'STANDARD')}</span>
           </td>
           <td class="p-3 font-mono font-bold text-slate-800">${formatNaira(savings)}</td>
           <td class="p-3 font-mono font-bold text-slate-800">${formatNaira(shares)}</td>
@@ -15467,7 +15485,7 @@ async function loadRbacDesk() {
                     <span>✏️</span><span>Modify</span>
                   </button>
                   ${!r.is_system_role ? `
-                    <button type="button" onclick="handleDeleteRole(${r.id}, '${(r.role_name || '').replace(/'/g, "\\'")}')" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold transition flex items-center gap-1 active:scale-95 shadow-xs">
+                    <button type="button" onclick="handleDeleteRole(${r.id}, '${escapeAttr(r.role_name)}')" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold transition flex items-center gap-1 active:scale-95 shadow-xs">
                       <span>🗑️</span><span>Delete</span>
                     </button>
                   ` : `
@@ -16222,8 +16240,8 @@ async function loadPendingExitsDesk() {
       return `
         <tr class="hover:bg-slate-50 transition border-b border-slate-100">
           <td class="p-3">
-            <strong class="text-slate-900 block">${ex.first_name} ${ex.last_name}</strong>
-            <span class="font-mono text-slate-500 text-[11px]">${ex.member_code} (Exit #${ex.id})</span>
+            <strong class="text-slate-900 block">${escapeHTML(ex.first_name)} ${escapeHTML(ex.last_name)}</strong>
+            <span class="font-mono text-slate-500 text-[11px]">${escapeHTML(ex.member_code)} (Exit #${ex.id})</span>
           </td>
           <td class="p-3">
             <span class="font-bold text-slate-800 block">${ex.exit_type}</span>
@@ -16265,7 +16283,7 @@ function openApproveExitModal(exitId) {
     summaryEl.innerHTML = `
       <div class="flex justify-between border-b pb-1.5">
         <span class="text-slate-500">Exiting Member:</span>
-        <strong class="text-slate-900">${exitRec.first_name} ${exitRec.last_name} (${exitRec.member_code})</strong>
+        <strong class="text-slate-900">${escapeHTML(exitRec.first_name)} ${escapeHTML(exitRec.last_name)} (${escapeHTML(exitRec.member_code)})</strong>
       </div>
       <div class="flex justify-between border-b pb-1.5">
         <span class="text-slate-500">Exit Classification:</span>
@@ -16851,10 +16869,10 @@ function renderCoaRows(accounts) {
 
   tbody.innerHTML = accounts.map(a => `
     <tr class="hover:bg-slate-50 transition">
-      <td class="p-3 font-mono font-bold text-slate-900">${a.account_code}</td>
+      <td class="p-3 font-mono font-bold text-slate-900">${escapeHTML(a.account_code)}</td>
       <td class="p-3">
-        <span class="font-bold text-slate-900 block">${a.account_name}</span>
-        <span class="text-[11px] text-slate-400 block">${a.description || ""}</span>
+        <span class="font-bold text-slate-900 block">${escapeHTML(a.account_name)}</span>
+        <span class="text-[11px] text-slate-400 block">${escapeHTML(a.description || "")}</span>
       </td>
       <td class="p-3">
         <span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase border ${typeBadges[a.account_type] || 'bg-slate-100 text-slate-700'}">${a.account_type}</span>
@@ -16917,8 +16935,8 @@ async function loadTrialBalance() {
 
     tbody.innerHTML = tb.accounts.map(a => `
       <tr class="hover:bg-slate-50 transition">
-        <td class="p-3 font-mono font-bold text-slate-900">${a.account_code}</td>
-        <td class="p-3 font-bold text-slate-900">${a.account_name}</td>
+        <td class="p-3 font-mono font-bold text-slate-900">${escapeHTML(a.account_code)}</td>
+        <td class="p-3 font-bold text-slate-900">${escapeHTML(a.account_name)}</td>
         <td class="p-3 text-[11px] font-bold text-slate-500">${a.account_type}</td>
         <td class="p-3 text-right font-mono font-bold text-slate-800">${a.trial_debit > 0 ? formatNaira(a.trial_debit) : "-"}</td>
         <td class="p-3 text-right font-mono font-bold text-slate-800">${a.trial_credit > 0 ? formatNaira(a.trial_credit) : "-"}</td>
@@ -16959,8 +16977,8 @@ async function loadIncomeExpenditure() {
         incList.innerHTML = ie.income_items.map(item => `
           <div class="flex justify-between items-center py-1.5 border-b border-slate-100 last:border-0">
             <div>
-              <span class="font-bold text-slate-800 block">${item.account_name}</span>
-              <span class="text-[10px] text-slate-400 font-mono">${item.account_code}</span>
+              <span class="font-bold text-slate-800 block">${escapeHTML(item.account_name)}</span>
+              <span class="text-[10px] text-slate-400 font-mono">${escapeHTML(item.account_code)}</span>
             </div>
             <span class="font-mono font-bold text-emerald-700">${formatNaira(item.amount)}</span>
           </div>
@@ -16976,8 +16994,8 @@ async function loadIncomeExpenditure() {
         expList.innerHTML = ie.expense_items.map(item => `
           <div class="flex justify-between items-center py-1.5 border-b border-slate-100 last:border-0">
             <div>
-              <span class="font-bold text-slate-800 block">${item.account_name}</span>
-              <span class="text-[10px] text-slate-400 font-mono">${item.account_code}</span>
+              <span class="font-bold text-slate-800 block">${escapeHTML(item.account_name)}</span>
+              <span class="text-[10px] text-slate-400 font-mono">${escapeHTML(item.account_code)}</span>
             </div>
             <span class="font-mono font-bold text-rose-700">${formatNaira(item.amount)}</span>
           </div>
@@ -17020,8 +17038,8 @@ async function loadBalanceSheet() {
       aList.innerHTML = bs.assets.map(a => `
         <div class="flex justify-between items-center py-1 border-b border-slate-100 last:border-0">
           <div>
-            <span class="font-bold text-slate-800 block">${a.account_name}</span>
-            <span class="text-[10px] text-slate-400 font-mono">${a.account_code}</span>
+            <span class="font-bold text-slate-800 block">${escapeHTML(a.account_name)}</span>
+            <span class="text-[10px] text-slate-400 font-mono">${escapeHTML(a.account_code)}</span>
           </div>
           <span class="font-mono font-bold text-slate-900">${formatNaira(a.balance)}</span>
         </div>
@@ -17033,8 +17051,8 @@ async function loadBalanceSheet() {
       lList.innerHTML = bs.liabilities.map(l => `
         <div class="flex justify-between items-center py-1 border-b border-slate-100 last:border-0">
           <div>
-            <span class="font-bold text-slate-800 block">${l.account_name}</span>
-            <span class="text-[10px] text-slate-400 font-mono">${l.account_code}</span>
+            <span class="font-bold text-slate-800 block">${escapeHTML(l.account_name)}</span>
+            <span class="text-[10px] text-slate-400 font-mono">${escapeHTML(l.account_code)}</span>
           </div>
           <span class="font-mono font-bold text-slate-900">${formatNaira(l.balance)}</span>
         </div>
@@ -17046,8 +17064,8 @@ async function loadBalanceSheet() {
       eqList.innerHTML = bs.equity.map(e => `
         <div class="flex justify-between items-center py-1 border-b border-slate-100 last:border-0">
           <div>
-            <span class="font-bold text-slate-800 block">${e.account_name}</span>
-            <span class="text-[10px] text-slate-400 font-mono">${e.account_code}</span>
+            <span class="font-bold text-slate-800 block">${escapeHTML(e.account_name)}</span>
+            <span class="text-[10px] text-slate-400 font-mono">${escapeHTML(e.account_code)}</span>
           </div>
           <span class="font-mono font-bold text-slate-900">${formatNaira(e.balance)}</span>
         </div>
@@ -17515,8 +17533,8 @@ function renderDividendAllocationsTable(allocations) {
   tbody.innerHTML = allocations.map(a => `
     <tr class="hover:bg-slate-50 transition">
       <td class="p-3">
-        <span class="font-bold text-slate-900 block">${a.full_name}</span>
-        <span class="text-[10px] text-slate-400 font-mono">${a.member_code}</span>
+        <span class="font-bold text-slate-900 block">${escapeHTML(a.full_name)}</span>
+        <span class="text-[10px] text-slate-400 font-mono">${escapeHTML(a.member_code)}</span>
       </td>
       <td class="p-3 text-right font-mono font-bold text-slate-800">${a.shares_held}</td>
       <td class="p-3 text-right font-mono text-slate-700">${formatNaira(a.savings_balance)}</td>
@@ -17682,8 +17700,8 @@ async function viewDividendPeriodDetails(periodId) {
       tbody.innerHTML = (p.allocations || []).map(a => `
         <tr class="hover:bg-slate-50 transition">
           <td class="p-2.5">
-            <span class="font-bold text-slate-900 block">${a.full_name}</span>
-            <span class="text-[10px] text-slate-400 font-mono">${a.member_code}</span>
+            <span class="font-bold text-slate-900 block">${escapeHTML(a.full_name)}</span>
+            <span class="text-[10px] text-slate-400 font-mono">${escapeHTML(a.member_code)}</span>
           </td>
           <td class="p-2.5 text-right font-mono">${a.shares_held}</td>
           <td class="p-2.5 text-right font-mono">${formatNaira(a.savings_balance)}</td>
@@ -17837,7 +17855,7 @@ function renderLoginPrompts(prompts) {
     let actionBtn = "";
     if (p.type === "LOAN_FORECLOSURE_ACTION_REQUIRED" && p.loan_id) {
       actionBtn = `
-        <button type="button" onclick="openForeclosureModal(${p.loan_id}, '${p.title}', '${p.borrower_name}', ${p.outstanding_balance}, 0, 0); closeLoginPromptsModal();" class="mt-2.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow transition">
+        <button type="button" onclick="openForeclosureModal(${p.loan_id}, '${escapeAttr(p.title)}', '${escapeAttr(p.borrower_name)}', ${p.outstanding_balance}, 0, 0); closeLoginPromptsModal();" class="mt-2.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow transition">
           ⚖️ Open Foreclosure Offset Desk
         </button>
       `;
@@ -18115,15 +18133,15 @@ async function loadAdministrativeLedgersDesk() {
         ? `<button onclick="toggleAdminLedgerStatus(${l.id}, 'ACTIVE')" class="px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[10px] transition">▶ Resume</button>`
         : `<span class="text-slate-400 text-[10px]">Closed</span>`;
 
-      const safeTitle = (l.title || "").replace(/'/g, "\\'");
+      const safeTitle = escapeAttr(l.title);
 
       return `
         <tr class="hover:bg-slate-50 transition border-b border-slate-100">
           <td class="p-3 font-mono font-bold text-slate-900">${l.ledger_code}</td>
           <td class="p-3">
-            <div class="font-bold text-slate-800">${l.title}</div>
-            <div class="text-[10px] text-slate-400 truncate max-w-xs" title="${l.description || ''}">
-              ${l.description || 'Linked GL: ' + l.linked_account_code}
+            <div class="font-bold text-slate-800">${escapeHTML(l.title)}</div>
+            <div class="text-[10px] text-slate-400 truncate max-w-xs" title="${escapeAttr(l.description || '')}">
+              ${escapeHTML(l.description || 'Linked GL: ' + l.linked_account_code)}
             </div>
           </td>
           <td class="p-3">${cadenceBadge}</td>
@@ -19541,15 +19559,15 @@ function renderAdminUsersTable(users) {
     const isRootAdmin = u.username && u.username.toLowerCase() === 'admin';
 
     const deleteBtn = (canManage && !meFlag && !isRootAdmin) ? `
-      <button type="button" onclick="deleteAdminUser(${u.id}, '${(u.full_name||'').replace(/'/g,"\\'")}', '${u.username||''}')"
+      <button type="button" onclick="deleteAdminUser(${u.id}, '${escapeAttr(u.full_name)}', '${escapeAttr(u.username)}')"
         class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-bold transition">
         🗑️ Delete
       </button>` : '';
 
     const actionBtns = canManage ? `
-      <button type="button" onclick="openEditAdminUserModal(${u.id}, '${(u.full_name||'').replace(/'/g,"\\'")}', '${u.role}', ${u.is_active})"
+      <button type="button" onclick="openEditAdminUserModal(${u.id}, '${escapeAttr(u.full_name)}', '${escapeAttr(u.role)}', ${u.is_active})"
         class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold transition">✏️ Edit</button>
-      <button type="button" onclick="openResetAdminPasswordModal(${u.id}, '${(u.full_name||'').replace(/'/g,"\\'")}', '${u.username||''}')"
+      <button type="button" onclick="openResetAdminPasswordModal(${u.id}, '${escapeAttr(u.full_name)}', '${escapeAttr(u.username)}')"
         class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 text-[10px] font-bold transition">🔑 Reset</button>
       <button type="button" onclick="toggleAdminUserStatus(${u.id}, ${u.is_active})"
         class="px-2.5 py-1.5 rounded-lg ${u.is_active ? 'bg-red-50 hover:bg-red-100 text-red-700' : 'bg-green-50 hover:bg-green-100 text-green-700'} text-[10px] font-bold transition">
@@ -19558,10 +19576,10 @@ function renderAdminUsersTable(users) {
       ${deleteBtn}` : '<span class="text-slate-400 text-[10px]">No action</span>';
 
     return `<tr class="border-b border-slate-100 hover:bg-slate-50 transition">
-      <td class="px-4 py-3 font-semibold text-slate-900">${u.full_name || u.username}${meBadge}</td>
+      <td class="px-4 py-3 font-semibold text-slate-900">${escapeHTML(u.full_name || u.username)}${meBadge}</td>
       <td class="px-4 py-3 text-slate-600">
-        <span class="font-mono text-[11px] block">${u.username}</span>
-        <span class="text-slate-400 text-[10px]">${u.email || '—'}</span>
+        <span class="font-mono text-[11px] block">${escapeHTML(u.username)}</span>
+        <span class="text-slate-400 text-[10px]">${escapeHTML(u.email || '—')}</span>
       </td>
       <td class="px-4 py-3">
         <span class="px-2 py-0.5 rounded text-[10px] font-black ${roleClass}">${(u.role||'').replace(/_/g,' ')}</span>
@@ -20368,21 +20386,21 @@ async function loadPendingRegistrationPayments() {
         : `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800">AWAITING RECEIPT</span>`;
       
       const receiptAction = r.registration_receipt_url
-        ? `<button type="button" onclick="openViewReceiptModal('${r.registration_receipt_url}', '${r.registration_receipt_filename || 'Receipt'}', '${r.registration_payment_reference || ''}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 font-bold text-[10px] flex items-center gap-1">
+        ? `<button type="button" onclick="openViewReceiptModal('${escapeAttr(r.registration_receipt_url)}', '${escapeAttr(r.registration_receipt_filename || 'Receipt')}', '${escapeAttr(r.registration_payment_reference)}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 font-bold text-[10px] flex items-center gap-1">
             <span>📄</span><span>View Proof</span>
            </button>`
         : `<span class="text-[10px] text-slate-400 italic">None</span>`;
 
       return `
         <tr class="hover:bg-slate-50 transition border-b border-slate-100 text-xs">
-          <td class="p-3 font-mono font-bold text-slate-900">${r.member_code}</td>
+          <td class="p-3 font-mono font-bold text-slate-900">${escapeHTML(r.member_code)}</td>
           <td class="p-3">
-            <span class="font-bold text-wmcNavy-950 block">${r.full_name}</span>
-            <span class="text-[10px] text-slate-400 font-bold uppercase">${r.contribution_tier} TIER</span>
+            <span class="font-bold text-wmcNavy-950 block">${escapeHTML(r.full_name)}</span>
+            <span class="text-[10px] text-slate-400 font-bold uppercase">${escapeHTML(r.contribution_tier)} TIER</span>
           </td>
           <td class="p-3 text-slate-600">
-            <div>${r.phone || 'No phone'}</div>
-            <div class="text-[10px] text-slate-400">${r.email || ''}</div>
+            <div>${escapeHTML(r.phone || 'No phone')}</div>
+            <div class="text-[10px] text-slate-400">${escapeHTML(r.email || '')}</div>
           </td>
           <td class="p-3">
             <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">${(r.registration_payment_method || 'TRANSFER').replace(/_/g, ' ')}</span>
@@ -20571,19 +20589,19 @@ function renderCooperativeBankAccounts(accounts) {
       <div class="p-4 rounded-2xl ${acc.is_primary ? 'bg-amber-50/80 border-amber-300' : 'bg-slate-50 border-slate-200'} border text-slate-900 space-y-2">
         <div class="flex justify-between items-start">
           <div>
-            <span class="text-[10px] font-bold text-slate-500 uppercase block">${acc.bank_name}</span>
-            <span class="font-mono font-black text-base text-slate-900 tracking-wider">${acc.account_number}</span>
+            <span class="text-[10px] font-bold text-slate-500 uppercase block">${escapeHTML(acc.bank_name)}</span>
+            <span class="font-mono font-black text-base text-slate-900 tracking-wider">${escapeHTML(acc.account_number)}</span>
           </div>
           <div class="flex items-center gap-1.5">
             ${isPrimaryBadge}
-            <button type="button" id="${copyBtnId}" onclick="copyAccountNumberToClipboard('${acc.account_number}', '${copyBtnId}')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-[11px] font-bold text-slate-700 shadow-sm transition active:scale-95 flex items-center gap-1">
+            <button type="button" id="${copyBtnId}" onclick="copyAccountNumberToClipboard('${escapeAttr(acc.account_number)}', '${escapeAttr(copyBtnId)}')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-[11px] font-bold text-slate-700 shadow-sm transition active:scale-95 flex items-center gap-1">
               📋 <span>Copy</span>
             </button>
           </div>
         </div>
         <div class="text-[11px] text-slate-600 font-medium">
-          <span>Account Name: <strong>${acc.account_name}</strong></span>
-          ${acc.sort_code_or_branch ? `<span class="text-slate-400 block text-[10px]">Branch: ${acc.sort_code_or_branch}</span>` : ''}
+          <span>Account Name: <strong>${escapeHTML(acc.account_name)}</strong></span>
+          ${acc.sort_code_or_branch ? `<span class="text-slate-400 block text-[10px]">Branch: ${escapeHTML(acc.sort_code_or_branch)}</span>` : ''}
         </div>
       </div>
     `;
@@ -20591,11 +20609,11 @@ function renderCooperativeBankAccounts(accounts) {
     modalHtml += `
       <div class="p-3 rounded-xl ${acc.is_primary ? 'bg-indigo-50 border-indigo-200' : 'bg-slate-50 border-slate-200'} border text-xs flex items-center justify-between">
         <div>
-          <span class="text-[10px] font-bold text-indigo-900 uppercase block">${acc.bank_name}</span>
-          <span class="font-mono font-black text-sm text-slate-900">${acc.account_number}</span>
-          <span class="text-[10px] text-slate-500 block">${acc.account_name}</span>
+          <span class="text-[10px] font-bold text-indigo-900 uppercase block">${escapeHTML(acc.bank_name)}</span>
+          <span class="font-mono font-black text-sm text-slate-900">${escapeHTML(acc.account_number)}</span>
+          <span class="text-[10px] text-slate-500 block">${escapeHTML(acc.account_name)}</span>
         </div>
-        <button type="button" id="modal-copy-${acc.id}" onclick="copyAccountNumberToClipboard('${acc.account_number}', 'modal-copy-${acc.id}')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-[10px] font-bold text-slate-700 shadow-sm transition active:scale-95">
+        <button type="button" id="modal-copy-${acc.id}" onclick="copyAccountNumberToClipboard('${escapeAttr(acc.account_number)}', 'modal-copy-${acc.id}')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-[10px] font-bold text-slate-700 shadow-sm transition active:scale-95">
           Copy
         </button>
       </div>
@@ -20645,9 +20663,9 @@ async function loadAdminCooperativeBankAccounts() {
         const isActive = acc.is_active;
         html += `
           <tr class="hover:bg-slate-50 transition border-b border-slate-100">
-            <td class="p-3 font-bold text-slate-800">${acc.bank_name}</td>
-            <td class="p-3 text-slate-600">${acc.account_name}</td>
-            <td class="p-3 font-mono font-bold text-slate-900">${acc.account_number}</td>
+            <td class="p-3 font-bold text-slate-800">${escapeHTML(acc.bank_name)}</td>
+            <td class="p-3 text-slate-600">${escapeHTML(acc.account_name)}</td>
+            <td class="p-3 font-mono font-bold text-slate-900">${escapeHTML(acc.account_number)}</td>
             <td class="p-3 text-center">
               ${isPrimary ? '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">Primary Escrow</span>' : '<span class="text-slate-400 text-[10px]">Secondary</span>'}
             </td>
@@ -21057,13 +21075,13 @@ function openTxnDistributionModal(idx) {
   if (t.distributions && t.distributions.length > 0) {
     tbody.innerHTML = t.distributions.map(d => {
       const editBtn = isChairman && d.status !== 'REVERSED'
-        ? `<button type="button" onclick="closeTxnDistributionModal(); openEditSubTxnModal(${d.id}, '${d.ref}', ${d.amount}, '${(d.narration || '').replace(/'/g, '')}', '${d.category}', '${t.member_name.replace(/'/g, '')}')" class="px-2 py-0.5 text-[10px] rounded bg-amber-50 border border-amber-200 text-amber-800 font-bold hover:bg-amber-100">✏️ Edit Row</button>`
+        ? `<button type="button" onclick="closeTxnDistributionModal(); openEditSubTxnModal(${d.id}, '${escapeAttr(d.ref)}', ${d.amount}, '${escapeAttr(d.narration)}', '${escapeAttr(d.category)}', '${escapeAttr(t.member_name)}')" class="px-2 py-0.5 text-[10px] rounded bg-amber-50 border border-amber-200 text-amber-800 font-bold hover:bg-amber-100">✏️ Edit Row</button>`
         : `<span class="text-[10px] text-slate-400 font-mono">${d.status}</span>`;
 
       return `
         <tr class="hover:bg-slate-50 border-b border-slate-100">
-          <td class="p-2.5 font-bold text-slate-800">${d.category}</td>
-          <td class="p-2.5 font-mono text-[11px] text-slate-500">${d.ref}</td>
+          <td class="p-2.5 font-bold text-slate-800">${escapeHTML(d.category)}</td>
+          <td class="p-2.5 font-mono text-[11px] text-slate-500">${escapeHTML(d.ref)}</td>
           <td class="p-2.5 text-right font-mono font-bold text-emerald-700">${formatNaira(d.amount)}</td>
           <td class="p-2.5 text-center">${editBtn}</td>
         </tr>
@@ -22233,10 +22251,10 @@ window.clearReportGlobalSearch = clearReportGlobalSearch;
 function buildReportDownloadUrl(format) {
   var params = buildReportFilterParams();
   var rtype = params.report_type;
-  var token = getCoopToken();
 
+  // Downloads are authenticated via the Authorization header (downloadAuthenticatedFile);
+  // the long-lived session token is intentionally kept out of the URL.
   var queryParts = [];
-  if (token) queryParts.push("token=" + encodeURIComponent(token));
   if (params.start_date) queryParts.push("start_date=" + encodeURIComponent(params.start_date));
   if (params.end_date) queryParts.push("end_date=" + encodeURIComponent(params.end_date));
   if (params.as_at_date) queryParts.push("as_at_date=" + encodeURIComponent(params.as_at_date));
@@ -22273,8 +22291,7 @@ window.downloadCurrentReportExcel = downloadCurrentReportExcel;
 
 async function downloadMasterAccountingPack() {
   var today = new Date().toISOString().split("T")[0];
-  var token = getCoopToken();
-  var url = API_BASE_URL + "/reports/ACCOUNTING_PACK/excel?as_at_date=" + encodeURIComponent(today) + "&include_journal=true" + (token ? "&token=" + encodeURIComponent(token) : "");
+  var url = API_BASE_URL + "/reports/ACCOUNTING_PACK/excel?as_at_date=" + encodeURIComponent(today) + "&include_journal=true";
   await downloadAuthenticatedFile(url, "Wealthbridge_Master_Accounting_Pack_" + today.replace(/-/g, "") + ".xlsx");
 }
 window.downloadMasterAccountingPack = downloadMasterAccountingPack;
@@ -22513,7 +22530,7 @@ async function loadMemberGroupTargets() {
         ? `<div class="text-[11px] font-bold text-amber-700 pt-2">⏳ Join request pending creator approval</div>`
         : `<div class="flex flex-wrap gap-2 pt-2">
              <button type="button" onclick="openGroupTargetDetailModal(${g.id})" class="flex-1 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">Manage / Deposit ${pendingReqs ? `(${pendingReqs} Req)` : ""}</button>
-             <button type="button" onclick="copyGroupJoinLink('${escapeHtml(g.invite_code)}')" class="px-3 py-2 rounded-xl border border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-bold">🔗 Copy Link</button>
+             <button type="button" onclick="copyGroupJoinLink('${escapeAttr(g.invite_code)}')" class="px-3 py-2 rounded-xl border border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-bold">🔗 Copy Link</button>
            </div>`;
 
       return `<div class="p-5 rounded-2xl border border-slate-200 bg-white shadow-sm space-y-3 text-xs">
@@ -22692,7 +22709,7 @@ function openGroupTargetDetailModal(groupId) {
 
   bodyEl.innerHTML = `
     <div class="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
-      <button type="button" onclick="copyGroupJoinLink('${escapeHtml(g.invite_code)}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold">🔗 Copy Shareable Join Link</button>
+      <button type="button" onclick="copyGroupJoinLink('${escapeAttr(g.invite_code)}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold">🔗 Copy Shareable Join Link</button>
       ${canDeposit ? `
         <input id="grp-deposit-amt-input" type="number" min="100" step="100" placeholder="Deposit ₦" class="px-3 py-1.5 rounded-lg border border-slate-300 w-32">
         <button type="button" onclick="submitGroupTargetDeposit(${g.id})" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold">Deposit to Group</button>

@@ -33,8 +33,9 @@ import requests
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Security, status, File, UploadFile, Body, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 from wbmf_db import WealthbridgeDB
 from advice_pdf_service import AdvicePdfService
@@ -84,6 +85,22 @@ if os.getenv("DB_ENGINE", "").strip().lower() == "firestore":
 else:
     db = WealthbridgeDB()
 
+
+@app.exception_handler(StarletteHTTPException)
+async def _sanitized_http_exception_handler(request: Request, exc: StarletteHTTPException):
+    """Prevents 5xx responses from leaking internal exception details (stack traces,
+    SQL, file paths) to clients. The full detail is logged server-side; 4xx details
+    (user-facing validation messages) are preserved unchanged."""
+    detail = exc.detail
+    if exc.status_code >= 500:
+        logger.error("[API 5xx] %s %s -> %s", request.method, request.url.path, detail)
+        detail = (
+            "An internal error occurred while processing your request. "
+            "Please try again or contact the Secretariat (wealthbridge.coopsociety@gmail.com)."
+        )
+    return JSONResponse(status_code=exc.status_code, content={"detail": detail}, headers=getattr(exc, "headers", None))
+
+
 @app.on_event("startup")
 def startup_event():
     try:
@@ -102,7 +119,7 @@ def health_check():
     db_engine = os.getenv("DB_ENGINE", "(not set)")
     if hasattr(db, "health_check"):
         return {**db.health_check(), "db_engine_env": "firestore", "is_postgres": False}
-    db_url_set = bool(os.getenv("SUPABASE_DB_URL") or os.getenv("DATABASE_URL"))
+    db_url_set = bool(os.getenv("DATABASE_URL") or os.getenv("LOCAL_DB_URL"))
     try:
         conn = db.get_connection()
         cur = conn.cursor()
@@ -141,7 +158,12 @@ def _load_sessions() -> Dict[str, Dict[str, Any]]:
             with open(_SESSIONS_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 now = time.time()
-                return {k: v for k, v in data.items() if v.get("expires_at", 0) > now}
+                # Sessions are keyed by SHA-256 token hash (never the raw token).
+                # Legacy entries keyed by raw tokens are dropped on load.
+                return {
+                    k: v for k, v in data.items()
+                    if isinstance(k, str) and len(k) == 64 and v.get("expires_at", 0) > now
+                }
         except Exception:
             return {}
     return {}
@@ -330,37 +352,100 @@ def _client_key(request: Request, identifier: str = "") -> str:
     return f"{host}:{identifier.strip().lower()}"
 
 
+_RATE_LIMIT_COLLECTION = "login_attempts"
+
+
+def _load_persisted_attempts(key: str, now: float) -> List[float]:
+    """Loads recent failed-login timestamps for ``key`` from Firestore.
+
+    Persisting attempts makes the throttle survive process restarts and applies
+    across multiple instances. Failures degrade to in-memory-only throttling
+    rather than locking every user out if the datastore is momentarily down.
+    """
+    fs = getattr(db, "fs", None)
+    if not fs:
+        return []
+    try:
+        doc = fs.get_doc(_RATE_LIMIT_COLLECTION, _token_hash(key)) or {}
+        stamps = doc.get("attempts", []) or []
+        return [float(s) for s in stamps if now - float(s) < LOGIN_WINDOW_SECONDS]
+    except Exception:
+        return []
+
+
+def _persist_attempts(key: str, attempts: List[float]) -> None:
+    fs = getattr(db, "fs", None)
+    if not fs:
+        return
+    try:
+        fs.set_doc(_RATE_LIMIT_COLLECTION, _token_hash(key), {
+            "attempts": [float(s) for s in attempts],
+            "updated_at": time.time(),
+        })
+    except Exception:
+        pass
+
+
+def _clear_login_attempts(request: Request, identifier: str) -> None:
+    """Clears throttling state for a key after a successful sign-in."""
+    key = _client_key(request, identifier)
+    with _auth_lock:
+        _login_attempts.pop(key, None)
+    fs = getattr(db, "fs", None)
+    if fs and hasattr(fs, "delete_doc"):
+        try:
+            fs.delete_doc(_RATE_LIMIT_COLLECTION, _token_hash(key))
+        except Exception:
+            pass
+
+
 def _enforce_login_rate_limit(request: Request, identifier: str) -> None:
     key = _client_key(request, identifier)
     now = time.time()
     with _auth_lock:
         attempts = [stamp for stamp in _login_attempts.get(key, []) if now - stamp < LOGIN_WINDOW_SECONDS]
         _login_attempts[key] = attempts
-        if len(attempts) >= MAX_LOGIN_ATTEMPTS:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many sign-in attempts. Please wait before trying again.",
-            )
+    # Also honour attempts recorded by other instances / previous runs.
+    persisted = _load_persisted_attempts(key, now)
+    if max(len(attempts), len(persisted)) >= MAX_LOGIN_ATTEMPTS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many sign-in attempts. Please wait before trying again.",
+        )
 
 
 def _record_failed_login(request: Request, identifier: str) -> None:
     key = _client_key(request, identifier)
+    now = time.time()
     with _auth_lock:
-        _login_attempts.setdefault(key, []).append(time.time())
+        attempts = [stamp for stamp in _login_attempts.get(key, []) if now - stamp < LOGIN_WINDOW_SECONDS]
+        attempts.append(now)
+        _login_attempts[key] = attempts
+    _persist_attempts(key, attempts)
 
 
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+_EPHEMERAL_SESSION_SECRET = secrets.token_hex(32)
+
+
 def _session_signing_key() -> bytes:
-    secret = (
-        os.getenv("SESSION_SECRET")
-        or os.getenv("SECRET_KEY")
-        or (db.fs._sa.get("private_key") if hasattr(db, "fs") and getattr(db.fs, "_sa", None) else None)
-        or os.getenv("SUPABASE_DB_URL")
-        or "wealthbridge-coop-fallback-session-key"
-    )
+    """Returns the HMAC key used to sign session tokens.
+
+    The key is derived ONLY from an explicit operator-provided secret
+    (SESSION_SECRET or SECRET_KEY). If none is configured, a random per-process
+    key is used so that tokens can never be forged from a known/default value.
+    Sessions signed with the ephemeral key are invalidated on restart.
+    """
+    secret = os.getenv("SESSION_SECRET") or os.getenv("SECRET_KEY")
+    if not secret:
+        logger.warning(
+            "[AUTH] SESSION_SECRET is not set. Using an ephemeral signing key; "
+            "all sessions will be invalidated on restart. Set SESSION_SECRET in production."
+        )
+        secret = _EPHEMERAL_SESSION_SECRET
     return hashlib.sha256(str(secret).encode("utf-8")).digest()
 
 
@@ -393,11 +478,80 @@ def _verify_signed_session_token(token: str, now: float) -> Optional[Dict[str, A
         return None
 
 
+_DOWNLOAD_TOKEN_TTL_SECONDS = int(os.getenv("DOWNLOAD_TOKEN_TTL_SECONDS", "120"))
+
+
+def _sign_download_token(member_id: Any) -> str:
+    """Creates a short-lived, single-purpose token for URL-based file downloads.
+
+    A distinct signing purpose (``dl.`` prefix + ``p:"dl"`` claim) guarantees a
+    download token can never be replayed as a session token, and the short TTL
+    limits exposure when the token appears in a URL (browser history, server
+    logs, Referer headers).
+    """
+    import base64
+    import hmac
+    expires_at = time.time() + _DOWNLOAD_TOKEN_TTL_SECONDS
+    payload = json.dumps({"m": member_id, "e": int(expires_at), "p": "dl"}, separators=(",", ":")).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    sig = hmac.new(_session_signing_key(), ("dl." + b64).encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+
+def _verify_download_token(token: str, now: float) -> Optional[Dict[str, Any]]:
+    import base64
+    import hmac
+    if not token or "." not in token:
+        return None
+    try:
+        b64, sig = token.split(".", 1)
+        expected = hmac.new(_session_signing_key(), ("dl." + b64).encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        pad = "=" * (-len(b64) % 4)
+        data = json.loads(base64.urlsafe_b64decode(b64 + pad).decode("utf-8"))
+        if data.get("p") != "dl":
+            return None
+        exp = float(data.get("e", 0))
+        if exp <= now:
+            return None
+        return {"member_id": data["m"], "expires_at": exp}
+    except Exception:
+        return None
+
+
+def _resolve_download_user(request: Request, token: Optional[str] = None) -> Dict[str, Any]:
+    """Authenticates a download request.
+
+    Accepts a session token ONLY via the ``Authorization: Bearer`` header. The
+    ``?token=`` query parameter is reserved for a short-lived download token and
+    will NEVER accept a long-lived session token, so session credentials can no
+    longer leak through URLs.
+    """
+    auth_hdr = request.headers.get("authorization", "")
+    if auth_hdr.lower().startswith("bearer "):
+        with _auth_lock:
+            session = _sessions.get(_token_hash(auth_hdr[7:].strip()))
+            if not session or session["expires_at"] <= time.time():
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has expired. Please sign in again.")
+    elif token:
+        session = _verify_download_token(token.strip(), time.time())
+        if not session:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="This download link is invalid or has expired. Please retry the download.")
+    else:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication is required.")
+
+    user = db.get_member_authorization_context(session["member_id"])
+    if not user or user["membership_status"] not in ("ACTIVE", "SYSTEM_ADMINISTRATOR", "PENDING_KYC"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is not active.")
+    return user
+
+
 def _create_session(member_id: Any) -> str:
     expires_at = time.time() + SESSION_TTL_SECONDS
     token = _sign_session_token(member_id, expires_at)
     with _auth_lock:
-        _sessions[token] = {"member_id": member_id, "expires_at": expires_at}
+        _sessions[_token_hash(token)] = {"member_id": member_id, "expires_at": expires_at}
         _save_sessions()
     if hasattr(db, "fs"):
         try:
@@ -408,6 +562,43 @@ def _create_session(member_id: Any) -> str:
         except Exception:
             pass
     return token
+
+
+def _revoke_sessions_for(target_id: Any, keep_token: Optional[str] = None) -> int:
+    """Revokes every active session belonging to a member/admin identity.
+
+    Covers BOTH session stores:
+      * the in-memory / ``wbmf_sessions.json`` cache (all DB engines), and
+      * the Firestore ``auth_sessions`` collection.
+
+    ``target_id`` may be an int member id or an admin string (e.g. ``admin-2``).
+    ``keep_token`` optionally preserves a single session (e.g. the caller's own
+    token when they are rotating their password and must stay signed in).
+    Returns the number of in-memory sessions revoked.
+    """
+    revoked = 0
+    keep_hash = _token_hash(keep_token) if keep_token else None
+    with _auth_lock:
+        tokens_to_remove = [
+            k for k, v in _sessions.items()
+            if str(v.get("member_id")) == str(target_id) and k != keep_hash
+        ]
+        for t in tokens_to_remove:
+            _sessions.pop(t, None)
+            revoked += 1
+        if tokens_to_remove:
+            _save_sessions()
+
+    if hasattr(db, "fs"):
+        try:
+            for doc in db.fs.query_eq("auth_sessions", "member_id", target_id):
+                doc_id = doc.get("_doc_id")
+                if not doc_id or doc_id == keep_hash:
+                    continue
+                db.fs.set_doc("auth_sessions", doc_id, {"expires_at": 0.0})
+        except Exception:
+            pass
+    return revoked
 
 
 def _user_is_member(user: Dict[str, Any], member_id: Any) -> bool:
@@ -428,18 +619,19 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Secur
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication is required.")
 
     now = time.time()
+    token_key = _token_hash(credentials.credentials)
     with _auth_lock:
-        session = _sessions.get(credentials.credentials)
+        session = _sessions.get(token_key)
         if not session:
             _sessions.update(_load_sessions())
-            session = _sessions.get(credentials.credentials)
+            session = _sessions.get(token_key)
     if not session:
         signed_sess = _verify_signed_session_token(credentials.credentials, now)
         if signed_sess:
             revoked = False
             if hasattr(db, "fs"):
                 try:
-                    fs_sess = db.fs.get_doc("auth_sessions", _token_hash(credentials.credentials))
+                    fs_sess = db.fs.get_doc("auth_sessions", token_key)
                     if fs_sess is not None and float(fs_sess.get("expires_at") or 0) <= now:
                         revoked = True
                 except Exception:
@@ -447,22 +639,22 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Secur
             if not revoked:
                 session = signed_sess
                 with _auth_lock:
-                    _sessions[credentials.credentials] = session
+                    _sessions[token_key] = session
         elif hasattr(db, "fs"):
             try:
-                fs_sess = db.fs.get_doc("auth_sessions", _token_hash(credentials.credentials))
+                fs_sess = db.fs.get_doc("auth_sessions", token_key)
                 if fs_sess and float(fs_sess.get("expires_at") or 0) > now:
                     session = {
                         "member_id": fs_sess["member_id"],
                         "expires_at": float(fs_sess["expires_at"]),
                     }
                     with _auth_lock:
-                        _sessions[credentials.credentials] = session
+                        _sessions[token_key] = session
             except Exception:
                 pass
     with _auth_lock:
         if not session or session["expires_at"] <= now:
-            _sessions.pop(credentials.credentials, None)
+            _sessions.pop(token_key, None)
             _save_sessions()
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has expired. Please sign in again.")
 
@@ -1064,6 +1256,7 @@ def login(payload: LoginRequest, request: Request):
         # Loan defaults are scheduled asynchronously, removed from critical login latency path
         auth_data = db.authenticate_user(payload.identifier, payload.password)
         auth_data["token"] = _create_session(auth_data["user"]["id"])
+        _clear_login_attempts(request, payload.identifier)
         auth_data["login_prompts"] = db.get_login_prompts_for_user(
             auth_data["user"]["id"],
             auth_data["user"]["member_code"],
@@ -1086,6 +1279,17 @@ def login(payload: LoginRequest, request: Request):
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Cooperative servers are temporarily unreachable. Please check your internet connection and try again in a few moments, or contact the Secretariat (wealthbridge.coopsociety@gmail.com)."
         )
+
+@app.post("/api/auth/download-token")
+def create_download_token(user: Dict[str, Any] = Depends(get_current_user)):
+    """Issues a short-lived, single-purpose token for URL-based file downloads.
+
+    The client fetches this via an authenticated call and appends it to a
+    download URL that must be opened outside fetch (e.g. ``window.open``),
+    keeping the long-lived session token out of URLs entirely.
+    """
+    return {"token": _sign_download_token(user["id"]), "expires_in": _DOWNLOAD_TOKEN_TTL_SECONDS}
+
 
 class FirebaseVerifyRequest(BaseModel):
     id_token: str = Field(..., description="Firebase ID Token from authenticated user")
@@ -1185,7 +1389,7 @@ def logout(
     try:
         if credentials and credentials.credentials:
             with _auth_lock:
-                _sessions.pop(credentials.credentials, None)
+                _sessions.pop(_token_hash(credentials.credentials), None)
                 _save_sessions()
             if hasattr(db, "fs"):
                 try:
@@ -1233,10 +1437,17 @@ def logout(
 
 
 @app.post("/api/auth/change-password")
-def change_password(payload: ChangePasswordRequest, user: Dict[str, Any] = Depends(get_current_user)):
-    """Updates password for an authenticated member."""
+def change_password(
+    payload: ChangePasswordRequest,
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Updates password for an authenticated member and revokes all other sessions."""
     try:
-        return db.change_password(user["id"], payload.old_password, payload.new_password)
+        result = db.change_password(user["id"], payload.old_password, payload.new_password)
+        # Invalidate every other active session for this identity; keep the caller signed in.
+        _revoke_sessions_for(user["id"], keep_token=credentials.credentials if credentials else None)
+        return result
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
@@ -1653,14 +1864,12 @@ def admin_update_member_biodata(member_id: int, payload: AdminUpdateBiodataReque
 
 @app.post("/api/admin/members/{member_id}/reset-password")
 def admin_reset_member_password(member_id: int, user: Dict[str, Any] = Depends(require_permission("manage_members"))):
-    """Resets a member's access password to the official default (Wealthbridge@2026) and revokes active sessions."""
+    """Resets a member's access password to the official default and revokes all active sessions."""
     try:
-        with _auth_lock:
-            tokens_to_remove = [k for k, v in _sessions.items() if v.get("member_id") == member_id]
-            for t in tokens_to_remove:
-                _sessions.pop(t, None)
-            _save_sessions()
-        return db.admin_reset_member_password(member_id, user["id"])
+        result = db.admin_reset_member_password(member_id, user["id"])
+        # Revoke every active session for the member across both session stores.
+        _revoke_sessions_for(member_id)
+        return result
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
@@ -2838,26 +3047,9 @@ def get_current_payment_advice_pdf(
 ):
     """
     Generates and returns the official monthly payment advice as a high-resolution PDF attachment.
-    Accepts authentication via Authorization header or ?token= query parameter.
+    Authenticates via the Authorization header (session) or a short-lived ?token= download token.
     """
-    auth_token = None
-    auth_hdr = request.headers.get("authorization", "")
-    if auth_hdr.lower().startswith("bearer "):
-        auth_token = auth_hdr[7:].strip()
-    elif token:
-        auth_token = token.strip()
-
-    if not auth_token:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication is required.")
-
-    with _auth_lock:
-        session = _sessions.get(auth_token)
-        if not session or session["expires_at"] <= time.time():
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has expired. Please sign in again.")
-
-    user = db.get_member_authorization_context(session["member_id"])
-    if not user or user["membership_status"] not in ("ACTIVE", "SYSTEM_ADMINISTRATOR", "PENDING_KYC"):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is not active.")
+    user = _resolve_download_user(request, token)
 
     if member_id != user["id"] and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You may only download your own payment advice PDF.")
@@ -2969,26 +3161,9 @@ def get_all_payment_advices(
 # -----------------------------------------------------------------------------
 
 def _resolve_report_user(request: Request, token: Optional[str] = None) -> Dict[str, Any]:
-    """Resolves authenticated cooperator from Authorization header or ?token= query parameter."""
-    auth_token = None
-    auth_hdr = request.headers.get("authorization", "")
-    if auth_hdr.lower().startswith("bearer "):
-        auth_token = auth_hdr[7:].strip()
-    elif token:
-        auth_token = token.strip()
-
-    if not auth_token:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication is required.")
-
-    with _auth_lock:
-        session = _sessions.get(auth_token)
-        if not session or session["expires_at"] <= time.time():
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has expired. Please sign in again.")
-
-    user = db.get_member_authorization_context(session["member_id"])
-    if not user or user["membership_status"] not in ("ACTIVE", "SYSTEM_ADMINISTRATOR", "PENDING_KYC"):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is not active.")
-    return user
+    """Resolves an authenticated cooperator via the Authorization header (session)
+    or a short-lived ?token= download token. Session tokens are never read from URLs."""
+    return _resolve_download_user(request, token)
 
 
 @app.get("/api/members/{member_id}/reports/years")
@@ -4442,6 +4617,10 @@ def clear_all_system_notifications(user: Dict[str, Any] = Depends(get_current_us
 @app.get("/api/members/{member_id}/login-prompts")
 def get_member_login_prompts(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
     """Retrieves active modal alerts/prompts for member."""
+    if member_id != user["id"] and not (
+        "view_all_members" in user.get("permissions", []) or user.get("is_executive")
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You may only retrieve your own login prompts.")
     return db.get_login_prompts_for_user(member_id, user.get("member_code", ""), user.get("roles", []))
 
 @app.post("/api/members/{member_id}/loans/{loan_id}/appeal")
@@ -5392,19 +5571,7 @@ def get_loan_offer_schedule_pdf(
     token: Optional[str] = Query(None)
 ):
     """Generates official Loan Offer & Repayment Schedule PDF after approval."""
-    auth_token = None
-    auth_hdr = request.headers.get("authorization", "")
-    if auth_hdr.lower().startswith("bearer "):
-        auth_token = auth_hdr[7:].strip()
-    elif token:
-        auth_token = token.strip()
-    if not auth_token:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication is required.")
-    with _auth_lock:
-        session = _sessions.get(auth_token)
-        if not session or session["expires_at"] <= time.time():
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired.")
-    user = db.get_member_authorization_context(session["member_id"])
+    user = _resolve_download_user(request, token)
     loan_data = db.get_loan_offer_schedule_data(loan_id)
     if loan_data["member_id"] != user["id"] and not user.get("is_executive"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
@@ -6373,7 +6540,10 @@ def reset_admin_user_password(target_id: int, payload: ResetAdminPasswordRequest
         raise HTTPException(status_code=400, detail="New password must be at least 8 characters.")
     admin_id = user.get("admin_id") or (user.get("id") if isinstance(user.get("id"), int) else 1)
     try:
-        return db.reset_admin_password(admin_id, target_id, payload.new_password)
+        result = db.reset_admin_password(admin_id, target_id, payload.new_password)
+        # Revoke every active session for the target executive account.
+        _revoke_sessions_for(f"admin-{target_id}")
+        return result
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:

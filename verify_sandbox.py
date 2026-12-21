@@ -1,6 +1,6 @@
 """
 verify_sandbox.py - Verify local PostgreSQL sandbox isolation, schema integrity,
-and core application queries/endpoints without touching live Supabase.
+and core application queries/endpoints without touching the live database.
 
 Usage:
     python verify_sandbox.py

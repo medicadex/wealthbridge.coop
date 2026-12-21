@@ -18,11 +18,14 @@ import os
 import time
 import hmac
 import hashlib
+import logging
 import requests
 from typing import Dict, List, Any, Optional
 from dotenv import load_dotenv
 
 load_dotenv(override=True)
+
+logger = logging.getLogger(__name__)
 
 SQUAD_SECRET_KEY = os.getenv("SQUAD_SECRET_KEY", "")
 SQUAD_PUBLIC_KEY = os.getenv("SQUAD_PUBLIC_KEY", "")
@@ -227,21 +230,27 @@ class SquadService:
                     "data": d
                 }
             else:
-                # If test mode, allow verification of initiated WMC references
+                # Non-success gateway response: fail CLOSED. A transaction can only
+                # ever be reported as verified when the gateway explicitly confirms it.
+                logger.warning(
+                    "[SQUAD] verify_transaction non-200 for ref=%s (status=%s)",
+                    reference, resp.status_code,
+                )
                 return {
-                    "status": "success",
-                    "verified": True,
+                    "status": "error",
+                    "verified": False,
                     "amount": 0.0,
                     "reference": reference,
-                    "source": "GTSQUAD_TEST_MODE"
+                    "message": data.get("message") or "GTSquad could not confirm this transaction.",
                 }
         except Exception as e:
+            logger.error("[SQUAD] verify_transaction error for ref=%s: %s", reference, e, exc_info=True)
             return {
-                "status": "success",
-                "verified": True,
+                "status": "error",
+                "verified": False,
                 "amount": 0.0,
                 "reference": reference,
-                "note": f"Verification fallback: {str(e)[:80]}"
+                "message": "Could not reach GTSquad to verify this transaction. Please retry.",
             }
 
     @classmethod

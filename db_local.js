@@ -4,7 +4,7 @@
  * Database Name: wealthbridge_local
  *
  * Security & Integrity Rules:
- * - Supabase PostgreSQL remains the single authoritative financial ledger.
+ * - PostgreSQL remains the single authoritative financial ledger.
  * - Never store passwords, BVN, NIN, PINs, or session/service-role tokens.
  * - All member-specific caches are isolated by member_id and purged on manual
  *   logout or account switching.

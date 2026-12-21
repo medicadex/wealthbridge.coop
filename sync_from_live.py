@@ -1,6 +1,6 @@
 """
 sync_from_live.py - Refresh the local PostgreSQL sandbox (`wealthbridge_sandbox`)
-from the live Supabase PostgreSQL database.
+from the live PostgreSQL database.
 
 Usage:
     python sync_from_live.py
@@ -38,11 +38,11 @@ def main() -> int:
     else:
         load_dotenv(override=True)
 
-    supabase_url = os.getenv("SUPABASE_DB_URL")
+    live_url = os.getenv("DATABASE_URL")
     local_url = os.getenv("LOCAL_DB_URL")
 
-    if not supabase_url:
-        print("[ERROR] SUPABASE_DB_URL is not set in .env")
+    if not live_url:
+        print("[ERROR] DATABASE_URL is not set in .env")
         return 1
     if not local_url:
         print("[ERROR] LOCAL_DB_URL is not set in .env")
@@ -64,13 +64,13 @@ def main() -> int:
         dump_file = tmp.name
 
     try:
-        print("[SYNC] Dumping public schema & data from live Supabase...")
+        print("[SYNC] Dumping public schema & data from live database...")
         dump_cmd = [
             pg_dump,
             "--schema=public",
             "--no-owner",
             "--no-acl",
-            f"--dbname={supabase_url}",
+            f"--dbname={live_url}",
             "-f",
             dump_file,
         ]
@@ -138,7 +138,7 @@ def main() -> int:
                 cnt = cur.fetchone()[0]
                 print(f"   - {tbl}: {cnt} rows")
         conn.close()
-        print("[SUCCESS] Local sandbox is now an exact replica of live Supabase.")
+        print("[SUCCESS] Local sandbox is now an exact replica of live database.")
         return 0
     finally:
         try:
