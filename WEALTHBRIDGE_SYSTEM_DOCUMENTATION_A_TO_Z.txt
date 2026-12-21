@@ -2142,3 +2142,89 @@ REMAINING OPEN ITEMS
   60-second permission cache; unauthenticated `/api/config`.
 ================================================================================
 
+
+SECTION 31: PASSWORD RESET / CREDENTIAL DELIVERY FIX
+================================================================================
+REPORTED ISSUE
+--------------
+An admin reset a member's password (member "adebowale qazeem") from the admin
+portal. The UI only showed "Resetting…", and afterwards the member could log in
+with NEITHER their existing password NOR `Wealthbridge@2026`. The member was
+locked out.
+
+ROOT CAUSE
+----------
+1. After the CRITICAL #2 remediation (SECTION 30) the admin reset no longer sets
+   a static default. `admin_reset_member_password` sets the password to
+   `SEED_INITIAL_PASSWORD` when configured, otherwise a per-member RANDOM value
+   (`secrets.token_urlsafe(12)`). So `Wealthbridge@2026` is intentionally no
+   longer valid after a reset.
+2. The newly-issued password was returned in the API response and shown only via a
+   transient `alert()`, and it was emailed only if email was configured. When
+   email is not configured the send failed silently and the alert/button left the
+   credential undelivered → nobody knew the new password.
+3. The reset modal itself displayed a stale, misleading hardcoded value
+   "New Password: Wealthbridge@2026" (index.html), so the admin expected a
+   password that no longer applies. Several other UI strings still advertised
+   `Wealthbridge@2026` as the default.
+
+FIXES APPLIED (owner decision: per-member random + email)
+---------------------------------------------------------
+Backend:
+- `email_service.py` — NEW `dispatch_credentials_email(db, email, full_name,
+  member_code, password, reason)`; emails the member their temporary password.
+  Returns True ONLY when a send was actually attempted (email configured & not
+  paused, valid address, non-empty password), so delivery status is truthful.
+- `wbmf_firestore_members.py` — `admin_reset_member_password` now delivers the new
+  credential via `dispatch_credentials_email` and returns a truthful
+  `email_sent` (previously it hard-coded `email_sent = bool(member_email)`, even
+  when email was not configured).
+- `wbmf_api.py` —
+  • `register_member` now emails the issued initial password to the registrant
+    (only when a password was actually issued, i.e. not a user-chosen one) and
+    adds `email_sent` + a delivery-aware `message` to the response.
+  • NEW route `POST /api/admin/members/{member_id}/resend-credentials` (gated by
+    `require_permission("manage_members")`) re-issues and emails a fresh temporary
+    password, for the case where the first delivery failed.
+
+Frontend / UI:
+- `index.html` — the reset modal no longer shows a fake "Wealthbridge@2026"; it
+  now explains a random password is generated & emailed, and shows an inline
+  result block (`#reset-result`) with the issued password and email status.
+  Removed the four other stale "Wealthbridge@2026" references (admin add-member
+  tip, registration "Default:" label, password placeholder, and helper text).
+- `app.js` — `confirmAdminResetPassword` now parses responses defensively, shows
+  the issued password persistently INSIDE the modal (not a transient alert), and
+  reports whether the email was delivered. Added `resendMemberCredentials(...)`
+  and a green "📧 Email" button beside "Reset" in the admin member row; registered
+  `window.resendMemberCredentials`.
+
+REQUIREMENT TO ACTUALLY SEND MAIL
+---------------------------------
+Email delivery requires configuration (`EmailService.is_configured()`): either
+`SMTP_HOST` + `SMTP_USER` + `SMTP_PASSWORD` (e.g. a Gmail App Password), or a
+`RESEND_API_KEY` / Brevo key. Without it, `email_sent` is False and the password
+is shown to the admin in the UI instead. `SEED_INITIAL_PASSWORD` may be set to
+make the issued password a fixed, email-able value (shared across members).
+
+RECOVERY FOR AN AFFECTED MEMBER
+-------------------------------
+Click "Reset" (or "Email") again in the admin member directory and read the
+"New Password" now shown in the modal; relay it to the member, who must change it
+on first sign-in.
+
+VERIFICATION
+------------
+- `python -m py_compile email_service.py wbmf_firestore_members.py wbmf_api.py`:
+  PASS (exit 0).
+- `node --check app.js`: PASS (exit 0).
+- Confirmed no `Wealthbridge@2026` / `Pass123` strings remain in `*.html` / `*.js`.
+
+SAFEGUARDS
+----------
+- No financial formula, business rule, or settlement logic changed.
+- Auth not weakened; reset still revokes the member's active sessions and forces a
+  password change on next sign-in.
+- Delivery status is now truthful (no false "emailed" claims).
+================================================================================
+

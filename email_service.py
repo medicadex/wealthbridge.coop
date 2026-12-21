@@ -822,6 +822,48 @@ def dispatch_welcome_email(
     EmailService.send_async([addr], subject=f"[Wealthbridge] {title}", text_body=msg, html_body=html_body, bcc=False)
 
 
+def dispatch_credentials_email(
+    db: Any,
+    email: str,
+    full_name: str,
+    member_code: str,
+    password: str,
+    reason: str = "registered",
+) -> bool:
+    """Emails a member their temporary portal password.
+
+    Returns True only when a send was actually attempted (email configured and not
+    paused, a valid recipient address, and a non-empty password), so callers can
+    report the TRUE delivery status instead of assuming success.
+    """
+    pwd = str(password or "").strip()
+    addr = str(email or "").strip().lower()
+    if not pwd or not addr or "@" not in addr:
+        return False
+    try:
+        if not is_email_category_enabled(db, "credentials"):
+            return False
+    except Exception:
+        return False
+    intro = (
+        "Your Wealthbridge Cooperative Portal password has been reset by an Administrator."
+        if str(reason).lower() == "reset"
+        else "Your Wealthbridge Cooperative Portal account is ready."
+    )
+    title = f"Your Wealthbridge Portal Temporary Password ({member_code})"
+    msg = (
+        f"Dear {full_name or 'Member'},\n\n"
+        f"{intro}\n\n"
+        f"Member Code: {member_code}\n"
+        f"Temporary Password: {pwd}\n\n"
+        f"Please sign in at {PORTAL_URL} and change your password immediately.\n\n"
+        f"Support: {OFFICIAL_EMAIL}"
+    )
+    html_body = _build_html_body(title=title, message=msg, category="SYSTEM", severity="INFO", action_route="login")
+    EmailService.send_async([addr], subject=f"[Wealthbridge] {title}", text_body=msg, html_body=html_body, bcc=False)
+    return True
+
+
 def dispatch_dva_created_email(
     db: Any,
     member_id: int,

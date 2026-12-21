@@ -2738,6 +2738,10 @@ function renderMembersManagementTable(list) {
               <span>🔑</span>
               <span class="hidden sm:inline">Reset</span>
             </button>
+            <button type="button" onclick="resendMemberCredentials(${m.id}, '${escapeAttr(m.member_code)}', '${escapeAttr(m.full_name)}')" title="Email a new temporary password to this member" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 font-bold text-[11px] transition flex items-center gap-1 shadow-sm">
+              <span>📧</span>
+              <span class="hidden sm:inline">Email</span>
+            </button>
             <button type="button" onclick="viewMemberStatementFromAdmin(${m.id})" title="View Consolidated Statement" class="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-600 text-[11px] transition">
               <span>📄</span>
             </button>
@@ -2968,6 +2972,12 @@ function openAdminResetPasswordModal(memberId, memberCode, fullName) {
 
   document.getElementById("reset-display-name").textContent = fullName;
   document.getElementById("reset-display-code").textContent = memberCode;
+  const result = document.getElementById("reset-result");
+  if (result) result.classList.add("hidden");
+  const pwEl = document.getElementById("reset-result-password");
+  if (pwEl) pwEl.textContent = "---";
+  const mailEl = document.getElementById("reset-result-email");
+  if (mailEl) mailEl.textContent = "";
   modal.classList.remove("hidden");
 }
 
@@ -2992,13 +3002,26 @@ async function confirmAdminResetPassword() {
       headers: { "Content-Type": "application/json" }
     });
 
-    const data = await res.json();
+    let data = {};
+    try { data = await res.json(); } catch (_) { data = {}; }
+
     if (!res.ok) {
       alert(`⚠️ Password Reset Failed: ${data.detail || "Could not reset password."}`);
-    } else {
-      alert(`🔑 Success: ${data.message}\n\nDefault Password: ${data.default_password}`);
-      closeAdminResetPasswordModal();
+      return;
     }
+
+    // Show the issued password persistently inside the modal (not a transient alert).
+    const pw = data.default_password || "";
+    const result = document.getElementById("reset-result");
+    const pwEl = document.getElementById("reset-result-password");
+    const mailEl = document.getElementById("reset-result-email");
+    if (pwEl) pwEl.textContent = pw || "temporary password issued";
+    if (mailEl) {
+      mailEl.textContent = data.email_sent
+        ? "✅ A copy has been emailed to the member."
+        : "⚠️ Email not delivered — copy this password and relay it securely (email is not enabled).";
+    }
+    if (result) result.classList.remove("hidden");
   } catch (err) {
     alert("Connection error occurred while resetting password.");
   } finally {
@@ -3006,6 +3029,27 @@ async function confirmAdminResetPassword() {
       btn.disabled = false;
       btn.textContent = "Confirm Reset";
     }
+  }
+}
+
+async function resendMemberCredentials(memberId, memberCode, fullName) {
+  if (!confirm(`Email a new temporary password to ${fullName || memberCode}?\n\nThis immediately invalidates their current password.`)) return;
+  try {
+    const res = await fetch(`${API_BASE_URL}/admin/members/${memberId}/resend-credentials`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" }
+    });
+    let data = {};
+    try { data = await res.json(); } catch (_) { data = {}; }
+    if (!res.ok) {
+      alert(`⚠️ Could not send credentials: ${data.detail || "request failed."}`);
+      return;
+    }
+    alert(data.email_sent
+      ? `✅ New temporary password emailed to ${fullName || memberCode}.`
+      : `⚠️ Email not delivered (email is not configured).\n\nTemporary password: ${data.default_password || "(not returned)"}\n\nRelay it to the member securely.`);
+  } catch (err) {
+    alert("Connection error occurred while sending credentials.");
   }
 }
 
@@ -21586,6 +21630,7 @@ window.closeAdminEditMemberModal = typeof closeAdminEditMemberModal !== "undefin
 window.openAdminResetPasswordModal = typeof openAdminResetPasswordModal !== "undefined" ? openAdminResetPasswordModal : () => {};
 window.closeAdminResetPasswordModal = typeof closeAdminResetPasswordModal !== "undefined" ? closeAdminResetPasswordModal : () => {};
 window.confirmAdminResetPassword = typeof confirmAdminResetPassword !== "undefined" ? confirmAdminResetPassword : () => {};
+window.resendMemberCredentials = typeof resendMemberCredentials !== "undefined" ? resendMemberCredentials : () => {};
 window.openAdminMemberFinancialHealth = typeof openAdminMemberFinancialHealth !== "undefined" ? openAdminMemberFinancialHealth : () => {};
 window.closeAdminFinancialHealthModal = typeof closeAdminFinancialHealthModal !== "undefined" ? closeAdminFinancialHealthModal : () => {};
 window.openApplicantDossier = typeof openApplicantDossier !== "undefined" ? openApplicantDossier : () => {};

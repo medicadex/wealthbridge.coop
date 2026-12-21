@@ -1589,16 +1589,33 @@ def register_member(payload: RegistrationRequest):
             pass
         pwd = result.get("default_password")
         is_custom_pw = bool(data.get("password") and str(data.get("password")).strip() and data["password"] not in ("Pass123*", DEFAULT_INITIAL_PASSWORD))
+        creds_emailed = False
+        if not is_custom_pw and pwd:
+            try:
+                from email_service import dispatch_credentials_email
+                creds_emailed = bool(dispatch_credentials_email(
+                    db=db,
+                    email=data.get("email") or "",
+                    full_name=result.get("full_name") or f"{data.get('first_name', '')} {data.get('last_name', '')}".strip(),
+                    member_code=result.get("member_code") or "",
+                    password=pwd,
+                    reason="registered",
+                ))
+            except Exception:
+                creds_emailed = False
         if is_custom_pw:
             resp_msg = f"Registration successful! Member Code {result['member_code']} assigned. You may now sign in with your chosen password."
+        elif creds_emailed:
+            resp_msg = f"Registration successful! Member Code {result['member_code']} assigned. A temporary password was emailed to you."
         else:
-            resp_msg = f"Registration successful! Member Code {result['member_code']} assigned. Default password: {pwd}."
+            resp_msg = f"Registration successful! Member Code {result['member_code']} assigned. Temporary password: {pwd}. Please save it now (email delivery is not enabled)."
         return {
             "status": "SUCCESS",
             "member_id": result["member_id"],
             "member_code": result["member_code"],
             "full_name": result["full_name"],
             "default_password": pwd,
+            "email_sent": creds_emailed,
             "is_custom_password": is_custom_pw,
             "bank_details": result.get("bank_details"),
             "message": resp_msg
@@ -1865,13 +1882,25 @@ def admin_update_member_biodata(member_id: int, payload: AdminUpdateBiodataReque
 
 @app.post("/api/admin/members/{member_id}/reset-password")
 def admin_reset_member_password(member_id: int, request: Request, user: Dict[str, Any] = Depends(require_permission("manage_members"))):
-    """Resets a member's access password to the official default and revokes all active sessions."""
+    """Resets a member's access password to a newly-issued temporary credential (emailed when configured) and revokes all active sessions."""
     try:
         result = db.admin_reset_member_password(member_id, reset_by=user["id"])
         # Revoke every active session for the member across both session stores (keep caller's current token if self-resetting).
         auth_hdr = request.headers.get("authorization", "")
         caller_token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else None
         _revoke_sessions_for(member_id, keep_token=caller_token if str(user.get("id")) == str(member_id) else None)
+        return result
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/admin/members/{member_id}/resend-credentials")
+def admin_resend_member_credentials(member_id: int, user: Dict[str, Any] = Depends(require_permission("manage_members"))):
+    """Re-issues a fresh temporary password for a member and emails it (admin convenience for delivery failures)."""
+    try:
+        result = db.admin_reset_member_password(member_id, reset_by=user["id"])
+        _revoke_sessions_for(member_id)
         return result
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))

@@ -123,7 +123,7 @@
       </div>
 
       <div class="p-3 my-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
-        💡 <strong>Initial Credentials:</strong> The member gets the next Member Code (e.g. <code>WMC-2026-xxx</code>) and initial password <code class="font-bold text-amber-950 bg-amber-200/70 px-1 rounded">Wealthbridge@2026</code>.
+        💡 <strong>Initial Credentials:</strong> The member gets the next Member Code (e.g. <code>WMC-2026-xxx</code>) and a secure initial password, which is emailed to them and shown to you after creation.
       </div>
 
       <form id="form-admin-add-member" onsubmit="handleAdminAddMemberSubmit(event)" class="space-y-5 text-xs">
@@ -517,10 +517,18 @@
           <span class="text-slate-500">Member Code:</span>
           <strong id="reset-display-code" class="font-mono text-amber-800">WMC-2026-xxx</strong>
         </div>
-        <div class="flex justify-between pt-2 border-t border-slate-200">
-          <span class="text-slate-500">New Password:</span>
-          <code class="font-mono font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">Wealthbridge@2026</code>
+        <div class="pt-2 border-t border-slate-200 text-slate-500 leading-relaxed">
+          A new, random temporary password will be generated and emailed to the member's registered address.
+          It is shown below after the reset &mdash; save it before closing.
         </div>
+      </div>
+
+      <div id="reset-result" class="hidden p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-2 mb-6">
+        <div class="flex justify-between items-center gap-3">
+          <span class="text-emerald-700">New Password:</span>
+          <code id="reset-result-password" class="font-mono font-bold text-emerald-900 bg-emerald-100 px-2 py-0.5 rounded select-all">---</code>
+        </div>
+        <div id="reset-result-email" class="text-[11px] text-emerald-700"></div>
       </div>
 
       <div class="flex items-center gap-3">
@@ -7078,10 +7086,10 @@
         <div>
           <div class="flex justify-between items-center mb-1">
             <label class="block font-bold text-slate-700">Access Password (Optional)</label>
-            <span class="text-[10px] text-slate-400">Default: Wealthbridge@2026</span>
+            <span class="text-[10px] text-slate-400">Optional &mdash; we generate &amp; email one if blank</span>
           </div>
           <div class="relative">
-            <input type="password" id="reg-password" placeholder="Set password or leave blank for default (Wealthbridge@2026)" class="w-full p-2.5 pr-10 rounded-lg border border-slate-300">
+            <input type="password" id="reg-password" placeholder="Set your own password or leave blank to receive a temporary one by email" class="w-full p-2.5 pr-10 rounded-lg border border-slate-300">
             <button type="button"
               onclick="(function(){var i=document.getElementById('reg-password'),e=document.getElementById('reg-pwd-eye');i.type=i.type==='password'?'text':'password';e.textContent=i.type==='password'?'👁️':'🙈';})()"
               class="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-600 transition focus:outline-none"
@@ -7090,7 +7098,7 @@
               <span id="reg-pwd-eye">👁️</span>
             </button>
           </div>
-          <span class="text-[10px] text-slate-400 block mt-1">If left blank, your default sign-in password will be <b>Wealthbridge@2026</b>.</span>
+          <span class="text-[10px] text-slate-400 block mt-1">If left blank, a secure temporary password is generated and emailed to you; you must change it on first sign-in.</span>
         </div>
 
         <!-- Statutory Fee Notice Box -->

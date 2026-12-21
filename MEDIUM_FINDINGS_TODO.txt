@@ -1,0 +1,154 @@
+================================================================================
+WEALTHBRIDGE MULTIPURPOSE COOPERATIVE SOCIETY — REMAINING MEDIUM FINDINGS
+SECURITY AUDIT TO-DO LIST
+================================================================================
+Source: prompt.txt (FULL-SCALE SOFTWARE ENGINEERING, SECURITY, FUNCTIONALITY AND
+        UI/UX AUDIT). CRITICAL and HIGH findings are already remediated
+        (see WEALTHBRIDGE_SYSTEM_DOCUMENTATION_A_TO_Z.txt, SECTION 29 & 30).
+Status: ALL ITEMS BELOW ARE PENDING — each changes governance powers, password
+        storage, or public API surface, so each needs an explicit owner decision
+        before implementation. Every completed fix must be recorded in
+        WEALTHBRIDGE_SYSTEM_DOCUMENTATION_A_TO_Z.txt (hard constraint).
+
+Severity: MEDIUM (5 items)
+================================================================================
+
+
+[ ] 1. PRESIDENT "god-mode" bypass  — PRIORITY: HIGH
+--------------------------------------------------------------------------------
+WHERE:
+  - wbmf_firestore.py  get_member_authorization_context()  (~L647-649)
+        if raw_role in ("SUPER_ADMIN", "PRESIDENT"):
+            perms_set.add("manage_admin_users")
+            perms_set.add("manage_officers")
+  - wbmf_api.py (~L686) treats PRESIDENT like SUPER_ADMIN / is_super_admin.
+
+IMPACT:
+  The President can create and modify admin users and officers, which is a
+  privilege escalation to full platform control. Separation of duties is broken
+  (a governance role gains technical RBAC powers).
+
+WHAT I WOULD DO:
+  1. Remove PRESIDENT from the manage_admin_users / manage_officers grant, so
+     only SUPER_ADMIN (and users explicitly granted those permissions) can
+     manage admin users and officers.
+  2. Keep PRESIDENT's legitimate governance / approval desks fully intact.
+  3. Grep every `"PRESIDENT" in user_roles ... or is_super_admin` bypass and
+     narrow each one to the specific permission it actually needs.
+  4. Add an audit log entry on any admin/officer role change.
+  5. Verify with an RBAC test asserting a PRESIDENT token now receives HTTP 403
+     on admin-user management endpoints.
+
+DECISION NEEDED: Yes (changes governance powers).
+DOCUMENT: Yes.
+
+
+[ ] 2. TECHNOLOGY_SYSTEMS_LEAD auto-granted ALL roles  — PRIORITY: HIGH
+--------------------------------------------------------------------------------
+WHERE:
+  - wbmf_firestore.py (~L629):
+        is_super = raw_role in ("SUPER_ADMIN", "TECHNOLOGY_SYSTEMS_LEAD")
+    then admin_roles is expanded to SUPER_ADMIN + PRESIDENT + GENERAL_SECRETARY
+    + FINANCIAL_SECRETARY + TREASURER + TECHNOLOGY_SYSTEMS_LEAD +
+    LEGAL_COMPLIANCE_LEAD, and every one of those roles' permissions is unioned.
+  - Same pattern in wbmf_db.py (~L891) and wbmf_db.py (~L1116).
+  - wbmf_api.py (~L6429 / ~L6488) also treat the role as all-access.
+
+IMPACT:
+  The Technology & Systems Lead silently receives every executive permission
+  (treasury, credit, settlement), which is privilege escalation far beyond
+  infrastructure duties.
+
+WHAT I WOULD DO:
+  1. Stop expanding TECH_LEAD to all roles — give it ONLY its own
+     ROLE_PERMISSIONS (infrastructure, RBAC configuration, audit inspection,
+     system parameters).
+  2. If broad access is genuinely required for operations, make it an explicit
+     opt-in flag rather than an implicit grant.
+  3. Verify with an RBAC test asserting TECH_LEAD is DENIED treasury/credit
+     actions.
+
+DECISION NEEDED: Yes.
+DOCUMENT: Yes.
+
+
+[ ] 3. 60-second permission cache delays revocation  — PRIORITY: HIGH
+--------------------------------------------------------------------------------
+WHERE:
+  - wbmf_api.py  get_current_user()  (~L664-676): returns session["cached_user"]
+    unchanged while (now - user_cached_at < 60).
+
+IMPACT:
+  After an admin revokes a role/permission or deactivates a user, the existing
+  token keeps the stale elevated permissions for up to 60 seconds (authorization
+  is not re-validated per request).
+
+WHAT I WOULD DO:
+  1. Bust the cached user (and call _revoke_sessions_for) whenever roles /
+     permissions change or a user is deactivated, so revocation is immediate.
+  2. Keep the cache only for the hot read path, or re-check a lightweight
+     `permissions_version` counter on each request.
+  3. Add a test that a revoked permission takes effect on the NEXT request
+     (not 60 seconds later).
+  Preserves performance while removing the stale-authorization window.
+
+DECISION NEEDED: Yes.
+DOCUMENT: Yes.
+
+
+[ ] 4. Legacy static password salt  — PRIORITY: MEDIUM
+--------------------------------------------------------------------------------
+WHERE:
+  - wbmf_firestore.py (~L44):
+        DEFAULT_SALT = os.getenv("AUTH_SALT", "wealthbridge_coop_pbkdf2_salt_2026")
+  - wbmf_db.py (~L49): same default.
+  - wbmf_db.py (~L108):
+        legacy_salt = salt or DEFAULT_SALT or "wealthbridge_coop_pbkdf2_salt_2026"
+
+IMPACT:
+  A well-known salt is hardcoded in source. A shared salt weakens resistance to
+  precomputation attacks and the value is effectively public.
+
+WHAT I WOULD DO:
+  1. Require AUTH_SALT from the environment and fail loudly at startup if it is
+     unset in production (no silent fallback).
+  2. Move to a per-user random salt stored alongside each password hash.
+  3. Because existing hashes depend on the current salt, implement a CONTROLLED
+     MIGRATION: verify with the old salt, then transparently re-hash with the new
+     scheme on the next successful login.
+  4. Do NOT rotate the salt without this migration path, or every user is locked
+     out.
+
+DECISION NEEDED: Yes (affects password storage).
+DOCUMENT: Yes.
+
+
+[ ] 5. Unauthenticated /api/config  — PRIORITY: MEDIUM
+--------------------------------------------------------------------------------
+WHERE:
+  - wbmf_api.py  get_configuration()  (~L1619-1629) has NO
+    Depends(get_current_user), so:
+        GET /api/config
+        GET /api/config?format=full
+    return statutory settings and regulatory constants (rates, thresholds,
+    possibly bank/contact details) to any anonymous caller.
+
+IMPACT:
+  Information disclosure of internal financial parameters that can be used to
+  probe the system.
+
+WHAT I WOULD DO:
+  1. Require authentication for /api/config (at minimum for format=full).
+  2. If the public login page needs a subset, expose ONLY a minimal, explicitly
+     safe public subset (e.g. society name) via a separate endpoint, keeping
+     rates/thresholds authenticated.
+  3. Confirm no login-page / offline path depends on the full config before
+     locking it down.
+  4. Add a test that an anonymous request to /api/config?format=full returns
+     HTTP 401.
+
+DECISION NEEDED: Yes.
+DOCUMENT: Yes.
+================================================================================
+END OF MEDIUM FINDINGS TO-DO LIST
+================================================================================

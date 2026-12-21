@@ -227,41 +227,26 @@ class FirestoreMembersMixin:
         member_email = str(m.get("email") or "").strip()
         full_name = str(m.get("full_name") or "").strip() or f"{m.get('first_name', '')} {m.get('last_name', '')}".strip() or "Member"
         member_code = str(m.get("member_code") or f"WMC-{member_id}")
+        email_sent = False
         if member_email:
             try:
-                import threading
-                from email_service import EmailService, PORTAL_URL, OFFICIAL_EMAIL
-                def _send_reset_mail() -> None:
-                    try:
-                        subject = "[Wealthbridge] Your Cooperative Portal Temporary Password"
-                        text_body = (
-                            f"Dear {full_name},\n\n"
-                            f"Your Wealthbridge Cooperative Portal password has been reset by an Administrator.\n\n"
-                            f"Member Code: {member_code}\n"
-                            f"Temporary Password: {pw}\n\n"
-                            f"Please sign in at {PORTAL_URL} and change your password immediately.\n\n"
-                            f"Support: {OFFICIAL_EMAIL}"
-                        )
-                        html_body = (
-                            f"<p>Dear <strong>{full_name}</strong>,</p>"
-                            f"<p>Your Wealthbridge Cooperative Portal password has been reset by an Administrator.</p>"
-                            f"<p><strong>Member Code:</strong> {member_code}<br>"
-                            f"<strong>Temporary Password:</strong> <code>{pw}</code></p>"
-                            f"<p>Please sign in at <a href='{PORTAL_URL}'>{PORTAL_URL}</a> and change your password immediately.</p>"
-                            f"<p>Support: {OFFICIAL_EMAIL}</p>"
-                        )
-                        EmailService.send_email_sync([member_email], subject=subject, text_body=text_body, html_body=html_body, bcc=False)
-                    except Exception:
-                        pass
-                threading.Thread(target=_send_reset_mail, daemon=True).start()
+                from email_service import dispatch_credentials_email
+                email_sent = bool(dispatch_credentials_email(
+                    db=self,
+                    email=member_email,
+                    full_name=full_name,
+                    member_code=member_code,
+                    password=pw,
+                    reason="reset",
+                ))
             except Exception:
-                pass
+                email_sent = False
 
         return {
             "status": "success",
             "default_password": pw,
-            "email_sent": bool(member_email),
-            "message": f"Password reset to temporary credential{' and emailed to ' + member_email if member_email else ''}; member must change on next login.",
+            "email_sent": email_sent,
+            "message": f"Password reset to a new temporary credential{' and emailed to ' + member_email if email_sent else ''}; member must change it on next login.",
         }
 
     def admin_get_member_full(self, member_id: int, viewer_roles: Optional[List[str]] = None, **kwargs) -> Dict[str, Any]:
