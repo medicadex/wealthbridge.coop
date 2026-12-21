@@ -8,7 +8,7 @@ Official Secretariat Email: wealthbridge.coopsociety@gmail.com
 =============================================================================
 Safely wipes all test cooperator records, accounts, loans, and ledgers
 while preserving foundational regulatory rules, chart of accounts, and admin.
-Supports both Supabase Cloud PostgreSQL and Local MySQL.
+Supports both Cloud PostgreSQL and Local MySQL.
 """
 
 import os
@@ -63,18 +63,18 @@ FOUNDATION_TABLES = [
     "admin_users"
 ]
 
-def wipe_supabase():
+def wipe_postgres():
     import psycopg2
-    supabase_url = os.getenv("SUPABASE_DB_URL")
-    if not supabase_url:
-        print("[SKIP] SUPABASE_DB_URL not configured.")
+    pg_url = os.getenv("DATABASE_URL")
+    if not pg_url:
+        print("[SKIP] DATABASE_URL not configured.")
         return False
 
     print("\n" + "=" * 70)
-    print(" PURGING TEST DATA ON SUPABASE CLOUD POSTGRESQL")
+    print(" PURGING TEST DATA ON CLOUD POSTGRESQL")
     print("=" * 70)
     
-    conn = psycopg2.connect(supabase_url)
+    conn = psycopg2.connect(pg_url)
     conn.autocommit = True
     cur = conn.cursor()
 
@@ -82,9 +82,9 @@ def wipe_supabase():
         table_list_str = ', '.join([f'public.{t}' for t in TABLES_TO_WIPE])
         print(f"[*] Truncating {len(TABLES_TO_WIPE)} test tables with RESTART IDENTITY CASCADE...")
         cur.execute(f"TRUNCATE TABLE {table_list_str} RESTART IDENTITY CASCADE;")
-        print("[+] Supabase tables truncated and sequences reset to 1 successfully!")
+        print("[+] PostgreSQL tables truncated and sequences reset to 1 successfully!")
 
-        print("\n[*] Supabase Verification:")
+        print("\n[*] PostgreSQL Verification:")
         for t in TABLES_TO_WIPE:
             cur.execute(f"SELECT COUNT(*) FROM public.{t};")
             cnt = cur.fetchone()[0]
@@ -92,7 +92,7 @@ def wipe_supabase():
                 print(f"  [WARNING] {t}: {cnt} rows remaining!")
         print("  [+] All 32 test tables confirmed at 0 rows.")
 
-        print("\n[*] Preserved Foundation Tables in Supabase:")
+        print("\n[*] Preserved Foundation Tables in PostgreSQL:")
         for f in FOUNDATION_TABLES:
             cur.execute(f"SELECT COUNT(*) FROM public.{f};")
             print(f"  [PRESERVED] {f}: {cur.fetchone()[0]} rows")
@@ -107,7 +107,7 @@ def wipe_mysql():
     db_host = os.getenv("DB_HOST", "127.0.0.1")
     db_port = int(os.getenv("DB_PORT", 3306))
     db_user = os.getenv("DB_USER", "root")
-    db_pass = os.getenv("DB_PASSWORD", "Loveth123.")
+    db_pass = os.getenv("DB_PASSWORD", "")
     db_name = os.getenv("DB_NAME", "wbmf")
 
     print("\n" + "=" * 70)
@@ -154,8 +154,8 @@ def wipe_mysql():
 if __name__ == "__main__":
     target = sys.argv[1].lower() if len(sys.argv) > 1 else "both"
     
-    if target in ("supabase", "cloud", "both"):
-        wipe_supabase()
+    if target in ("postgres", "cloud", "both"):
+        wipe_postgres()
     if target in ("mysql", "local", "both"):
         wipe_mysql()
 

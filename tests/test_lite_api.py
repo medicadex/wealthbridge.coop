@@ -17,7 +17,7 @@ import sys
 
 # Force local MySQL testing engine to isolate from cloud database and prevent network timeouts
 os.environ["DB_ENGINE"] = "mysql"
-os.environ["SUPABASE_DB_URL"] = ""
+os.environ["DATABASE_URL"] = ""
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 

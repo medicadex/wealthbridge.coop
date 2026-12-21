@@ -401,8 +401,8 @@ edistribute_remittance: Reallocations between ledger accounts recalculate
 - Added MIN_SHARE_REMITTANCE_AMOUNT ('500.00') to:
   * wbmf_cooperative_schema.sql (MySQL baseline)
   * sql/wbmf_cooperative_schema.sql (MySQL app package)
-  * supabase_seed_data.sql and sql/supabase_seed_data.sql (PostgreSQL seed data)
-  * supabase_full_migration.sql and sql/supabase_full_migration.sql (PostgreSQL migration)
+  * postgres_seed_data.sql and sql/postgres_seed_data.sql (PostgreSQL seed data)
+  * postgres_full_migration.sql and sql/postgres_full_migration.sql (PostgreSQL migration)
 
 4. CONTRIBUTION TIER AUTO-EVALUATION ENHANCEMENT
 -------------------------------------------------
@@ -514,10 +514,10 @@ SECTION 20: NOVEMBER 24-25, 2026 ENHANCEMENTS & ACCOUNTING CHANGELOG
 2. LOCAL POSTGRESQL SANDBOX & ISOLATION TOOLKIT (NOV 25)
 --------------------------------------------------------------------------------
 - Provisioned local PostgreSQL 18 sandbox database (`wealthbridge_sandbox` on
-  127.0.0.1:5432) replicated from live Supabase public schema.
+  127.0.0.1:5432) replicated from the live PostgreSQL public schema.
 - Updated `wbmf_db.py` (`_resolve_pg_url`, `_parse_pg_creds`, `_get_pg_pool`) to
   route to `LOCAL_DB_URL` with `sslmode=prefer` when `DB_ENGINE=local_sandbox`,
-  while keeping Render/production defaulting to Supabase (`sslmode=require`).
+  while keeping Render/production defaulting to the cloud PostgreSQL database (`sslmode=require`).
 - Added `sync_from_live.py` / `sync_from_live.bat`, `verify_sandbox.py` /
   `test_sandbox.bat`, and `start_local_sandbox.bat` (with `.env` strictly git-ignored).
 
@@ -1822,8 +1822,218 @@ NEXT STAGES (NOT YET IMPLEMENTED)
 ---------------------------------
 All eight marketplace stages (Stage 1 foundation → Stage 8 administration,
 testing and reporting) are now delivered. Remaining work is OPERATIONAL, not
-further development: apply the reversible migrations to Supabase, supply real
+further development: apply the reversible migrations to the PostgreSQL database, supply real
 SureGift credentials to activate the External Market transport, and run the
 Scenario 8 acceptance walk-through against the sandbox.
+================================================================================
+
+
+SECTION 29: FULL-SCALE SECURITY AUDIT — CRITICAL & HIGH REMEDIATION
+================================================================================
+Scope reference: `prompt.txt` (FULL-SCALE SOFTWARE ENGINEERING, SECURITY,
+FUNCTIONALITY AND UI/UX AUDIT — Stage 1 discovery → Stage 2 audit → Stage 3
+findings → Stage 4 implement CRITICAL/HIGH fixes) and `Review Prompt File.md`
+(Stage 1 architecture overview + Stage 2 verified findings tables).
+Objective: remediate the confirmed CRITICAL and HIGH findings from the audit
+WITHOUT exposing secrets, weakening authentication, silently changing any
+financial formula or business rule, or breaking working functionality. Every
+change is traceable and was re-verified in-process after application.
+
+IMPORTANT CONTEXT
+-----------------
+- The primary datastore is now FIRESTORE (NoSQL) via the `wbmf_firestore*.py`
+  adapters (selected with `DB_ENGINE=firestore`). The legacy PostgreSQL/MySQL
+  paths remain for local/sandbox use.
+- Squad/GTCO is the ONLY live payment gateway. Paystack was removed upstream in
+  commit `2cad70e` (so the "hardcoded Paystack secret" finding is N/A — see
+  HIGH-1 below).
+
+OWNER DECISIONS (RECORDED)
+--------------------------
+- Fix CRITICAL findings first, then proceed to the HIGH findings only after
+  explicit approval ("Proceed to HIGH fixes").
+- Remove Supabase COMPLETELY (branding, config, schema-file names and
+  Supabase-only scripts/guides). The app continues to use plain PostgreSQL via
+  `DATABASE_URL` (Supabase was only ever hosting Postgres), plus Firestore.
+- Stored XSS: apply a TARGETED high-risk fix (escape reachable/exploitable
+  sinks) rather than a global rewrite — chosen to minimise regression risk.
+- Token-in-URL: replace session tokens in download URLs with SHORT-LIVED,
+  signed, single-purpose DOWNLOAD TOKENS fetched via an authenticated call.
+
+BACKEND CHANGES — CRITICAL
+--------------------------
+C1 — COMPLETE SUPABASE REMOVAL
+- Removed the hardcoded production Postgres/Supabase credential block from
+  `wbmf_db.py`: `_resolve_pg_url()` no longer falls back to a hardcoded Supabase
+  URL — the Postgres URL is derived from `DATABASE_URL` only. This eliminates
+  the committed production password (Stage 2 CRITICAL #1).
+- Removed the Supabase client configuration block from `config.js`; scrubbed
+  Supabase references from `.env.example` and `render.staging.yaml`; removed the
+  `pooler.supabase` keyword reference in `app.js`.
+- Renamed the six schema/seed SQL files to drop the `supabase_` prefix
+  (`postgres_schema.sql`, `postgres_seed_data.sql`, `postgres_full_migration.sql`
+  — root and `sql/` copies) and scrubbed "SUPABASE" text from their headers.
+- Deleted Supabase-only artefacts: `SUPABASE_MIGRATION_GUIDE.md`,
+  `docs/SUPABASE_MIGRATION_GUIDE.md`, `apply_supabase_migration.py`,
+  `verify_supabase_connection.py`.
+- Scrubbed Supabase references (and hardcoded MySQL passwords) from the
+  general-purpose dev utility scripts (`migrations/wipe_test_data.py`,
+  `wipe_test_data.py`, `sync_from_live.py`, `verify_sandbox.py`,
+  `tests/test_lite_api.py`, `db_local.js`).
+- This also removes the permissive Supabase RLS surface (`USING (true)` on all
+  tables) because the Supabase migration is no longer part of the stack.
+
+C2 — FORGEABLE SESSION TOKENS (AUTH BYPASS)
+- `_session_signing_key()` (`wbmf_api.py` ~L434) now derives the HMAC key ONLY
+  from `SESSION_SECRET` / `SECRET_KEY`. It no longer falls back to a hardcoded
+  constant nor to the DB URL. If neither secret is configured the server
+  generates a random per-process `_EPHEMERAL_SESSION_SECRET`, which FAILS
+  CLOSED: existing tokens cannot be verified and, because the predictable
+  constant is gone, tokens cannot be forged.
+
+C3 & C4 — SESSIONS NOT INVALIDATED ON PASSWORD CHANGE / ADMIN RESET
+- New helper `_revoke_sessions_for(target_id, keep_token=None)`
+  (`wbmf_api.py` ~L567) deletes every session for a member across BOTH the SQL
+  store and Firestore `auth_sessions`.
+- Wired into: member change-password (`wbmf_api.py` ~L1449), the logout-all path
+  (~L1871) and administrative password reset for `admin-{id}` (~L6545). A
+  compromised session no longer survives a credential change.
+
+BACKEND CHANGES — HIGH
+----------------------
+HIGH-1 — PAYSTACK SECRET: N/A. `paystack_service.py` was already deleted
+  upstream (commit `2cad70e`); Squad/GTCO is the only gateway. No code change
+  required; recorded for traceability.
+HIGH-3 — PAYMENT VERIFICATION FAILS OPEN (money risk). `verify_transaction`
+  in `squad_service.py` (~L211) now fails CLOSED: any non-success / non-200
+  gateway response or raised exception returns `{"verified": False,
+  "amount": 0.0}` (~L233–L250) instead of the previous `verified: True`.
+HIGH-5 — PLAINTEXT SESSION STORE. Sessions are now keyed by a SHA-256 token
+  hash (`_token_hash`, `wbmf_api.py` ~L427). `_create_session`,
+  `_load_sessions`, `get_current_user` and both logout paths use the hash; raw
+  session tokens are no longer written to `wbmf_sessions.json` or Firestore.
+HIGH-6 — IN-MEMORY-ONLY RATE LIMITING. Login throttling is now persistent,
+  backed by the `login_attempts` collection (`_RATE_LIMIT_COLLECTION`,
+  `wbmf_api.py` ~L355) through `_load_persisted_attempts` / `_persist_attempts` /
+  `_clear_login_attempts` (~L389) and enforced by `_enforce_login_rate_limit`
+  (~L402). The login handler enforces the limit (~L1255) and clears the counter
+  on success (~L1259), so throttling now survives restarts and is shared across
+  workers.
+HIGH-7 — ERROR-DETAIL LEAK. A global
+  `@app.exception_handler(StarletteHTTPException)` sanitizer (`wbmf_api.py`
+  ~L89) masks any `>= 500` response detail (the full detail is logged
+  server-side) while preserving 4xx user-facing validation messages unchanged.
+HIGH-8 — IDOR ON LOGIN PROMPTS. `GET /api/members/{member_id}/login-prompts`
+  (`wbmf_api.py` ~L4617) now returns 403 unless `member_id == user["id"]`, or the
+  caller holds `view_all_members` / `is_executive`.
+HIGH-9 — SESSION TOKEN IN URL QUERY PARAMETER. Introduced short-lived,
+  single-purpose DOWNLOAD TOKENS: `_sign_download_token` (~L484) and
+  `_verify_download_token` (~L501) issue/verify an HMAC-signed token carrying a
+  `dl.` prefix and a `p: "dl"` claim (distinct from session tokens), with a
+  bounded TTL. A new authenticated endpoint `POST /api/auth/download-token`
+  (`wbmf_api.py` ~L1283) mints one for the caller. `_resolve_download_user`
+  accepts either a normal session Bearer token or a valid download token for the
+  PDF endpoints. Session tokens are no longer placed in download URLs.
+HIGH — STORED XSS (`app.js`). A targeted fix escaped the reachable/exploitable
+  sinks:
+    * `escapeHTML` (entity encoding) for values interpolated into `innerHTML`
+      element text.
+    * `escapeAttr` STRENGTHENED so it is safe inside a double-quoted HTML
+      attribute that itself contains a single-quoted JS string
+      (e.g. `onclick="fn('${escapeAttr(v)}')"`) — it now escapes
+      `\ & < > " '`.
+    * Applied to member/KYC/KYC-approval tables (`member_code`, `full_name`,
+      names, `email`, `phone`, `contribution_tier`, `gender`, `marital_status`,
+      employer/address), loan lists (`loan_reference`, `application_date`,
+      member names/codes), inward-upload and statement rows
+      (`payment_reference`, `payment_date`, `member_name`, `member_code`,
+      `bank_name`, `filename`), adjustments (`narration`, `bank_reference`,
+      `maker_name`), dividend advice & allocations, exit records, chart-of-
+      accounts / trial-balance / income-statement / balance-sheet rows,
+      cooperative bank-account cards, transaction categories/refs, `<option>`
+      dropdowns and the guarantor datalist, plus every inline `onclick=`
+      argument (receipt/loan/reset/role/edit/delete/foreclosure/copy/group-link
+      handlers). See FRONTEND CHANGES for the anchor list.
+
+FRONTEND CHANGES
+----------------
+`index.html`
+  - No structural change required for this cycle beyond the existing
+    cache-buster; the audit fixes are in `app.js` behaviour.
+`app.js`
+  - Added/confirmed the canonical escapers: `escapeHTML` (~L91, exported on
+    `window`) and a STRENGTHENED `escapeAttr` (~L9888) safe in attribute +
+    inline-JS-string context. All inline `onclick="…"` sinks now use
+    `escapeAttr(...)` and all `innerHTML` text sinks now use `escapeHTML(...)`
+    (representative anchors: `openViewReceiptModal`, `openAdminResetPasswordModal`,
+    `openModifyLoanModal`, `openLoanAppealModal`, `handleDeleteRole`,
+    `deleteAdminUser` / `openEditAdminUserModal` / `openResetAdminPasswordModal`,
+    `openEditSubTxnModal`, `openPaymentWaterfallModal`, `openNotificationRoute`,
+    `openForeclosureModal`, `downloadAdvicePdfForPeriod`,
+    `downloadLoanOfferSchedulePdf`, `copyAccountNumberToClipboard`,
+    `copyGroupJoinLink`).
+  - HIGH-9 download flow: `downloadLoanOfferSchedulePdf` is now async — it
+    calls `POST /auth/download-token` and opens
+    `/loans/{id}/offer-schedule/pdf?token=<downloadToken>` (no session token in
+    the URL). `buildReportDownloadUrl` and `downloadMasterAccountingPack` no
+    longer append a session token. The only remaining `?token=` usage is the
+    new short-lived download token.
+  - Removed the `pooler.supabase` keyword reference (C1).
+
+TESTS / VERIFICATION HARNESSES
+------------------------------
+Throwaway in-process harnesses (created, run, then DELETED after use — they are
+NOT committed):
+  - `_verify_high.py`  — 13 checks covering C2/C3/C4, HIGH-5/6/7/8 → ALL PASS.
+  - `_verify_dl.py`    — 8 checks covering the download-token issue/verify and
+    its distinction from session tokens → ALL PASS.
+  - `_verify_rl.py`    — 6 checks covering persistent login rate limiting
+    (persist / enforce / clear-on-success) → ALL PASS.
+  - `_verify_xss.js`   — extracted the real `escapeAttr` from `app.js` by
+    brace-matching and proved attribute-safety, JS-string-safety and round-trip
+    recovery against 12 payloads (double-quote breakout, single-quote breakout,
+    `</script>` injection, backslash+quote, trailing backslash, `\'`, `\\'`,
+    `&lt;…&gt;`, benign, empty, null) plus 11 round-trip checks → ALL PASS.
+
+VERIFICATION
+------------
+- `python -m py_compile wbmf_api.py` and `squad_service.py` → exit 0.
+- `node --check app.js` → EXIT=0; IDE diagnostics on `app.js` → empty.
+- `_verify_high.py` → ALL PASS (13 checks).
+- `_verify_dl.py` → ALL PASS (8 checks).
+- `_verify_rl.py` → ALL PASS (6 checks).
+- `_verify_xss.js` → RESULT: ALL PASS (12 payload safety + 11 round-trip).
+- Grep-confirmed: no remaining `onclick="…"` sink uses `escapeHTML(` (all use
+  `escapeAttr`), and no weak quote-escaping patterns remain in the escaping
+  flags.
+- `git status` confirms the working tree: Supabase removal (deleted
+  `supabase_*.sql`, `apply_supabase_migration.py`, `verify_supabase_connection.py`,
+  the Supabase guides; added `postgres_*.sql`) plus the `wbmf_api.py`,
+  `squad_service.py`, `wbmf_db.py`, `config.js`, `db_local.js` and `app.js`
+  edits. Approximately 24 files changed.
+
+SAFEGUARDS OBSERVED
+-------------------
+- No secret was printed or committed; the hardcoded credentials were REMOVED,
+  not relocated.
+- Authentication was never weakened — the only auth changes tighten it (fail-
+  closed signing key, session revocation, download-token scoping, IDOR guard,
+  persistent rate limiting, 5xx detail masking).
+- No financial formula or business rule was silently changed. Payment
+  verification now correctly fails CLOSED (money-safe) instead of open.
+- SQL remained parameterized; money remains `NUMERIC/DECIMAL` (no floating
+  point introduced).
+- All changes are traceable (git) and independently re-verified in-process;
+  throwaway harnesses were deleted after use.
+
+OPEN ITEMS (NOT YET REMEDIATED — PENDING OWNER DECISION)
+--------------------------------------------------------
+- CRITICAL #2: default admin password `Pass123*` (and default member password
+  `Wealthbridge@2026`) hardcoded as fallbacks (`wbmf_db.py`). NOT yet changed —
+  it would alter first-run provisioning and needs an explicit decision.
+- MEDIUM findings remain open: `PRESIDENT` role bypass (god mode);
+  `TECHNOLOGY_SYSTEMS_LEAD` auto-granted all roles; legacy static password salt;
+  60-second permission cache delaying revocation; `/api/config` reachable
+  without authentication.
 ================================================================================
 
