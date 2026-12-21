@@ -954,6 +954,13 @@ class WealthbridgeFirestoreDB(
             seen_keys.add((int(r.get("member_id") or 0), str(r.get("payment_reference") or "").strip().upper()))
 
         reg_members = self.fs.query_eq("members", "registration_verification_status", "RECEIPT_UPLOADED", limit=100)
+        reg_fee_total = 3000.0
+        if reg_members:
+            try:
+                cfg = self.get_system_config() if hasattr(self, "get_system_config") else {}
+                reg_fee_total = float((cfg or {}).get("REGISTRATION_FEE") or 2000.0) + float((cfg or {}).get("PASSBOOK_FEE") or 1000.0)
+            except Exception:
+                reg_fee_total = 3000.0
         for m in reg_members:
             mid = int(m.get("id") or 0)
             ref = str(m.get("registration_payment_reference") or f"REG-{m.get('member_code') or mid}").strip()
@@ -968,7 +975,7 @@ class WealthbridgeFirestoreDB(
                 "member_code": m.get("member_code") or f"WMC-{mid}",
                 "member_name": fname or f"Member #{mid}",
                 "phone": m.get("phone"),
-                "amount": 3000.0,
+                "amount": reg_fee_total,
                 "payment_date": str(m.get("updated_at") or m.get("created_at") or "")[:10],
                 "bank_name": "Polaris Bank Limited (Registration)",
                 "payment_reference": ref,
