@@ -481,10 +481,17 @@ class FirestoreTreasuryMixin:
             if billing_period
             else self.fs.list_collection("payment_advices", page_size=500)
         )
-        members = self.fs.list_collection("members", page_size=300)
-        mmap = {str(m.get("id", m.get("_doc_id"))): m for m in members}
+        if hasattr(self, "_get_member_label_map"):
+            lmap = self._get_member_label_map()
+            mmap = {
+                str(mid): {"id": mid, "full_name": info.get("member_name"), "member_code": info.get("member_code")}
+                for mid, info in lmap.items()
+            }
+        else:
+            members = self.fs.list_collection("members", page_size=300)
+            mmap = {str(m.get("id", m.get("_doc_id"))): m for m in members}
         advices = [self._format_advice_doc(r, mmap) for r in rows]
-        advices.sort(key=lambda x: (str(x.get("billing_period", "")), int(x.get("id") or 0)), reverse=True)
+        advices.sort(key=lambda x: (str(x.get("billing_period", "")), int(x.get("member_id") or 0), str(x.get("id") or "")), reverse=True)
         tot_exp = round(sum(a["totals"]["total_expected"] for a in advices), 2)
         tot_col = round(sum(a["totals"]["total_paid"] for a in advices), 2)
         tot_out = round(sum(a["totals"]["outstanding_balance"] for a in advices), 2)
