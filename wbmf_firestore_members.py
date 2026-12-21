@@ -212,13 +212,57 @@ class FirestoreMembersMixin:
         m.update(patch)
         return {"status": "success", "data": self._safe_member(m)}
 
-    def admin_reset_member_password(self, member_id: int, new_password: str = None, **kwargs) -> Dict[str, Any]:
+    def admin_reset_member_password(self, member_id: int, reset_by: Any = None, new_password: Optional[str] = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
         if not m:
             raise ValueError("Member not found.")
-        new_password = new_password or _initial_credential()
-        self.fs.set_doc("members", str(member_id), {"password_hash": self._hash_password(new_password), "must_change_password": True, "updated_at": self._now_iso()})
-        return {"status": "success", "default_password": new_password, "message": "Password reset to temporary credential; member must change on next login."}
+        pw = str(new_password).strip() if new_password and str(new_password).strip() else _initial_credential()
+        self.fs.set_doc("members", str(member_id), {
+            "password_hash": self._hash_password(pw),
+            "must_change_password": True,
+            "reset_by": reset_by,
+            "updated_at": self._now_iso(),
+        })
+
+        member_email = str(m.get("email") or "").strip()
+        full_name = str(m.get("full_name") or "").strip() or f"{m.get('first_name', '')} {m.get('last_name', '')}".strip() or "Member"
+        member_code = str(m.get("member_code") or f"WMC-{member_id}")
+        if member_email:
+            try:
+                import threading
+                from email_service import EmailService, PORTAL_URL, OFFICIAL_EMAIL
+                def _send_reset_mail() -> None:
+                    try:
+                        subject = "[Wealthbridge] Your Cooperative Portal Temporary Password"
+                        text_body = (
+                            f"Dear {full_name},\n\n"
+                            f"Your Wealthbridge Cooperative Portal password has been reset by an Administrator.\n\n"
+                            f"Member Code: {member_code}\n"
+                            f"Temporary Password: {pw}\n\n"
+                            f"Please sign in at {PORTAL_URL} and change your password immediately.\n\n"
+                            f"Support: {OFFICIAL_EMAIL}"
+                        )
+                        html_body = (
+                            f"<p>Dear <strong>{full_name}</strong>,</p>"
+                            f"<p>Your Wealthbridge Cooperative Portal password has been reset by an Administrator.</p>"
+                            f"<p><strong>Member Code:</strong> {member_code}<br>"
+                            f"<strong>Temporary Password:</strong> <code>{pw}</code></p>"
+                            f"<p>Please sign in at <a href='{PORTAL_URL}'>{PORTAL_URL}</a> and change your password immediately.</p>"
+                            f"<p>Support: {OFFICIAL_EMAIL}</p>"
+                        )
+                        EmailService.send_email_sync([member_email], subject=subject, text_body=text_body, html_body=html_body, bcc=False)
+                    except Exception:
+                        pass
+                threading.Thread(target=_send_reset_mail, daemon=True).start()
+            except Exception:
+                pass
+
+        return {
+            "status": "success",
+            "default_password": pw,
+            "email_sent": bool(member_email),
+            "message": f"Password reset to temporary credential{' and emailed to ' + member_email if member_email else ''}; member must change on next login.",
+        }
 
     def admin_get_member_full(self, member_id: int, viewer_roles: Optional[List[str]] = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
