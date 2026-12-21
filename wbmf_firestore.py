@@ -793,8 +793,7 @@ class WealthbridgeFirestoreDB(
             if r.status_code == 200:
                 for item in r.json():
                     if "document" in item:
-                        from wbmf_firestore import _decode_fields
-                        members.append(_decode_fields(item["document"].get("fields", {})))
+                        members.append(_decode_doc(item["document"]))
         except Exception:
             members = []
         member_map: Dict[int, Dict[str, Any]] = {}
