@@ -1,0 +1,15 @@
+{
+  "appId": "coop.wealthbridge.app",
+  "appName": "Wealthbridge",
+  "webDir": "www",
+  "server": {
+    "url": "https://wealthbridge-app.onrender.com",
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
+  },
+  "backgroundColor": "#0B192C"
+}

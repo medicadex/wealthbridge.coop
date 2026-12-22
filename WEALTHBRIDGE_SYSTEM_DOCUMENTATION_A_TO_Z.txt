@@ -2362,3 +2362,87 @@ SAFEGUARDS
 - Auth/permissions unchanged; the endpoints keep their existing officer guards.
 ================================================================================
 
+SECTION 34: STANDALONE ANDROID APP (.apk) — CAPACITOR SHELL
+================================================================================
+GOAL
+----
+Package the existing Wealthbridge web portal as a standalone Android application
+(.apk) for direct distribution to members, WITHOUT rewriting or changing the
+FastAPI + Firestore backend or the web frontend. The app is a native Android
+shell that loads the live portal in a full-screen WebView; all business logic,
+payments (Squad/GTCO) and reporting continue to run on the server.
+
+APPROACH CHOSEN
+---------------
+- Route: Capacitor 6 (native shell). Selected over Bubblewrap/TWA because it also
+  supports native plugins (push notifications, biometric login, camera, file
+  sharing) for future phases.
+- Distribution: direct signed APK to members (sideload) — no Google Play listing,
+  which avoids Play's financial-app review requirements and the USD 25 fee.
+- Host: the live hosted URL (https://wealthbridge-app.onrender.com); no custom
+  domain is required for direct-APK distribution.
+
+PROJECT LOCATION & COMPONENTS
+-----------------------------
+New, self-contained project under `mobile/` (the FastAPI app is untouched):
+- `mobile/package.json`               — Capacitor 6 CLI/core/android + assets deps.
+- `mobile/capacitor.config.json`      — appId `coop.wealthbridge.app`, appName
+                                        "Wealthbridge", webDir `www`, and
+                                        `server.url` = the live portal (so the app
+                                        always serves the current site).
+- `mobile/www/index.html`             — branded offline fallback page (shown only
+                                        if the portal is momentarily unreachable).
+- `mobile/resources/`                 — source icon/splash derived from the
+                                        existing `static/icons/icon-512.png`.
+- `mobile/android/`                   — generated native Android (Gradle) project:
+    * INTERNET permission present (from the Capacitor template).
+    * Launcher icons + splash screens generated (87 assets) via
+      `@capacitor/assets` from the existing logo.
+    * `allowMixedContent=false`, `cleartext=false`,
+      `webContentsDebuggingEnabled=false` (finance-grade defaults).
+- `mobile/.gitignore`                 — excludes `node_modules/`, Gradle build
+                                        output and keystores from version control.
+
+BEHAVIOUR
+---------
+- The installed app opens straight into the live portal full-screen (no browser bar).
+- Because it loads the hosted URL, updating the website updates the app instantly —
+  no APK rebuild needed for content changes (only for native/icon changes).
+- The web app's existing service worker continues to provide PWA caching.
+
+BUILD ENVIRONMENT (this machine)
+--------------------------------
+- Present: Node v26.13.1, npm 11.20.0, JDK 17 (Temurin) — all Capacitor 6 compatible.
+- Missing: the Android SDK (required to compile the APK). It is installed together
+  with Android Studio, or via the standalone "Android command-line tools".
+
+HOW TO PRODUCE THE SIGNED APK (OPERATOR STEPS)
+----------------------------------------------
+1. Install Android Studio (installs the Android SDK). Open it once so the SDK and
+   platform-tools finish downloading; accept the SDK licences.
+2. In `mobile/`, run:  npx cap sync android   (already run; re-run after web changes)
+3. Open the native project:  npx cap open android   (launches Android Studio)
+4. In Android Studio: Build > Generate Signed Bundle / APK > APK.
+   - Create a NEW keystore (keep the .jks file and its passwords safe and backed up;
+     losing it prevents shipping updates that install over the existing app).
+   - Choose `release`, both signing keys (V1 + V2).
+5. The signed APK lands in `mobile/android/app/release/app-release.apk`; distribute
+   this file to members (WhatsApp / email / your portal).
+   Alternatively, from the CLI with the SDK installed:
+     cd mobile/android && gradlew.bat assembleRelease
+
+SAFEGUARDS
+----------
+- No backend, database, payment or reporting code changed; the mobile project is
+  additive and isolated under `mobile/`.
+- Shipping: members must enable "Install unknown apps" for their file source the
+  first time (standard for sideloaded APKs).
+
+PENDING / NEXT PHASE (OPTIONAL)
+-------------------------------
+- Native push notifications via FCM; biometric login; in-app PDF/XLSX download.
+- If Play Store publishing is later desired: adopt a custom domain, add
+  `/.well-known/assetlinks.json` to FastAPI, and complete Play's financial-app
+  declarations. (Not required for direct-APK distribution.)
+================================================================================
+

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Wealthbridge</string>
+    <string name="title_activity_main">Wealthbridge</string>
+    <string name="package_name">coop.wealthbridge.app</string>
+    <string name="custom_url_scheme">coop.wealthbridge.app</string>
+</resources>
