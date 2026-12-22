@@ -642,6 +642,16 @@
               >
             </div>
 
+            <!-- Biometric enrolment opt-in (native Android app only; hidden in browsers) -->
+            <div id="biometric-enable-box" class="hidden">
+              <label class="flex items-start gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                <input type="checkbox" id="chk-enable-biometric" class="mt-0.5 h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500">
+                <span class="text-[11px] leading-relaxed text-slate-600 font-medium">
+                  Enable biometric sign-in on this device. Your password is never stored &mdash; only a revocable device key kept in your phone's secure hardware.
+                </span>
+              </label>
+            </div>
+
             <div class="pt-2">
               <button type="submit" id="btn-login-submit" class="w-full py-3 rounded-xl btn-primary font-bold text-xs shadow-md active:scale-95 transition">
                 Sign In &rarr;
@@ -649,6 +659,21 @@
             </div>
 
           </form>
+
+          <!-- Biometric sign-in (native Android app only; hidden in browsers) -->
+          <div id="biometric-login-option" class="hidden mt-3">
+            <div class="flex items-center gap-3 my-3">
+              <span class="h-px flex-1 bg-slate-200"></span>
+              <span class="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">or</span>
+              <span class="h-px flex-1 bg-slate-200"></span>
+            </div>
+            <button type="button" id="btn-biometric-login" onclick="WealthbridgeBiometric.signIn()" class="hidden w-full py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 font-bold text-xs text-slate-700 shadow-sm active:scale-95 transition">
+              Sign in with biometrics
+            </button>
+            <button type="button" onclick="WealthbridgeBiometric.disable()" class="w-full mt-2 text-[11px] text-slate-400 hover:text-slate-600 font-semibold transition">
+              Turn off biometric sign-in on this device
+            </button>
+          </div>
         </div>
 
         <div class="mt-8 pt-4 border-t border-slate-100 text-center text-xs text-slate-500">

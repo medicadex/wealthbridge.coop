@@ -1,0 +1,9 @@
+{
+  "platform": "android",
+  "package": "coop.wealthbridge.app",
+  "versionCode": 2,
+  "versionName": "2.0",
+  "apk_url": "https://wealthbridge-app.onrender.com/downloads/wealthbridge-lite-2.0.apk",
+  "notes": "Simplified member app with PIN / fingerprint sign-in, 6-month transaction history, Financial Health and in-app updates.",
+  "mandatory": false
+}

@@ -32,4 +32,13 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Biometric sign-in (fingerprint / face). USE_FINGERPRINT is the legacy
+         alias required on Android 6-8 (API 23-27); USE_BIOMETRIC covers API 28+. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" />
+
+    <!-- In-app updates (direct-APK distribution): lets the app hand a downloaded
+         APK to the system package installer. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 </manifest>

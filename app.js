@@ -1395,6 +1395,10 @@ function openLoginModal() {
     modal.style.display = "flex";
   }
   if (typeof hideLoginAlert === "function") hideLoginAlert();
+  // Reveal the biometric controls when this is the native Android app.
+  try {
+    if (window.WealthbridgeBiometric) window.WealthbridgeBiometric.refreshLoginUI();
+  } catch (_) {}
 }
 
 function closeLoginModal() {
@@ -1530,52 +1534,14 @@ async function handleLoginSubmit(e) {
       }
     }
 
-    // Success!
-    currentUser = data.user;
-    localStorage.setItem("wmc_user", JSON.stringify(currentUser));
-    localStorage.setItem("wmc_token", data.token);
-    if (window.WealthbridgeLocalDB) {
-      window.WealthbridgeLocalDB.saveMemberProfile(currentUser).catch(() => {});
-    }
-    if (window.wmcInactivityManager) {
-      window.wmcInactivityManager.start();
-    }
-
-    showLoginAlert(`✅ Welcome back, ${currentUser.full_name}! Redirecting to portal...`, "success");
-
-    setTimeout(() => {
-      closeLoginModal();
-      updateAuthNavUI();
-      updateSwitcherButton();
-
-      const isExec = Boolean(currentUser && (currentUser.is_admin_only || currentUser.is_executive));
-      if (isExec) {
-        window.location.hash = "#/executive";
-        loadExecutiveData();
-        const pRole = currentUser.primary_role || "SUPER_ADMIN";
-        const authDesks = currentUser.authorized_desks || (ROLE_DESK_ENTITLEMENTS && ROLE_DESK_ENTITLEMENTS[pRole]) || ["governance"];
-        if (authDesks && authDesks.length > 0) {
-          switchExecutiveDesk(authDesks[0]);
-        }
-      } else {
-        window.location.hash = "#/dashboard";
-        showMemberPortal();
-        loadAuthenticatedMember();
+    // Optionally enrol this device for biometric sign-in (native app only).
+    try {
+      if (window.WealthbridgeBiometric) {
+        await window.WealthbridgeBiometric.maybeEnrollAfterLogin(data.token);
       }
+    } catch (_) {}
 
-      if (data.login_prompts && data.login_prompts.length > 0) {
-        renderLoginPrompts(data.login_prompts);
-      }
-      if (currentUser.must_change_password) {
-        setTimeout(() => {
-          openChangePasswordModal(true);
-        }, 500);
-      }
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.textContent = "Sign In to Portal →";
-      }
-    }, 700);
+    applyAuthenticatedSession(data, submitBtn);
 
   } catch (err) {
     console.error("Login fetch error:", err);
@@ -1586,6 +1552,243 @@ async function handleLoginSubmit(e) {
     }
   }
 }
+
+// Applies an authenticated session (password OR biometric sign-in) and routes the
+// user into the correct portal. Shared by handleLoginSubmit and biometric login.
+function applyAuthenticatedSession(data, submitBtn) {
+  currentUser = data.user;
+  localStorage.setItem("wmc_user", JSON.stringify(currentUser));
+  localStorage.setItem("wmc_token", data.token);
+  if (window.WealthbridgeLocalDB) {
+    window.WealthbridgeLocalDB.saveMemberProfile(currentUser).catch(() => {});
+  }
+  if (window.wmcInactivityManager) {
+    window.wmcInactivityManager.start();
+  }
+
+  showLoginAlert(`✅ Welcome back, ${currentUser.full_name}! Redirecting to portal...`, "success");
+
+  setTimeout(() => {
+    closeLoginModal();
+    updateAuthNavUI();
+    updateSwitcherButton();
+
+    const isExec = Boolean(currentUser && (currentUser.is_admin_only || currentUser.is_executive));
+    if (isExec) {
+      window.location.hash = "#/executive";
+      loadExecutiveData();
+      const pRole = currentUser.primary_role || "SUPER_ADMIN";
+      const authDesks = currentUser.authorized_desks || (ROLE_DESK_ENTITLEMENTS && ROLE_DESK_ENTITLEMENTS[pRole]) || ["governance"];
+      if (authDesks && authDesks.length > 0) {
+        switchExecutiveDesk(authDesks[0]);
+      }
+    } else {
+      window.location.hash = "#/dashboard";
+      showMemberPortal();
+      loadAuthenticatedMember();
+    }
+
+    if (data.login_prompts && data.login_prompts.length > 0) {
+      renderLoginPrompts(data.login_prompts);
+    }
+    if (currentUser.must_change_password) {
+      setTimeout(() => {
+        openChangePasswordModal(true);
+      }, 500);
+    }
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Sign In to Portal →";
+    }
+  }, 700);
+}
+window.applyAuthenticatedSession = applyAuthenticatedSession;
+
+// -----------------------------------------------------------------------------
+// BIOMETRIC SIGN-IN (Android app only — a graceful no-op in a normal browser)
+// -----------------------------------------------------------------------------
+// The device token is minted by the server only after a full password login and
+// sealed in the Android Keystore vault. Unlocking it requires a fresh biometric
+// match; the server then exchanges it for a normal session token.
+const WMC_DEVICE_TOKEN_KEY = "wmc_device_token";
+
+const WealthbridgeBiometric = {
+  _pluginCache: null,
+
+  _plugin() {
+    if (this._pluginCache !== null) return this._pluginCache;
+    try {
+      const plugins = window.Capacitor && window.Capacitor.Plugins;
+      this._pluginCache = (this.isNative() && plugins && plugins.WealthbridgeBiometric) ? plugins.WealthbridgeBiometric : false;
+    } catch (_) {
+      this._pluginCache = false;
+    }
+    return this._pluginCache;
+  },
+
+  isNative() {
+    try {
+      return Boolean(window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform());
+    } catch (_) {
+      return false;
+    }
+  },
+
+  async isAvailable() {
+    const p = this._plugin();
+    if (!p || typeof p.isAvailable !== "function") return false;
+    try {
+      const res = await p.isAvailable();
+      return Boolean(res && res.available);
+    } catch (_) {
+      return false;
+    }
+  },
+
+  async getDeviceToken() {
+    const p = this._plugin();
+    if (!p || typeof p.getSecret !== "function") return null;
+    try {
+      const res = await p.getSecret({ key: WMC_DEVICE_TOKEN_KEY });
+      return (res && res.value) ? res.value : null;
+    } catch (_) {
+      return null;
+    }
+  },
+
+  async setDeviceToken(token) {
+    const p = this._plugin();
+    if (!p || typeof p.setSecret !== "function") return false;
+    try {
+      await p.setSecret({ key: WMC_DEVICE_TOKEN_KEY, value: token });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  },
+
+  async clearDeviceToken() {
+    const p = this._plugin();
+    if (!p || typeof p.deleteSecret !== "function") return false;
+    try {
+      await p.deleteSecret({ key: WMC_DEVICE_TOKEN_KEY });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  },
+
+  async authenticate(subtitle) {
+    const p = this._plugin();
+    if (!p || typeof p.authenticate !== "function") return false;
+    try {
+      const res = await p.authenticate({
+        title: "Wealthbridge sign-in",
+        subtitle: subtitle || "Confirm your identity to continue"
+      });
+      return Boolean(res && res.verified);
+    } catch (_) {
+      return false;
+    }
+  },
+
+  // Enrols this device after a password login, but only when the member ticked the
+  // "Enable biometric sign-in" box inside the native app.
+  async maybeEnrollAfterLogin(sessionToken) {
+    if (!this.isNative()) return;
+    const chk = document.getElementById("chk-enable-biometric");
+    if (!chk || !chk.checked) return;
+    if (!(await this.isAvailable())) return;
+    try {
+      let deviceName = "Android device";
+      try { deviceName = (window.Capacitor.getPlatform && window.Capacitor.getPlatform()) || deviceName; } catch (_) {}
+      const res = await fetch(`${API_BASE_URL}/auth/device-token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${sessionToken}` },
+        body: JSON.stringify({ device_name: deviceName })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.device_token) {
+        await this.setDeviceToken(data.device_token);
+      }
+    } catch (_) {}
+  },
+
+  // Shows/hides the biometric controls in the login modal based on device state.
+  async refreshLoginUI() {
+    const btn = document.getElementById("btn-biometric-login");
+    const enableBox = document.getElementById("biometric-enable-box");
+    const optBox = document.getElementById("biometric-login-option");
+    if (!btn && !enableBox && !optBox) return;
+    if (!this.isNative() || !(await this.isAvailable())) return; // leave all hidden by default
+    const token = await this.getDeviceToken();
+    if (token) {
+      if (btn) btn.classList.remove("hidden");
+      if (enableBox) enableBox.classList.add("hidden");
+      if (optBox) optBox.classList.remove("hidden");
+    } else {
+      if (btn) btn.classList.add("hidden");
+      if (optBox) optBox.classList.add("hidden");
+      if (enableBox) enableBox.classList.remove("hidden");
+    }
+  },
+
+  async signIn() {
+    const btn = document.getElementById("btn-biometric-login");
+    const token = await this.getDeviceToken();
+    if (!token) {
+      showLoginAlert("Biometric sign-in is not set up on this device. Please sign in with your password.", "error");
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = "Verifying..."; }
+    try {
+      const verified = await this.authenticate("Sign in to Wealthbridge");
+      if (!verified) {
+        showLoginAlert("Biometric verification was cancelled or not recognised.", "error");
+        return;
+      }
+      const res = await fetch(`${API_BASE_URL}/auth/device-login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_token: token })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        // A revoked/expired device token is cleared so the member falls back to password.
+        if (res.status === 401) {
+          await this.clearDeviceToken();
+          await this.refreshLoginUI();
+        }
+        showLoginAlert(`⚠️ ${formatApiErrorMessage(data.detail, "Biometric sign-in failed. Please sign in with your password.")}`, "error");
+        return;
+      }
+      applyAuthenticatedSession(data, null);
+    } catch (err) {
+      console.error("Biometric login error:", err);
+      showLoginAlert("⚠️ Cooperative servers are temporarily unreachable. Please try again shortly.", "error");
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Sign in with biometrics"; }
+    }
+  },
+
+  async disable() {
+    const token = await this.getDeviceToken();
+    if (!token) { await this.refreshLoginUI(); return; }
+    const ok = await this.authenticate("Turn off biometric sign-in");
+    if (!ok) return;
+    try {
+      await fetch(`${API_BASE_URL}/auth/device-token/revoke`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_token: token })
+      });
+    } catch (_) {}
+    await this.clearDeviceToken();
+    await this.refreshLoginUI();
+    showLoginAlert("Biometric sign-in has been turned off for this device.", "info");
+  }
+};
+window.WealthbridgeBiometric = WealthbridgeBiometric;
 
 function quickLoginAs(memberCode, password) {
   // No embedded default credential: callers must pass the password explicitly.

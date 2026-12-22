@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B192C">
+<title>Wealthbridge Lite</title>
+<style>
+  :root{
+    --navy:#0B192C; --navy-2:#132743; --card:#16294a; --line:#233a5c;
+    --gold:#F0B429; --teal:#22C1A0; --text:#EAF1FB; --muted:#93A6C2;
+    --danger:#F26D6D; --ok:#4ADE80;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;background:var(--navy);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif}
+  body{min-height:100vh;min-height:100dvh}
+  .view{display:none;min-height:100vh;min-height:100dvh;padding:20px 18px calc(28px + env(safe-area-inset-bottom));}
+  .view.active{display:block}
+  h1,h2,h3{margin:0}
+  .brand{font-size:22px;font-weight:800;letter-spacing:.2px}
+  .brand small{display:block;font-size:11px;font-weight:600;color:var(--muted);letter-spacing:1.4px;margin-top:2px}
+  .muted{color:var(--muted)}
+  .center{text-align:center}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
+  .stack{display:flex;flex-direction:column;gap:14px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .spacer{flex:1}
+  label{display:block;font-size:12px;font-weight:700;color:var(--muted);margin:0 0 6px}
+  input[type=text],input[type=password],input[type=number],input[type=date],select{
+    width:100%;padding:13px 14px;border-radius:12px;border:1px solid var(--line);
+    background:#0e1f38;color:var(--text);font-size:16px;outline:none}
+  input:focus{border-color:var(--teal)}
+  button{font-family:inherit;cursor:pointer;border:none}
+  .btn{width:100%;padding:14px;border-radius:12px;font-size:15px;font-weight:800;
+    background:var(--gold);color:#0B192C;transition:opacity .15s}
+  .btn:active{opacity:.85}
+  .btn[disabled]{opacity:.55}
+  .btn.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
+  .btn.teal{background:var(--teal);color:#04241d}
+  .btn.sm{width:auto;padding:9px 14px;font-size:13px;border-radius:10px}
+  .link{color:var(--teal);font-weight:700;font-size:13px;background:none;padding:0}
+  .err{color:var(--danger);font-size:13px;font-weight:600;min-height:18px;margin-top:4px}
+  .boot{padding-top:26vh}
+  .topbar{display:flex;align-items:center;gap:12px;margin-bottom:16px}
+  .icon-btn{width:40px;height:40px;border-radius:11px;background:var(--navy-2);
+    border:1px solid var(--line);color:var(--text);font-size:18px;display:flex;
+    align-items:center;justify-content:center}
+  .hi{font-size:12px;color:var(--muted);font-weight:600}
+  .who{font-size:15px;font-weight:800}
+  .balcard{background:linear-gradient(135deg,#16305a,#0f2444);border:1px solid var(--line);
+    border-radius:18px;padding:18px}
+  .balcard .amt{font-size:28px;font-weight:900;letter-spacing:.3px;margin-top:6px}
+  .balcard .sub{font-size:12px;color:var(--muted);margin-top:6px}
+  .pill{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.6px;
+    padding:3px 8px;border-radius:999px;background:#0e1f38;color:var(--muted);border:1px solid var(--line)}
+  .pill.due{color:var(--gold);border-color:#5c4a15}
+  .pill.paid{color:var(--ok);border-color:#17502f}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .kpi{font-size:12px;color:var(--muted);font-weight:700}
+  .kpi + .val{font-size:19px;font-weight:900;margin-top:3px}
+  .bar{height:8px;background:#0e1f38;border-radius:99px;overflow:hidden;margin-top:12px}
+  .bar > i{display:block;height:100%;background:var(--teal)}
+  .cta{display:flex;align-items:center;justify-content:space-between;gap:12px;
+    background:var(--gold);color:#0B192C;font-weight:900;border-radius:16px;padding:16px 18px;
+    font-size:15px}
+  .cta .arrow{font-size:20px}
+  .mode{border:1px solid var(--line);border-radius:16px;padding:15px;background:var(--card)}
+  .mode h3{font-size:14px;font-weight:800;margin-bottom:4px}
+  .mode .tag{font-size:11px;color:var(--muted);margin-bottom:10px}
+  .acct{background:#0e1f38;border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:8px}
+  .acct .acctno{font-size:19px;font-weight:900;letter-spacing:1.5px;margin:3px 0}
+  .hint{font-size:12px;color:var(--muted);line-height:1.5;margin-top:10px}
+  .copy{font-size:11px;font-weight:800;color:var(--teal);background:none;padding:0}
+  .sect-title{font-size:12px;font-weight:800;color:var(--muted);letter-spacing:1px;margin:6px 0 2px}
+  .settingitem{display:flex;align-items:center;justify-content:space-between;gap:12px;
+    background:var(--card);border:1px solid var(--line);border-radius:14px;padding:15px}
+  .settingitem .lbl{font-size:14px;font-weight:700}
+  .settingitem .desc{font-size:11px;color:var(--muted);margin-top:2px}
+  .switch{position:relative;width:50px;height:29px;flex:0 0 auto}
+  .switch input{opacity:0;width:0;height:0}
+  .slider{position:absolute;inset:0;background:#2a3f60;border-radius:99px;transition:.2s}
+  .slider:before{content:"";position:absolute;width:23px;height:23px;left:3px;top:3px;
+    background:#fff;border-radius:50%;transition:.2s}
+  .switch input:checked + .slider{background:var(--teal)}
+  .switch input:checked + .slider:before{transform:translateX(21px)}
+  .kpad{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;max-width:320px;margin:0 auto}
+  .kpad button{height:62px;border-radius:16px;background:var(--navy-2);border:1px solid var(--line);
+    color:var(--text);font-size:24px;font-weight:700}
+  .kpad button:active{background:#1c3557}
+  .kpad button.sub{font-size:18px}
+  .dots{display:flex;gap:14px;justify-content:center;margin:22px 0}
+  .dots i{width:15px;height:15px;border-radius:50%;border:2px solid var(--muted);display:block}
+  .dots i.on{background:var(--gold);border-color:var(--gold)}
+  .shake{animation:shake .4s}
+  @keyframes shake{25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
+  .backdrop{position:fixed;inset:0;background:rgba(3,8,18,.62);z-index:40}
+  .drawer{position:fixed;top:0;left:0;bottom:0;width:78%;max-width:320px;background:var(--navy-2);
+    border-right:1px solid var(--line);z-index:50;transform:translateX(-102%);transition:transform .22s ease;
+    padding:calc(20px + env(safe-area-inset-top)) 16px 20px;overflow-y:auto}
+  .drawer.open{transform:translateX(0)}
+  .drawer .dhead{padding:6px 6px 16px;border-bottom:1px solid var(--line);margin-bottom:10px}
+  .navitem{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:none;
+    color:var(--text);font-size:14.5px;font-weight:700;padding:13px 10px;border-radius:11px}
+  .navitem:active{background:#1c3557}
+  .navitem .ic{width:22px;text-align:center;font-size:16px}
+  .navitem.ext{color:#cfe0f7}
+  .navitem .ext-arrow{margin-left:auto;font-size:12px;color:var(--muted)}
+  .hidden{display:none !important}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);z-index:80;
+    background:#0e1f38;border:1px solid var(--line);color:var(--text);padding:12px 18px;
+    border-radius:12px;font-size:13px;font-weight:600;max-width:88%;opacity:0;transition:.22s;
+    pointer-events:none;text-align:center}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+  .skel{background:linear-gradient(90deg,#13273f,#1b3355,#13273f);background-size:200% 100%;
+    animation:sk 1.2s infinite;border-radius:8px;height:16px}
+  @keyframes sk{0%{background-position:200% 0}100%{background-position:-200% 0}}
+  .sec{font-size:13px;font-weight:800;color:var(--muted);letter-spacing:.5px;margin:2px 0}
+  .footnote{font-size:11px;color:var(--muted);text-align:center;margin-top:22px;line-height:1.6}
+  .txn{display:flex;justify-content:space-between;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+  .txn .d{font-size:11px;color:var(--muted);margin-top:3px}
+  .txn .amt{font-weight:900;font-size:14px;white-space:nowrap}
+  .txn.credit .amt{color:var(--ok)}
+  .txn.debit .amt{color:var(--danger)}
+  .matrix{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+  .mcell{border:1px solid var(--line);border-radius:10px;padding:9px 6px;background:#0e1f38;text-align:center}
+  .mcell .m{font-size:10.5px;font-weight:800;color:var(--muted)}
+  .mcell .a{font-size:10px;color:var(--text);margin-top:4px}
+  .mcell .s{font-size:9.5px;font-weight:800;letter-spacing:.5px;margin-top:3px;color:var(--muted)}
+  .mcell.paid{border-color:#17502f}
+  .mcell.paid .s{color:var(--ok)}
+  .mcell.missed{border-color:#5c2a2a}
+  .mcell.missed .s{color:var(--danger)}
+  .daterow{display:flex;gap:10px}
+  .daterow > div{flex:1}
+  .modal{position:fixed;inset:0;background:rgba(3,8,18,.72);z-index:90;display:flex;
+    align-items:center;justify-content:center;padding:22px}
+  .modal-card{background:var(--navy-2);border:1px solid var(--line);border-radius:18px;
+    padding:20px;width:100%;max-width:380px}
+  .modal-card h3{font-size:16px;font-weight:800}
+  .modal-actions{display:flex;gap:10px;margin-top:16px}
+  .modal-actions .btn{flex:1}
+
+</style>
+</head>
+<body>
+
+<!-- ══════════════ BOOT / LOGIN ══════════════ -->
+<section class="view boot" data-view="login">
+  <div class="center" style="margin-bottom:26px">
+    <div class="brand">WEALTHBRIDGE <small>COOPERATIVE SOCIETY</small></div>
+  </div>
+  <div class="card stack">
+    <div>
+      <h2 style="font-size:17px;font-weight:800">Member sign-in</h2>
+      <p class="muted" style="font-size:12.5px;margin:6px 0 0">Sign in with your password to set up quick PIN access.</p>
+    </div>
+    <div>
+      <label for="login-identifier">Member ID, email or phone</label>
+      <input id="login-identifier" type="text" autocomplete="username" inputmode="email" placeholder="e.g. WMC/2026/0012">
+    </div>
+    <div>
+      <label for="login-password">Password</label>
+      <input id="login-password" type="password" autocomplete="current-password" placeholder="Your password">
+    </div>
+    <div class="err" id="login-err"></div>
+    <button class="btn" id="login-btn" type="button">Sign in</button>
+  </div>
+  <p class="footnote">Secure member access · Wealthbridge Multipurpose Cooperative Society</p>
+</section>
+
+<!-- ══════════════ PIN SETUP ══════════════ -->
+<section class="view" data-view="pin-setup">
+  <div class="center" style="margin-top:6vh">
+    <div class="brand">Create your PIN <small>QUICK SIGN-IN</small></div>
+    <p class="muted" id="setup-prompt" style="font-size:13px;margin-top:12px">Choose a 4-digit PIN. You'll use it to sign in from now on.</p>
+  </div>
+  <div class="dots" id="dots-setup"><i></i><i></i><i></i><i></i></div>
+  <div class="err center" id="setup-err"></div>
+  <div class="kpad" id="kpad-setup"></div>
+  <p class="footnote">Keep your PIN secret. Never share it with anyone.</p>
+</section>
+
+<!-- ══════════════ PIN UNLOCK ══════════════ -->
+<section class="view" data-view="unlock">
+  <div class="center" style="margin-top:6vh">
+    <div class="brand">Welcome back <small id="unlock-name">MEMBER</small></div>
+    <p class="muted" id="unlock-prompt" style="font-size:13px;margin-top:12px">Enter your 4-digit PIN to continue.</p>
+  </div>
+  <div class="dots" id="dots-unlock"><i></i><i></i><i></i><i></i></div>
+  <div class="err center" id="unlock-err"></div>
+  <div class="kpad" id="kpad-unlock"></div>
+  <div class="center" style="margin-top:18px">
+    <button class="btn ghost hidden" id="btn-fp-unlock" type="button" style="max-width:320px">Use fingerprint</button>
+    <div style="margin-top:14px">
+      <button class="link" id="btn-use-password" type="button">Sign in with password instead</button>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ DASHBOARD ══════════════ -->
+<section class="view" data-view="dashboard">
+  <div class="topbar">
+    <button class="icon-btn" id="btn-menu" type="button" aria-label="Menu">&#9776;</button>
+    <div>
+      <div class="hi">Welcome,</div>
+      <div class="who" id="dash-name">Member</div>
+    </div>
+    <div class="spacer"></div>
+    <span class="pill" id="dash-status">—</span>
+  </div>
+
+  <div class="stack">
+    <div class="balcard">
+      <div class="kpi">SAVINGS BALANCE</div>
+      <div class="amt" id="dash-savings">₦0.00</div>
+      <div class="sub" id="dash-savings-sub">Available for use</div>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <div class="kpi">SHARES BALANCE</div>
+        <div class="val" id="dash-shares">₦0.00</div>
+        <div class="sub muted" id="dash-share-units" style="font-size:11px;margin-top:4px">0 units</div>
+      </div>
+      <div class="card">
+        <div class="kpi">WELFARE POOL</div>
+        <div class="val" id="dash-welfare">₦0.00</div>
+        <div class="sub muted" style="font-size:11px;margin-top:4px">Contributed</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div class="kpi">PAYMENT ADVICE · <span id="adv-period">THIS MONTH</span></div>
+        <span class="pill" id="adv-status">—</span>
+      </div>
+      <div style="margin-top:12px" class="row">
+        <div>
+          <div class="kpi">TOTAL EXPECTED</div>
+          <div class="val" id="adv-expected">₦0.00</div>
+        </div>
+        <div style="text-align:right">
+          <div class="kpi">OUTSTANDING</div>
+          <div class="val" id="adv-outstanding" style="color:var(--gold)">₦0.00</div>
+        </div>
+      </div>
+      <div class="bar"><i id="adv-bar" style="width:0%"></i></div>
+      <div class="sub muted" id="adv-foot" style="font-size:11px;margin-top:8px">—</div>
+    </div>
+
+    <button class="cta" id="btn-make-payment" type="button">
+      <span>Click here to make payment</span>
+      <span class="arrow">&#8250;</span>
+    </button>
+  </div>
+  <p class="footnote">Wealthbridge Cooperative Society · Member app</p>
+</section>
+
+<!-- ══════════════ MAKE PAYMENT ══════════════ -->
+<section class="view" data-view="payment">
+  <div class="topbar">
+    <button class="icon-btn" data-back="dashboard" type="button" aria-label="Back">&#8249;</button>
+    <div class="who">Make a Payment</div>
+  </div>
+  <div class="stack">
+    <div class="sect-title">CHOOSE A PAYMENT MODE</div>
+
+    <!-- A. Polaris direct transfer -->
+    <div class="mode">
+      <h3>A · Direct transfer to Polaris Bank</h3>
+      <div class="tag">Bank transfer · upload your receipt after paying</div>
+      <div id="polaris-body">
+        <div class="skel" style="width:60%"></div>
+      </div>
+      <div class="hint" id="polaris-hint">
+        After transferring, upload your payment receipt below so the Treasury can match and credit your account.
+      </div>
+    </div>
+
+    <!-- B. DVA -->
+    <div class="mode">
+      <h3>B · Transfer to your Dedicated Virtual Account</h3>
+      <div class="tag">Instant credit to your savings ledger</div>
+      <div id="dva-body">
+        <div class="skel" style="width:60%"></div>
+      </div>
+    </div>
+
+    <!-- C. Squad checkout -->
+    <div class="mode">
+      <h3>C · Pay online with Squad</h3>
+      <div class="tag">Card, bank transfer or USSD checkout</div>
+      <label for="squad-amount" style="margin-top:10px">Amount (₦)</label>
+      <input id="squad-amount" type="number" inputmode="decimal" min="100" placeholder="e.g. 25000">
+      <div style="margin-top:12px">
+        <button class="btn teal" id="btn-squad" type="button">Pay with Squad</button>
+      </div>
+    </div>
+
+    <!-- Upload receipt (Polaris only) -->
+    <div class="sect-title">UPLOAD PAYMENT RECEIPT (POLARIS TRANSFERS ONLY)</div>
+    <div class="mode">
+      <h3>Confirm your Polaris transfer</h3>
+      <div class="tag">Attach proof so Treasury can reconcile your payment</div>
+      <div class="stack" style="margin-top:10px">
+        <div>
+          <label for="rcpt-amount">Amount transferred (₦)</label>
+          <input id="rcpt-amount" type="number" inputmode="decimal" min="1" placeholder="e.g. 25000">
+        </div>
+        <div>
+          <label for="rcpt-ref">Transfer reference / session ID</label>
+          <input id="rcpt-ref" type="text" placeholder="e.g. POL-4839201">
+        </div>
+        <div>
+          <label for="rcpt-date">Payment date</label>
+          <input id="rcpt-date" type="date">
+        </div>
+        <div>
+          <label for="rcpt-file">Receipt (image or PDF)</label>
+          <input id="rcpt-file" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp">
+        </div>
+        <div class="err" id="rcpt-err"></div>
+        <button class="btn" id="btn-upload-receipt" type="button">Submit receipt for verification</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ SETTINGS ══════════════ -->
+<section class="view" data-view="settings">
+  <div class="topbar">
+    <button class="icon-btn" data-back="dashboard" type="button" aria-label="Back">&#8249;</button>
+    <div class="who">Settings</div>
+  </div>
+  <div class="stack">
+    <div class="settingitem">
+      <div>
+        <div class="lbl">App version</div>
+        <div class="desc" id="ver-desc">—</div>
+      </div>
+      <button class="btn sm ghost" id="btn-check-update" type="button">Check</button>
+    </div>
+
+    <div class="settingitem">
+      <div>
+        <div class="lbl">Change login PIN</div>
+        <div class="desc">Update the 4-digit PIN used to sign in</div>
+      </div>
+      <button class="btn sm ghost" id="btn-change-pin" type="button">Change</button>
+    </div>
+
+    <div class="settingitem">
+      <div>
+        <div class="lbl">Use fingerprint as login</div>
+        <div class="desc" id="fp-desc">Sign in with your fingerprint instead of the PIN</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="fp-toggle">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div id="change-pin-panel" class="hidden">
+      <div class="card">
+        <div class="sec" id="chg-prompt">Enter your current PIN</div>
+        <div class="dots" id="dots-chg"><i></i><i></i><i></i><i></i></div>
+        <div class="err center" id="chg-err"></div>
+        <div class="kpad" id="kpad-chg"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ TRANSACTION HISTORY ══════════════ -->
+<section class="view" data-view="transactions">
+  <div class="topbar">
+    <button class="icon-btn" data-back="dashboard" type="button" aria-label="Back">&#8249;</button>
+    <div class="who">Transaction History</div>
+  </div>
+  <div class="card stack">
+    <div class="daterow">
+      <div>
+        <label for="txn-from">From</label>
+        <input id="txn-from" type="date">
+      </div>
+      <div>
+        <label for="txn-to">To</label>
+        <input id="txn-to" type="date">
+      </div>
+    </div>
+    <div class="err" id="txn-err"></div>
+    <button class="btn teal" id="btn-txn-load" type="button">View transactions</button>
+    <p class="hint">You can view up to 6 months of history here. For older records, open the full app.</p>
+  </div>
+  <div id="txn-list" class="stack" style="margin-top:14px"></div>
+  <div class="center" style="margin-top:14px">
+    <button class="link" id="btn-txn-older" type="button">Older than 6 months? Open the full app</button>
+  </div>
+</section>
+
+<!-- ══════════════ FINANCIAL HEALTH ══════════════ -->
+<section class="view" data-view="health">
+  <div class="topbar">
+    <button class="icon-btn" data-back="dashboard" type="button" aria-label="Back">&#8249;</button>
+    <div class="who">Financial Health</div>
+  </div>
+  <div class="stack">
+    <div class="balcard">
+      <div class="kpi">ESTIMATED NET WORTH</div>
+      <div class="amt" id="fh-networth">&hellip;</div>
+      <div class="sub" id="fh-networth-sub">&mdash;</div>
+    </div>
+    <div class="grid2">
+      <div class="card"><div class="kpi">TOTAL ASSETS</div><div class="val" id="fh-assets">&hellip;</div></div>
+      <div class="card"><div class="kpi">TOTAL LIABILITIES</div><div class="val" id="fh-liab">&hellip;</div></div>
+      <div class="card"><div class="kpi">SHARE UNITS</div><div class="val" id="fh-units">&hellip;</div></div>
+      <div class="card"><div class="kpi">BORROWING POWER</div><div class="val" id="fh-borrow">&hellip;</div></div>
+    </div>
+    <div class="card">
+      <div class="row">
+        <div class="kpi">FISCAL CONSISTENCY &middot; 12 MONTHS</div>
+        <span class="pill" id="fh-fy">&mdash;</span>
+      </div>
+      <div class="matrix" id="fh-matrix"></div>
+    </div>
+  </div>
+</section>
+
+<!-- Drawer -->
+<div id="drawer-backdrop" class="backdrop hidden"></div>
+<aside id="drawer" class="drawer" aria-hidden="true">
+  <div class="dhead">
+    <div class="brand" style="font-size:18px">WEALTHBRIDGE</div>
+    <div class="hi" id="drawer-who" style="margin-top:4px">Member</div>
+  </div>
+  <nav>
+    <button class="navitem" data-nav="dashboard" type="button"><span class="ic">&#127968;</span> Dashboard</button>
+    <button class="navitem" data-nav="payment" type="button"><span class="ic">&#128179;</span> Make Payment</button>
+    <button class="navitem" data-nav="transactions" type="button"><span class="ic">&#128220;</span> Transaction History</button>
+    <button class="navitem" data-nav="health" type="button"><span class="ic">&#128200;</span> Financial Health</button>
+    <button class="navitem" data-nav="settings" type="button"><span class="ic">&#9881;</span> Settings</button>
+    <div class="sect-title" style="margin:14px 10px 4px">MORE IN THE FULL APP</div>
+    <button class="navitem ext" data-ext="loans" type="button"><span class="ic">&#128181;</span> Loan Request <span class="ext-arrow">&#8599;</span></button>
+    <button class="navitem ext" data-ext="marketplace" type="button"><span class="ic">&#128722;</span> Marketplace <span class="ext-arrow">&#8599;</span></button>
+    <button class="navitem ext" data-ext="targets" type="button"><span class="ic">&#127919;</span> Target Savings <span class="ext-arrow">&#8599;</span></button>
+    <button class="navitem ext" data-ext="dues" type="button"><span class="ic">&#128203;</span> Dues &amp; Statement <span class="ext-arrow">&#8599;</span></button>
+    <button class="navitem ext" data-ext="profile" type="button"><span class="ic">&#128100;</span> My Profile <span class="ext-arrow">&#8599;</span></button>
+    <button class="navitem ext" data-ext="" type="button"><span class="ic">&#127760;</span> Open Full App <span class="ext-arrow">&#8599;</span></button>
+    <div class="sect-title" style="margin:14px 10px 4px">SESSION</div>
+    <button class="navitem" data-nav="lock" type="button"><span class="ic">&#128274;</span> Lock app</button>
+  </nav>
+</aside>
+
+<!-- Update prompt -->
+<div id="update-modal" class="modal hidden">
+  <div class="modal-card">
+    <h3 id="upd-title">Update available</h3>
+    <p class="muted" id="upd-body" style="font-size:13px;margin:10px 0 0;line-height:1.6"></p>
+    <div class="err" id="upd-err"></div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="upd-later" type="button">Later</button>
+      <button class="btn" id="upd-now" type="button">Update now</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="/lite.js"></script>
+</body>
+</html>

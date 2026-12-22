@@ -3,7 +3,7 @@
   "appName": "Wealthbridge",
   "webDir": "www",
   "server": {
-    "url": "https://wealthbridge-app.onrender.com",
+    "url": "https://wealthbridge-app.onrender.com/lite",
     "androidScheme": "https",
     "cleartext": false
   },

@@ -2446,3 +2446,322 @@ PENDING / NEXT PHASE (OPTIONAL)
   declarations. (Not required for direct-APK distribution.)
 ================================================================================
 
+
+SECTION 35: ANDROID BIOMETRIC LOGIN — REVOCABLE DEVICE TOKENS ("MODEL B")
+================================================================================
+GOAL
+----
+Let members of the standalone Android app sign in with the phone's fingerprint /
+face / device PIN instead of typing a password every time — WITHOUT ever storing
+the password on the device and WITHOUT weakening server-side security.
+
+DESIGN: SERVER-SIDE REVOCABLE DEVICE TOKEN ("Model B")
+------------------------------------------------------
+- The password is entered once (a normal login). The device is NEVER given the
+  password; it is handed an opaque, revocable device token.
+- The biometric prompt is enforced ON-DEVICE by the Android Keystore; the token is
+  sealed in an EncryptedSharedPreferences vault the OS only unlocks after a
+  successful biometric/device-credential check.
+- The server independently re-validates the token (exists, unexpired, enabled,
+  member still active) and only then mints a normal session token.
+- Only the SHA-256 hash of the device token is persisted server-side, so a
+  datastore leak cannot yield a usable token (same discipline as session tokens).
+
+BACKEND (wbmf_api.py)
+---------------------
+- Device-token store: `_device_tokens` (hash -> record), persisted to
+  `wbmf_device_tokens.json` and Firestore collection `device_tokens`.
+- TTL: `DEVICE_TOKEN_TTL_SECONDS` (default 90 days; env-overridable).
+- Helpers: `_issue_device_token(member_id, device_name)` (returns the raw value
+  once), `_verify_device_token(token)` (returns the record or None; refreshes
+  `last_used_at`), `_revoke_device_tokens_for(target_id, keep_token=None)`.
+- Endpoints:
+    * POST /api/auth/device-token          (auth required) -> mints a device token;
+                                            reachable only after a full password login.
+    * POST /api/auth/device-login          (public) -> verifies the device token,
+                                            enforces the "biometric" rate-limit bucket,
+                                            returns a normal session + login prompts.
+    * POST /api/auth/device-token/revoke   (possession-based, no auth) -> deletes the
+                                            presented token's hash; the self-service
+                                            "turn off" switch (works even when signed out).
+- Automatic revocation: `_revoke_device_tokens_for(...)` is called on
+  `change_password`, `admin_reset_member_password` and
+  `admin_resend_member_credentials`, so rotating/resetting a password kills every
+  enrolled device.
+
+MOBILE (mobile/android, Capacitor 6)
+-------------------------------------
+- New first-party plugin `WealthbridgeBiometricPlugin.java` (no third-party dep):
+    * isAvailable()   -> BiometricManager.canAuthenticate(BIOMETRIC_STRONG | DEVICE_CREDENTIAL)
+    * authenticate()  -> BiometricPrompt (FragmentActivity-backed); resolves {verified:true}
+    * getSecret / setSecret / deleteSecret -> EncryptedSharedPreferences
+                         ("wmc_biometric_vault", AES256_GCM MasterKey; AES256_SIV keys /
+                          AES256_GCM values).
+- `MainActivity` now overrides onCreate to register the plugin before super.onCreate.
+- `AndroidManifest.xml`: USE_BIOMETRIC (+ legacy USE_FINGERPRINT) permissions.
+- `variables.gradle`: minSdkVersion 22 -> 23; androidx.biometric 1.1.0 and
+  androidx.security:security-crypto 1.1.0-alpha06 declared.
+- `app/build.gradle`: the two androidx dependencies wired in.
+
+WEB UI (index.html + app.js)
+----------------------------
+- Login modal gains a hidden "Enable biometric sign-in" checkbox (native app only)
+  and a hidden "Sign in with biometrics" button plus a "turn off" link.
+- `window.WealthbridgeBiometric` module: refreshLoginUI(), maybeEnrollAfterLogin(),
+  signIn(), disable(). Enrolment runs automatically after a successful password login
+  when the box is ticked; the raw token is passed to the native vault and is NEVER
+  written to localStorage.
+
+BRIDGE-INJECTION VERIFICATION (RESOLVED)
+----------------------------------------
+The app loads a REMOTE `server.url`, so it was necessary to confirm Capacitor still
+injects its JS bridge into that page. Confirmed against Capacitor 6.2.4 source:
+- Bridge.registerAllPlugins() registers the plugin natively.
+- Bridge.loadWebView() adds the bridge script for the app origin via
+  WebViewCompat.addDocumentStartJavaScript(webView, script, {origin}) where the
+  WebView supports DOCUMENT_START_SCRIPT (modern AndroidX WebKit); otherwise
+  WebViewLocalServer.handleProxyRequest() fetches the remote HTML and prepends the
+  same script. Bridge.setWebViewSettings() also adds the server.url authority.
+=> window.Capacitor.Plugins.WealthbridgeBiometric IS available on the live page.
+
+VERIFICATION
+------------
+- An isolated end-to-end harness (stubbed DB) exercised the flow: token minted and
+  stored only as a hash; token -> fresh session; unknown token -> 401; revoke -> 401
+  thereafter; password-change sweep removes all tokens; expiry honoured. All 6 checks
+  passed.
+- `python -m py_compile wbmf_api.py` and `node --check app.js` both clean.
+
+SECURITY NOTES
+--------------
+- The password never leaves the login form; the device holds only a revocable key.
+- Enabling biometrics does NOT bypass password security: a device token can only be
+  minted from an authenticated session and is invalidated by any password rotation.
+- Direct-APK distribution: the native vault is protected by Android Keystore plus the
+  user's biometric/device PIN; a rooted device is the only realistic extraction path.
+
+BUILD ENVIRONMENT SET UP & FIRST APK BUILT
+------------------------------------------
+- The Android SDK was installed via the command-line tools at `C:\Android\Sdk`
+  (platform-tools, platforms;android-34, build-tools;34.0.0); licences accepted.
+- `mobile/android/local.properties` points Gradle at that SDK (machine-specific,
+  gitignored).
+- `.\gradlew.bat assembleDebug` completed successfully (BUILD SUCCESSFUL, ~3 min),
+  producing `mobile/android/app/build/outputs/apk/debug/app-debug.apk` (~8.2 MB).
+  The APK manifest confirms package `coop.wealthbridge.app` and the USE_BIOMETRIC /
+  USE_FINGERPRINT permissions, so the native biometric plugin compiles cleanly.
+- The debug APK is installable for testing but is NOT suitable for distribution.
+
+SIGNED RELEASE APK BUILT (DISTRIBUTABLE)
+----------------------------------------
+- A release keystore was generated with `keytool` (JDK 17) at
+  `mobile/android/wealthbridge-release.jks` (PKCS12, RSA 2048, validity 10,000 days,
+  alias `wealthbridge`). It is gitignored (`mobile/android/.gitignore` now ignores
+  `*.jks`, `*.keystore`, `keystore.properties`).
+- Signing is wired through a machine-local, gitignored `mobile/android/keystore.properties`
+  (keys: storeFile, storePassword, keyAlias, keyPassword). `mobile/android/app/build.gradle`
+  loads it via `rootProject.file('keystore.properties')` and applies
+  `signingConfigs.release` to `buildTypes.release` ONLY when the file exists, so other
+  machines/CI without the secrets still build (unsigned).
+- `.\gradlew.bat assembleRelease` completed successfully (BUILD SUCCESSFUL in ~2m45s),
+  producing the SIGNED, ALIGNED distributable:
+  `mobile/android/app/build/outputs/apk/release/app-release.apk` (~6.2 MB, 6,492,499 bytes).
+- Signature verified with `apksigner verify --verbose --print-certs`:
+    Verified using v1 scheme (JAR signing): true
+    Verified using v2 scheme (APK Signature Scheme v2): true
+    Signer #1 certificate DN: CN=Wealthbridge Multipurpose Cooperative Society,
+      OU=Mobile, O=Wealthbridge, L=Lagos, ST=Lagos, C=NG
+    Signer #1 certificate SHA-256:
+      0783FBFFDBE4DE066A80D0E47FCFCD234C801E683284A90821702C2221E67D7B
+- NOTE: the sandboxed `gradlew.bat` run returned exit code 1 even though Gradle
+  printed BUILD SUCCESSFUL; the non-zero exit came from a POST-build sandbox
+  restriction on `C:\WINDOWS\system32\catroot` (Windows crypto catalog access),
+  NOT from a build error. Re-running outside the sandbox is benign.
+
+CRITICAL — KEEP THE KEYSTORE SAFE
+---------------------------------
+- `mobile/android/wealthbridge-release.jks` and its passwords (held in the gitignored
+  `mobile/android/keystore.properties`) MUST be backed up securely. Losing them
+  prevents shipping future updates that install OVER an existing install — Android
+  rejects an update signed by a different key. Do NOT commit either file.
+- The APK is signed with v1 + v2 schemes, sufficient for minSdk 23 (Android 6.0+).
+
+APK DISTRIBUTION (DIRECT / SIDELOAD)
+------------------------------------
+- Ship `app-release.apk` directly to testers/members (e.g. via download link or file
+  share). Sideloaded installs require the user to allow "Install unknown apps" for the
+  source. Because the app loads the LIVE site (`server.url =
+  https://wealthbridge-app.onrender.com`), web-layer updates ship instantly without a
+  new APK; a new APK is only needed when native code, plugins or the config change.
+================================================================================
+
+SECTION 36: LITE APP (v2.0) — SIMPLIFIED MEMBER APP + PIN LOGIN + 6-MONTH
+           TRANSACTION HISTORY + FINANCIAL HEALTH
+================================================================================
+GOAL
+----
+Turn the same Android app (same package `coop.wealthbridge.app`, same keystore) into
+a simplified, "lite" mobile experience: quick PIN / fingerprint sign-in, a focused
+dashboard (savings, shares, current-month payment advice, make-payment), and two
+extra member tools requested later — a 6-month transaction history and the member's
+Financial Health page. Everything else (loans, marketplace, targets, dues, profile)
+redirects to the full web app inside the same WebView. This is a 2.0 UPDATE of the
+existing APK, NOT a new app.
+
+DELIVERY MODEL — SERVER-SERVED /lite PAGE
+-----------------------------------------
+- New backend route `GET /lite` in `wbmf_api.py` returns `lite.html` (registered
+  BEFORE the catch-all `app.mount("/", StaticFiles(...))`, so it wins).
+- `lite.js` is served by the existing static mount at `/lite.js`.
+- No APK rebuild is needed for pure web-layer changes: the APK simply loads
+  `server.url = https://wealthbridge-app.onrender.com/lite`.
+- `mobile/capacitor.config.json` AND its built copy
+  `mobile/android/app/src/main/assets/capacitor.config.json` were both updated to
+  `server.url = https://wealthbridge-app.onrender.com/lite` (the assets copy is what
+  the Gradle build actually reads).
+- `mobile/www/index.html` (the offline fallback splash) "Retry" now targets `/lite`.
+
+APP FLOWS (lite.html + lite.js)
+-------------------------------
+- First run: member signs in with identifier + password via `POST /api/auth/login`.
+  On success the app mints a device token (`POST /api/auth/device-token`) and asks
+  the member to CREATE a 4-digit PIN.
+- PIN storage (device-bound, never sent to the server):
+    * A random 16-byte salt is generated on-device; the PIN is stored only as
+      `SHA-256(salt + PIN)` via `crypto.subtle`.
+    * Both the salt+hash and the device token are sealed with the existing native
+      `WealthbridgeBiometric` plugin's Keystore-backed vault (`setSecret`), keyed
+      `wmc_login_pin_hash`, `wmc_login_pin_salt`, `wmc_device_token`.
+    * Non-native (desktop browser) fallback: the same keys via `localStorage`, so the
+      page is testable outside the app. The PIN itself is still only stored hashed.
+- Subsequent runs: the app shows a 4-digit keypad; a correct PIN reads the device
+  token and calls `POST /api/auth/device-login` to obtain a fresh session — the
+  password is NOT re-typed. A new user / new device / cleared vault falls back to
+  the password screen.
+- Fingerprint: toggle in Settings (or the button on the unlock screen). It runs the
+  native `authenticate()` prompt; on success the same device token is used to sign
+  in. Fingerprint availability is checked with `isAvailable()`.
+- If a device token is rejected (revoked/expired), the app clears the sealed PIN +
+  token and returns the member to the password screen.
+
+DASHBOARD
+---------
+- Cards: Savings balance (`GET /api/members/{id}/statement`), Shares balance +
+  units, Welfare pool, and the CURRENT-MONTH Payment Advice
+  (`GET /api/members/{id}/payment-advice/current`) showing expected / paid /
+  outstanding and a progress bar.
+- "Click here to make payment" opens the payment page.
+
+PAYMENT PAGE (3 modes)
+----------------------
+  a. Direct transfer to the cooperative POLARIS bank account — account number/name
+     from `GET /api/cooperative-bank-accounts` (Polaris-preferred), with the
+     instruction to upload a receipt after paying.
+  b. Direct transfer to the member's Dedicated Virtual Account — from
+     `GET /api/members/{id}/dedicated-account` (honours the `is_locked` / KYC gate).
+  c. Squad online checkout — amount → `POST /api/squad/initialize` → redirect the
+     WebView to the returned `checkout_url`.
+- Receipt upload (POLARIS transfers ONLY): `POST /api/upload` (multipart) returns the
+  stored `/uploads/...` URL, then `POST /api/members/{id}/manual-payments` logs the
+  transfer + proof for Treasury reconciliation (requires a bank reference, min 3
+  chars).
+
+TRANSACTION HISTORY (max 6 months)  — added on request
+-----------------------------------------------------
+- New in-app "Transaction History" page. From/To date pickers are clamped to the
+  last 6 months (both `min`/`max` attributes and a hard client-side check).
+- Data source: `GET /api/transactions?limit=500` (the endpoint already scopes a
+  standard member to their OWN ledger rows), filtered client-side to the chosen
+  range and rendered newest-first with credit/debit colouring.
+- If the member picks a From date older than 6 months, the app does NOT query; it
+  shows "history older than 6 months isn't available here" plus an "Open the full
+  app" link that redirects the WebView to the main site (dues/statement route).
+
+FINANCIAL HEALTH  — added on request
+------------------------------------
+- New in-app "Financial Health" page using `GET /api/members/{id}/financial-health`
+  (self-accessible). Shows Estimated Net Worth (+ status), Total Assets, Total
+  Liabilities, Share Units, Borrowing Power, and the 12-month FISCAL CONSISTENCY
+  matrix (PAID / MISSED / UPCOMING per month, from `monthly_matrix`).
+- Renders generically against both DB layers (MySQL `wbmf_db.get_member_financial_health`
+  and Firestore mixin), which both return `net_worth` and `monthly_matrix`.
+
+SETTINGS SIDEBAR
+----------------
+- Change login PIN (verifies the current PIN, then sets a new 4-digit PIN).
+- Use fingerprint as login (enable/disable toggle; enabling requires the native
+  biometric to be enrolled and a successful prompt).
+- In-app links: Dashboard, Make Payment, Transaction History, Financial Health,
+  Settings, Lock app.
+- External links (open the FULL web app in the same WebView via hash routes):
+  Loan Request (#/loans), Marketplace (#/marketplace), Target Savings (#/targets),
+  Dues & Statement (#/dues), My Profile (#/profile), Open Full App (/).
+
+BUILD / VERSION
+---------------
+- `mobile/android/app/build.gradle`: versionCode -> 2, versionName -> "2.0"
+  (same applicationId + keystore => installs as an update over the 1.0 APK).
+- Rebuilt with `.\gradlew.bat assembleRelease`; the signed, aligned APK is at
+  `mobile/android/app/build/outputs/apk/release/app-release.apk`.
+
+VERIFICATION
+------------
+- `node --check lite.js` clean; `python -m py_compile wbmf_api.py` clean.
+================================================================================
+
+SECTION 37: IN-APP UPDATES (SELF-UPDATING APK, DIRECT/SIDELOAD CHANNEL)
+================================================================================
+WHY
+---
+Direct-APK (sideload) apps get no Play Store update channel, so the app checks a
+server-hosted release manifest itself, and — when a newer build exists — downloads
+the APK and hands it to the Android system installer.
+
+RELEASE MANIFEST (server)
+-------------------------
+- File: `app-release.json` at the project root (served by the existing catch-all
+  static mount, so the URL is `https://wealthbridge-app.onrender.com/app-release.json`).
+- Fields: `platform`, `package`, `versionCode`, `versionName`, `apk_url`, `notes`,
+  `mandatory`.
+- The APK itself is published at `downloads/wealthbridge-lite-<version>.apk` inside
+  the project root (also served statically). `apk_url` in the manifest points at it.
+
+PUBLISHING A NEW VERSION (runbook)
+----------------------------------
+  1. Bump `versionCode`/`versionName` in `mobile/android/app/build.gradle`.
+  2. `.\gradlew.bat assembleRelease` -> signed APK at
+     `mobile/android/app/build/outputs/apk/release/app-release.apk`.
+  3. Copy that APK into `downloads/wealthbridge-lite-<version>.apk`.
+  4. Update `app-release.json` (`versionCode`, `versionName`, `apk_url`, `notes`).
+  5. Deploy. Installed apps will offer the update the next time they check.
+
+ANDROID SIDE
+------------
+- New first-party plugin `WealthbridgeUpdaterPlugin` (`@CapacitorPlugin(name =
+  "WealthbridgeUpdater")`), registered in `MainActivity.onCreate`.
+  * `getAppInfo()` -> installed `versionCode`/`versionName`.
+  * `canInstall()` -> whether this app may launch the package installer.
+  * `openInstallSettings()` -> opens the "install unknown apps" grant screen.
+  * `installApk({ url, fileName })` -> downloads to the app cache on a background
+    thread, sanity-checks the archive (valid APK, same package, newer versionCode),
+    then launches the system installer via the existing `FileProvider`
+    (`${applicationId}.fileprovider`, paths `cache-path`). The cached APK is
+    deleted automatically when a check fails.
+- `AndroidManifest.xml` adds `android.permission.REQUEST_INSTALL_PACKAGES`.
+- Android only allows a same-signing-key APK to replace the app, so a tampered or
+  differently-signed download cannot take over the install (enforced by the OS).
+
+APP SIDE (lite.js `Updater` module)
+-----------------------------------
+- On start-up, and again when the app returns to the foreground (throttled to once
+  per 30 minutes), it silently fetches the manifest and compares `versionCode`.
+- When a newer build is found it shows an "Update available" prompt with the release
+  notes and "Update now" / "Later".
+- "Update now": if the install permission is not granted it explains and opens the
+  system grant screen; otherwise it triggers the native download + installer.
+- Settings gains an "App version" row showing the installed version and a manual
+  "Check" button.
+- The check is a no-op in a plain browser (plugin absent) — the updater only acts
+  inside the app.
+================================================================================
+

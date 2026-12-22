@@ -603,6 +603,131 @@ def _revoke_sessions_for(target_id: Any, keep_token: Optional[str] = None) -> in
     return revoked
 
 
+# -----------------------------------------------------------------------------
+# DEVICE TOKENS (biometric "sign in without password" — server-side model)
+# -----------------------------------------------------------------------------
+# A device token is an opaque 256-bit random secret minted ONLY after a full
+# password login. Like session tokens, only its SHA-256 hash is persisted
+# server-side; the raw value is handed to the device exactly once and sealed in
+# the Android Keystore. The biometric/PIN check happens on-device; the server
+# independently enforces that the token is unexpired and still enabled.
+_DEVICE_TOKENS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wbmf_device_tokens.json")
+DEVICE_TOKEN_TTL_SECONDS = int(os.getenv("DEVICE_TOKEN_TTL_SECONDS", str(90 * 24 * 3600)))
+
+
+def _load_device_tokens() -> Dict[str, Dict[str, Any]]:
+    if os.path.exists(_DEVICE_TOKENS_FILE):
+        try:
+            with open(_DEVICE_TOKENS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            now = time.time()
+            # Keyed by SHA-256 of the raw token; raw tokens are never stored.
+            return {k: v for k, v in data.items() if isinstance(k, str) and v.get("expires_at", 0) > now}
+        except Exception:
+            return {}
+    return {}
+
+
+def _save_device_tokens() -> None:
+    try:
+        with open(_DEVICE_TOKENS_FILE, "w", encoding="utf-8") as f:
+            json.dump(_device_tokens, f)
+    except Exception:
+        pass
+
+
+_device_tokens: Dict[str, Dict[str, Any]] = _load_device_tokens()
+
+
+def _issue_device_token(member_id: Any, device_name: str = "") -> str:
+    """Mints a device token for an identity and returns the RAW value (once).
+
+    Only the hash is stored, so a datastore leak cannot yield a usable token.
+    """
+    token = secrets.token_urlsafe(32)
+    record = {
+        "member_id": member_id,
+        "device_name": (device_name or "Mobile device").strip()[:120],
+        "created_at": time.time(),
+        "last_used_at": None,
+        "expires_at": time.time() + DEVICE_TOKEN_TTL_SECONDS,
+    }
+    key = _token_hash(token)
+    with _auth_lock:
+        _device_tokens[key] = record
+        _save_device_tokens()
+    if hasattr(db, "fs"):
+        try:
+            db.fs.set_doc("device_tokens", key, record)
+        except Exception:
+            pass
+    return token
+
+
+def _verify_device_token(token: str) -> Optional[Dict[str, Any]]:
+    """Resolves a raw device token to its stored record, or None if invalid/expired."""
+    if not token:
+        return None
+    key = _token_hash(token)
+    now = time.time()
+    with _auth_lock:
+        record = _device_tokens.get(key)
+        if not record:
+            _device_tokens.update(_load_device_tokens())
+            record = _device_tokens.get(key)
+    if not record and hasattr(db, "fs"):
+        try:
+            fs_rec = db.fs.get_doc("device_tokens", key)
+            if fs_rec:
+                fs_rec.pop("_doc_id", None)
+                record = fs_rec
+        except Exception:
+            pass
+    if not record or float(record.get("expires_at") or 0) <= now:
+        return None
+    record = dict(record)
+    record["last_used_at"] = now
+    with _auth_lock:
+        _device_tokens[key] = record
+        _save_device_tokens()
+    if hasattr(db, "fs"):
+        try:
+            db.fs.set_doc("device_tokens", key, {"last_used_at": now})
+        except Exception:
+            pass
+    return record
+
+
+def _revoke_device_tokens_for(target_id: Any, keep_token: Optional[str] = None) -> int:
+    """Deletes every device token for an identity (in-memory + Firestore).
+
+    Called whenever a password is rotated/reset so an old or stolen device can no
+    longer mint sessions. ``keep_token`` may preserve the enrolling device.
+    """
+    removed = 0
+    keep_hash = _token_hash(keep_token) if keep_token else None
+    with _auth_lock:
+        keys = [
+            k for k, v in _device_tokens.items()
+            if str(v.get("member_id")) == str(target_id) and k != keep_hash
+        ]
+        for k in keys:
+            _device_tokens.pop(k, None)
+            removed += 1
+        if keys:
+            _save_device_tokens()
+    if hasattr(db, "fs"):
+        try:
+            for doc in db.fs.query_eq("device_tokens", "member_id", target_id):
+                doc_id = doc.get("_doc_id")
+                if not doc_id or doc_id == keep_hash:
+                    continue
+                db.fs.delete_doc("device_tokens", doc_id)
+        except Exception:
+            pass
+    return removed
+
+
 def _user_is_member(user: Dict[str, Any], member_id: Any) -> bool:
     """Safely checks if the authenticated user IS the cooperator member.
     Handles string admin IDs like 'admin-2' — admins are never the cooperator themselves.
@@ -702,6 +827,12 @@ class LogoutRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     old_password: str = Field(..., description="Current Password")
     new_password: str = Field(..., min_length=8, description="New Secure Password (Min 8 chars)")
+
+class DeviceTokenRequest(BaseModel):
+    device_name: Optional[str] = Field(default="Mobile device", description="Human-readable device label (e.g. 'Tecno Spark 10')")
+
+class DeviceLoginRequest(BaseModel):
+    device_token: str = Field(..., description="Device token previously issued to this device")
 
 class RegistrationRequest(BaseModel):
     first_name: str = Field(..., min_length=2, description="First Name")
@@ -1293,6 +1424,94 @@ def create_download_token(user: Dict[str, Any] = Depends(get_current_user)):
     return {"token": _sign_download_token(user["id"]), "expires_in": _DOWNLOAD_TOKEN_TTL_SECONDS}
 
 
+@app.post("/api/auth/device-token")
+def create_device_token(
+    payload: Optional[DeviceTokenRequest] = Body(default=None),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Issues a revocable device token so this device can sign in with biometrics.
+
+    Requires an already-authenticated session (a full password login), so a device
+    token can never be minted without first proving the account password.
+    """
+    device_name = (payload.device_name if payload and payload.device_name else "Mobile device")
+    raw = _issue_device_token(user["id"], device_name)
+    return {
+        "status": "SUCCESS",
+        "device_token": raw,
+        "device_name": device_name[:120],
+        "expires_in": DEVICE_TOKEN_TTL_SECONDS,
+    }
+
+
+@app.post("/api/auth/device-login")
+def device_login(payload: DeviceLoginRequest, request: Request):
+    """Exchanges a valid device token for a fresh session (biometric sign-in).
+
+    The biometric/PIN check is enforced on-device by the Android Keystore; the
+    server independently verifies that the device token is still enabled and
+    unexpired before issuing a session.
+    """
+    try:
+        _enforce_login_rate_limit(request, "biometric")
+        record = _verify_device_token((payload.device_token or "").strip())
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Biometric sign-in is no longer valid on this device. Please sign in with your password and re-enable it.",
+            )
+        member_id = record.get("member_id")
+        user = db.get_member_authorization_context(member_id)
+        if not user or user.get("membership_status") not in ("ACTIVE", "SYSTEM_ADMINISTRATOR", "PENDING_KYC"):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is not active.")
+
+        token = _create_session(member_id)
+        _clear_login_attempts(request, "biometric")
+        login_prompts = db.get_login_prompts_for_user(user["id"], user.get("member_code", ""), user.get("roles", []))
+        try:
+            client_ip = request.client.host if request.client else ""
+            user_agent = request.headers.get("user-agent", "")
+            dispatch_login_alert_email(user, ip_address=client_ip, user_agent=user_agent, db=db)
+        except Exception:
+            pass
+        return {
+            "status": "SUCCESS",
+            "message": f"Welcome back, {user.get('full_name', '')}!",
+            "token": token,
+            "user": user,
+            "login_prompts": login_prompts,
+            "biometric": True,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[AUTH ERROR] Device (biometric) login failed: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Cooperative servers are temporarily unreachable. Please check your internet connection and try again in a few moments.",
+        )
+
+
+@app.post("/api/auth/device-token/revoke")
+def revoke_device_token(payload: DeviceLoginRequest):
+    """Disables biometric sign-in for the presented device token.
+
+    Possession of the device token is itself the authorisation — a caller can only
+    revoke the exact token they hold (its hash is looked up directly), so this is a
+    safe self-service off-switch whether or not the member is currently signed in.
+    """
+    key = _token_hash((payload.device_token or "").strip())
+    with _auth_lock:
+        _device_tokens.pop(key, None)
+        _save_device_tokens()
+    if hasattr(db, "fs"):
+        try:
+            db.fs.delete_doc("device_tokens", key)
+        except Exception:
+            pass
+    return {"status": "SUCCESS", "message": "Biometric sign-in has been disabled for this device."}
+
+
 class FirebaseVerifyRequest(BaseModel):
     id_token: str = Field(..., description="Firebase ID Token from authenticated user")
 
@@ -1449,6 +1668,9 @@ def change_password(
         result = db.change_password(user["id"], payload.old_password, payload.new_password)
         # Invalidate every other active session for this identity; keep the caller signed in.
         _revoke_sessions_for(user["id"], keep_token=credentials.credentials if credentials else None)
+        # A password rotation must also invalidate biometric device tokens, which
+        # are effectively another credential for this account.
+        _revoke_device_tokens_for(user["id"])
         return result
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
@@ -1631,6 +1853,11 @@ def register_member(payload: RegistrationRequest):
 @app.get("/")
 def root():
     return FileResponse(os.path.join(os.path.dirname(__file__), "index.html"))
+
+@app.get("/lite")
+def lite_root():
+    """Serves the lightweight member app (v2.0) used by the mobile shell."""
+    return FileResponse(os.path.join(os.path.dirname(__file__), "lite.html"))
 
 @app.get("/api/config")
 def get_configuration(
@@ -1888,6 +2115,9 @@ def admin_reset_member_password(member_id: int, request: Request, user: Dict[str
         auth_hdr = request.headers.get("authorization", "")
         caller_token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else None
         _revoke_sessions_for(member_id, keep_token=caller_token if str(user.get("id")) == str(member_id) else None)
+        # An admin-forced password reset must also invalidate any biometric device
+        # tokens the member had enrolled, forcing a fresh password re-enrolment.
+        _revoke_device_tokens_for(member_id)
         return result
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -1900,6 +2130,7 @@ def admin_resend_member_credentials(member_id: int, user: Dict[str, Any] = Depen
     try:
         result = db.admin_reset_member_password(member_id, reset_by=user["id"])
         _revoke_sessions_for(member_id)
+        _revoke_device_tokens_for(member_id)
         return result
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))

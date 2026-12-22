@@ -1,0 +1,989 @@
+/* =============================================================================
+   WEALTHBRIDGE LITE (v2.0) — lightweight member app
+   -----------------------------------------------------------------------------
+   Served at /lite and loaded by the mobile shell (server.url -> /lite).
+   Flow:  password sign-in  ->  create 4-digit PIN (sealed on-device)
+          ->  PIN / fingerprint unlock  ->  dashboard / payments / settings
+   Reuses the existing backend contracts and the native WealthbridgeBiometric
+   plugin (Keystore-backed vault) — no new secrets leave the device.
+   ============================================================================= */
+(function () {
+  "use strict";
+
+  var MAIN_APP_URL = "https://wealthbridge-app.onrender.com";
+  var K_DEVICE_TOKEN = "wmc_device_token";
+  var K_PIN_HASH = "wmc_login_pin_hash";
+  var K_PIN_SALT = "wmc_login_pin_salt";
+  var K_FP_ENABLED = "wmc_fingerprint_enabled";
+
+  var state = {
+    token: null,
+    user: null,
+    fpEnabled: false,
+    busy: false
+  };
+
+  // ── tiny DOM helpers ──────────────────────────────────────────────────────
+  function $(id) { return document.getElementById(id); }
+  function val(id) { var el = $(id); return el ? String(el.value || "").trim() : ""; }
+  function setText(id, t) { var el = $(id); if (el) el.textContent = t; }
+  function show(id, on) { var el = $(id); if (el) el.classList.toggle("hidden", !on); }
+
+  var _toastTimer = null;
+  function toast(msg) {
+    var t = $("toast");
+    if (!t) return;
+    t.textContent = msg;
+    t.classList.add("show");
+    clearTimeout(_toastTimer);
+    _toastTimer = setTimeout(function () { t.classList.remove("show"); }, 3200);
+  }
+
+  function ngn(v) {
+    var n = Number(v || 0);
+    if (!isFinite(n)) n = 0;
+    return "\u20A6" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function isoDate(d) {
+    var m = ("0" + (d.getMonth() + 1)).slice(-2);
+    var day = ("0" + d.getDate()).slice(-2);
+    return d.getFullYear() + "-" + m + "-" + day;
+  }
+
+  function extractErr(data, fallback) {
+    if (!data) return fallback || "Something went wrong. Please try again.";
+    var d = data.detail || data.message || data.error;
+    if (Array.isArray(d)) d = d.length && (d[0].msg || d[0].message) ? (d[0].msg || d[0].message) : JSON.stringify(d[0]);
+    if (typeof d === "object" && d) d = d.message || JSON.stringify(d);
+    return d || fallback || "Something went wrong. Please try again.";
+  }
+
+  // ── secure storage: native Keystore vault, localStorage fallback (web) ─────
+  function nativePlugin() {
+    try {
+      var C = window.Capacitor;
+      if (C && typeof C.isNativePlatform === "function" && C.isNativePlatform() &&
+          C.Plugins && C.Plugins.WealthbridgeBiometric) {
+        return C.Plugins.WealthbridgeBiometric;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  var Store = {
+    get: function (key) {
+      var p = nativePlugin();
+      if (p && typeof p.getSecret === "function") {
+        return p.getSecret({ key: key }).then(function (r) {
+          return (r && r.value != null && r.value !== "") ? r.value : null;
+        }).catch(function () { return null; });
+      }
+      try { return Promise.resolve(localStorage.getItem("wmc_lite_" + key)); } catch (_) { return Promise.resolve(null); }
+    },
+    set: function (key, value) {
+      var p = nativePlugin();
+      if (p && typeof p.setSecret === "function") {
+        return p.setSecret({ key: key, value: String(value) }).then(function () { return true; }).catch(function () { return false; });
+      }
+      try { localStorage.setItem("wmc_lite_" + key, String(value)); return Promise.resolve(true); } catch (_) { return Promise.resolve(false); }
+    },
+    del: function (key) {
+      var p = nativePlugin();
+      if (p && typeof p.deleteSecret === "function") {
+        return p.deleteSecret({ key: key }).then(function () { return true; }).catch(function () { return false; });
+      }
+      try { localStorage.removeItem("wmc_lite_" + key); return Promise.resolve(true); } catch (_) { return Promise.resolve(false); }
+    }
+  };
+
+  var Bio = {
+    available: function () {
+      var p = nativePlugin();
+      if (!p || typeof p.isAvailable !== "function") return Promise.resolve(false);
+      return p.isAvailable().then(function (r) { return !!(r && r.available); }).catch(function () { return false; });
+    },
+    authenticate: function (subtitle) {
+      var p = nativePlugin();
+      if (!p || typeof p.authenticate !== "function") return Promise.resolve(false);
+      return p.authenticate({ title: "Wealthbridge sign-in", subtitle: subtitle || "Confirm your identity to continue" })
+        .then(function (r) { return !!(r && r.verified); })
+        .catch(function () { return false; });
+    }
+  };
+
+  async function sha256Hex(str) {
+    var enc = new TextEncoder().encode(str);
+    var buf = await crypto.subtle.digest("SHA-256", enc);
+    return Array.prototype.map.call(new Uint8Array(buf), function (b) {
+      return ("0" + b.toString(16)).slice(-2);
+    }).join("");
+  }
+
+  function randomSalt() {
+    var a = new Uint8Array(16);
+    (window.crypto || window.msCrypto).getRandomValues(a);
+    return Array.prototype.map.call(a, function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+  }
+
+  // ── API helper ────────────────────────────────────────────────────────────
+  async function api(path, opts) {
+    opts = opts || {};
+    var headers = {};
+    if (opts.auth !== false && state.token) headers["Authorization"] = "Bearer " + state.token;
+    var body = opts.body;
+    if (body && !(body instanceof FormData)) {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify(body);
+    }
+    var res = await fetch(path, { method: opts.method || "GET", headers: headers, body: body });
+    var data = {};
+    try { data = await res.json(); } catch (_) {}
+    if (!res.ok) {
+      var err = new Error(extractErr(data, "Request failed (" + res.status + ")."));
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  // ── view router ───────────────────────────────────────────────────────────
+  function showView(name) {
+    var views = document.querySelectorAll(".view");
+    for (var i = 0; i < views.length; i++) {
+      views[i].classList.toggle("active", views[i].getAttribute("data-view") === name);
+    }
+    window.scrollTo(0, 0);
+  }
+
+  // ── keypad ────────────────────────────────────────────────────────────────
+  function buildKeypad(container, onDigit, onBack) {
+    if (!container) return;
+    var layout = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "\u232B"];
+    container.innerHTML = "";
+    layout.forEach(function (k) {
+      var b = document.createElement("button");
+      b.type = "button";
+      if (k === "") { b.style.visibility = "hidden"; }
+      else if (k === "\u232B") { b.textContent = k; b.className = "sub"; b.setAttribute("data-kpback", "1"); }
+      else { b.textContent = k; b.setAttribute("data-digit", k); }
+      container.appendChild(b);
+    });
+    container.onclick = function (e) {
+      var t = e.target.closest("button");
+      if (!t) return;
+      if (t.getAttribute("data-digit")) onDigit(t.getAttribute("data-digit"));
+      else if (t.getAttribute("data-kpback")) onBack();
+    };
+  }
+
+  var pin = { mode: null, buffer: "", first: "" };
+
+  function renderDots() {
+    var ids = ["dots-setup", "dots-unlock", "dots-chg"];
+    ids.forEach(function (id) {
+      var box = $(id);
+      if (!box) return;
+      var dots = box.querySelectorAll("i");
+      for (var i = 0; i < dots.length; i++) dots[i].classList.toggle("on", i < pin.buffer.length);
+    });
+  }
+
+  function resetPin(mode) {
+    pin.mode = mode;
+    pin.buffer = "";
+    pin.first = "";
+    renderDots();
+  }
+
+  function pinError(view, msg) {
+    var map = { setup: "setup-err", unlock: "unlock-err", chg: "chg-err" };
+    var el = $(map[view]);
+    if (el) el.textContent = msg || "";
+    if (msg) {
+      var dots = $("dots-" + view);
+      if (dots) { dots.classList.add("shake"); setTimeout(function () { dots.classList.remove("shake"); }, 420); }
+    }
+  }
+
+  function onPinDigit(d) {
+    if (pin.buffer.length >= 4) return;
+    pin.buffer += d;
+    renderDots();
+    if (pin.buffer.length === 4) setTimeout(pinComplete, 130);
+  }
+
+  function onPinBack() {
+    pin.buffer = pin.buffer.slice(0, -1);
+    renderDots();
+  }
+
+  async function pinComplete() {
+    var entered = pin.buffer;
+    if (pin.mode === "setup") return setupPinStep(entered);
+    if (pin.mode === "unlock") return unlockWithPin(entered);
+    if (pin.mode === "chg-current") return changePinCurrent(entered);
+    if (pin.mode === "chg-new") return changePinNew(entered);
+    if (pin.mode === "chg-confirm") return changePinConfirm(entered);
+  }
+
+  // ══════════════════════ AUTH FLOWS ══════════════════════
+  function showLogin(msg) {
+    showView("login");
+    setText("login-err", msg || "");
+    try { var li = $("login-identifier"); if (li && !li.value) li.value = localStorage.getItem("wmc_lite_last_id") || ""; } catch (_) {}
+  }
+
+  async function showUnlock() {
+    var hash = await Store.get(K_PIN_HASH);
+    var dt = await Store.get(K_DEVICE_TOKEN);
+    if (!hash || !dt) { showLogin(); return; }
+    if (state.user) setText("unlock-name", (state.user.full_name || state.user.member_code || "MEMBER").toUpperCase());
+    resetPin("unlock");
+    pinError("unlock", "");
+    showView("unlock");
+    var fpBtn = $("btn-fp-unlock");
+    if (fpBtn) {
+      var showFp = state.fpEnabled && (await Bio.available());
+      fpBtn.classList.toggle("hidden", !showFp);
+    }
+  }
+
+  async function doPasswordLogin() {
+    if (state.busy) return;
+    var identifier = val("login-identifier");
+    var password = $("login-password") ? $("login-password").value : "";
+    if (!identifier || !password) { setText("login-err", "Enter your member ID/email and password."); return; }
+    state.busy = true;
+    var btn = $("login-btn");
+    if (btn) { btn.disabled = true; btn.textContent = "Signing in\u2026"; }
+    setText("login-err", "");
+    try {
+      var data = await api("/api/auth/login", { method: "POST", auth: false, body: { identifier: identifier, password: password } });
+      state.token = data.token;
+      state.user = data.user;
+      try { localStorage.setItem("wmc_lite_last_id", identifier); } catch (_) {}
+      await ensureDeviceToken();
+      var existingPin = await Store.get(K_PIN_HASH);
+      if (existingPin) { openDashboard(); }
+      else { startPinSetup(); }
+    } catch (e) {
+      setText("login-err", e.message || "Sign-in failed.");
+    } finally {
+      state.busy = false;
+      if (btn) { btn.disabled = false; btn.textContent = "Sign in"; }
+    }
+  }
+
+  async function ensureDeviceToken() {
+    var existing = await Store.get(K_DEVICE_TOKEN);
+    if (existing) return existing;
+    var name = "Android device";
+    try { if (window.Capacitor && window.Capacitor.getPlatform) name = window.Capacitor.getPlatform() || name; } catch (_) {}
+    var data = await api("/api/auth/device-token", { method: "POST", body: { device_name: name } });
+    if (data && data.device_token) await Store.set(K_DEVICE_TOKEN, data.device_token);
+    return data && data.device_token;
+  }
+
+  function startPinSetup() {
+    resetPin("setup");
+    pinError("setup", "");
+    setText("setup-prompt", "Choose a 4-digit PIN. You'll use it to sign in from now on.");
+    showView("pin-setup");
+  }
+
+  function setupPinStep(entered) {
+    pinError("setup", "");
+    if (!pin.first) {
+      pin.first = entered;
+      pin.buffer = "";
+      renderDots();
+      setText("setup-prompt", "Re-enter your PIN to confirm.");
+      return;
+    }
+    if (entered !== pin.first) {
+      pin.first = "";
+      pin.buffer = "";
+      renderDots();
+      setText("setup-prompt", "Choose a 4-digit PIN. You'll use it to sign in from now on.");
+      pinError("setup", "PINs did not match. Try again.");
+      return;
+    }
+    var salt = randomSalt();
+    sha256Hex(salt + entered).then(async function (hash) {
+      await Store.set(K_PIN_SALT, salt);
+      await Store.set(K_PIN_HASH, hash);
+      toast("PIN created. Use it to sign in next time.");
+      openDashboard();
+    });
+  }
+
+  function unlockWithPin(entered) {
+    Store.get(K_PIN_SALT).then(function (salt) {
+      if (!salt) { showLogin(); return; }
+      return sha256Hex(salt + entered).then(function (hash) {
+        return Store.get(K_PIN_HASH).then(function (stored) {
+          if (stored && hash === stored) { pinError("unlock", ""); return deviceLogin(); }
+          pin.buffer = "";
+          renderDots();
+          pinError("unlock", "Incorrect PIN. Please try again.");
+        });
+      });
+    });
+  }
+
+  async function deviceLogin() {
+    var dt = await Store.get(K_DEVICE_TOKEN);
+    if (!dt) { await forgetDevice(); showLogin("Please sign in with your password."); return; }
+    try {
+      var data = await api("/api/auth/device-login", { method: "POST", auth: false, body: { device_token: dt } });
+      state.token = data.token;
+      state.user = data.user;
+      openDashboard();
+    } catch (e) {
+      if (e.status === 401 || e.status === 403) {
+        await forgetDevice();
+        showLogin("Your saved sign-in has expired. Please sign in with your password.");
+      } else {
+        pin.buffer = "";
+        renderDots();
+        pinError("unlock", e.message || "Sign-in failed. Please try again.");
+      }
+    }
+  }
+
+  async function fingerprintUnlock() {
+    if (!(await Bio.available())) { toast("No fingerprint or biometric is set up on this device."); return; }
+    var ok = await Bio.authenticate("Sign in to Wealthbridge");
+    if (!ok) return;
+    await deviceLogin();
+  }
+
+  async function forgetDevice() {
+    state.fpEnabled = false;
+    await Store.del(K_DEVICE_TOKEN);
+    await Store.del(K_PIN_HASH);
+    await Store.del(K_PIN_SALT);
+    await Store.del(K_FP_ENABLED);
+  }
+
+  // ══════════════════════ DASHBOARD ══════════════════════
+  function openDashboard() {
+    var u = state.user || {};
+    setText("dash-name", u.full_name || u.member_code || "Member");
+    setText("drawer-who", (u.full_name || "Member") + (u.member_code ? " · " + u.member_code : ""));
+    var st = $("dash-status");
+    if (st) { st.textContent = (u.membership_status || u.status || "ACTIVE").replace(/_/g, " "); }
+    showView("dashboard");
+    loadDashboard();
+  }
+
+  function setDashLoading() {
+    setText("dash-savings", "\u2026");
+    setText("dash-shares", "\u2026");
+    setText("dash-welfare", "\u2026");
+    setText("adv-expected", "\u2026");
+    setText("adv-outstanding", "\u2026");
+  }
+
+  async function loadDashboard() {
+    setDashLoading();
+    var mid = state.user && state.user.id;
+    if (!mid) return;
+    var month = new Date().toISOString().slice(0, 7);
+    try {
+      var results = await Promise.all([
+        api("/api/members/" + mid + "/statement"),
+        api("/api/members/" + mid + "/payment-advice/current?period=" + month).catch(function () { return null; }),
+        api("/api/members/" + mid + "/statement").catch(function () { return null; })
+      ]);
+      renderDashboard(results[0], results[1]);
+    } catch (e) {
+      toast("Could not load your dashboard. " + (e.message || ""));
+    }
+  }
+
+  function renderDashboard(stmt, advice) {
+    if (stmt) {
+      var total = stmt.total_savings_balance_ngn != null ? stmt.total_savings_balance_ngn : stmt.savings_balance;
+      var avail = stmt.available_savings_balance != null ? stmt.available_savings_balance : total;
+      setText("dash-savings", ngn(total));
+      setText("dash-savings-sub", "Available for use: " + ngn(avail));
+      var shares = stmt.total_share_equity_ngn != null ? stmt.total_share_equity_ngn : stmt.share_capital;
+      setText("dash-shares", ngn(shares));
+      setText("dash-share-units", (stmt.share_units != null ? stmt.share_units : (stmt.units_held || 0)) + " units");
+      setText("dash-welfare", ngn(stmt.welfare_balance));
+    }
+    renderAdvice(advice && advice.data ? advice.data : null);
+  }
+
+  function renderAdvice(adv) {
+    var month = new Date().toLocaleString("en-NG", { month: "long", year: "numeric" }).toUpperCase();
+    if (!adv || !adv.totals) {
+      setText("adv-period", month);
+      setText("adv-status", "NO ADVICE");
+      setText("adv-expected", ngn(0));
+      setText("adv-outstanding", ngn(0));
+      $("adv-bar").style.width = "0%";
+      setText("adv-foot", "No payment advice has been issued for this month yet.");
+      return;
+    }
+    setText("adv-period", (adv.billing_period || month).toString().toUpperCase());
+    var st = $("adv-status");
+    st.textContent = (adv.status || "DUE").replace(/_/g, " ");
+    st.className = "pill " + (/paid|settled|cleared/i.test(adv.status || "") ? "paid" : "due");
+    var t = adv.totals || {};
+    setText("adv-expected", ngn(t.total_expected));
+    setText("adv-outstanding", ngn(t.outstanding_balance));
+    var pct = adv.progress_percent != null ? adv.progress_percent : (t.total_expected ? Math.min(100, (t.total_paid / t.total_expected) * 100) : 100);
+    $("adv-bar").style.width = Math.max(0, Math.min(100, pct)) + "%";
+    setText("adv-foot", "Paid " + ngn(t.total_paid) + " of " + ngn(t.total_expected) +
+      (adv.due_date ? " \u00B7 due " + String(adv.due_date).slice(0, 10) : ""));
+  }
+
+  // ══════════════════════ PAYMENT PAGE ══════════════════════
+  function openPayment() {
+    showView("payment");
+    var d = $("rcpt-date");
+    if (d && !d.value) d.value = new Date().toISOString().slice(0, 10);
+    loadPaymentOptions();
+  }
+
+  async function loadPaymentOptions() {
+    var mid = state.user && state.user.id;
+
+    // A. Polaris (cooperative) account
+    try {
+      var banks = await api("/api/cooperative-bank-accounts");
+      var list = (banks && banks.data) || [];
+      var polaris = null, primary = null;
+      for (var i = 0; i < list.length; i++) {
+        if (/polaris/i.test(list[i].bank_name || "")) { polaris = list[i]; break; }
+        if (!primary && list[i].is_primary) primary = list[i];
+      }
+      renderPolaris(polaris || primary || list[0] || null);
+    } catch (e) {
+      renderPolaris(null);
+    }
+
+    // B. Dedicated Virtual Account
+    try {
+      var dva = await api("/api/members/" + mid + "/dedicated-account");
+      renderDva(dva);
+    } catch (e) {
+      renderDva(null);
+    }
+  }
+
+  function acctHtml(bank, acct, name) {
+    return '<div class="acct">' +
+      '<div class="kpi">' + (bank || "Bank") + '</div>' +
+      '<div class="acctno">' + (acct || "\u2014") + '</div>' +
+      '<div class="muted" style="font-size:12px">' + (name || "") + '</div>' +
+      (acct ? '<div style="text-align:right;margin-top:10px"><button type="button" class="copy" data-copy="' + acct + '">Copy account number</button></div>' : "") +
+      '</div>';
+  }
+
+  function renderPolaris(acct) {
+    var box = $("polaris-body");
+    if (!box) return;
+    if (!acct) { box.innerHTML = '<p class="hint">Cooperative bank account details are currently unavailable. Please try again shortly.</p>'; return; }
+    box.innerHTML = acctHtml(acct.bank_name || "Polaris Bank", acct.account_number, acct.account_name);
+  }
+
+  function renderDva(resp) {
+    var box = $("dva-body");
+    if (!box) return;
+    if (resp && resp.is_locked) {
+      box.innerHTML = '<p class="hint">' + (resp.message || "Your dedicated virtual account is not yet available. Complete your compulsory KYC to unlock it.") + '</p>';
+      return;
+    }
+    var d = (resp && resp.data) || null;
+    if (!d || !d.account_number) {
+      box.innerHTML = '<p class="hint">No dedicated virtual account is available for your profile yet.</p>';
+      return;
+    }
+    box.innerHTML = acctHtml(d.bank_name || "Dedicated Virtual Account", d.account_number, d.account_name) +
+      '<p class="hint">Transfers to this account are credited to your savings ledger automatically.</p>';
+  }
+
+  async function squadPay() {
+    var amt = parseFloat(val("squad-amount"));
+    if (!isFinite(amt) || amt <= 0) { toast("Enter a valid amount to pay."); return; }
+    var btn = $("btn-squad");
+    if (btn) { btn.disabled = true; btn.textContent = "Starting checkout\u2026"; }
+    try {
+      var res = await api("/api/squad/initialize", {
+        method: "POST",
+        body: { amount: amt, purpose: "Monthly Contribution", callback_url: MAIN_APP_URL + "/" }
+      });
+      var d = (res && res.data) || {};
+      var url = d.checkout_url || d.checkoutUrl || d.url;
+      if (url) { window.location.href = url; }
+      else { toast("Could not start Squad checkout. Please try again."); }
+    } catch (e) {
+      toast(e.message || "Squad checkout failed.");
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Pay with Squad"; }
+    }
+  }
+
+  async function submitReceipt() {
+    var amount = parseFloat(val("rcpt-amount"));
+    var ref = val("rcpt-ref");
+    var date = val("rcpt-date");
+    var fileEl = $("rcpt-file");
+    var file = fileEl && fileEl.files ? fileEl.files[0] : null;
+    var errEl = $("rcpt-err");
+    if (errEl) errEl.textContent = "";
+    if (!isFinite(amount) || amount <= 0) { if (errEl) errEl.textContent = "Enter the amount you transferred."; return; }
+    if (!ref || ref.length < 3) { if (errEl) errEl.textContent = "Enter the transfer reference (at least 3 characters)."; return; }
+    if (!file) { if (errEl) errEl.textContent = "Attach your payment receipt."; return; }
+
+    var btn = $("btn-upload-receipt");
+    if (btn) { btn.disabled = true; btn.textContent = "Uploading\u2026"; }
+    try {
+      var fd = new FormData();
+      fd.append("file", file);
+      var up = await api("/api/upload", { method: "POST", body: fd });
+      var mid = state.user && state.user.id;
+      await api("/api/members/" + mid + "/manual-payments", {
+        method: "POST",
+        body: {
+          amount: amount,
+          payment_reference: ref,
+          payment_date: date || undefined,
+          receipt_file_path: up.file_url,
+          receipt_mime_type: up.mime_type
+        }
+      });
+      toast("Receipt submitted. Treasury will verify and credit your account.");
+      if (errEl) errEl.textContent = "";
+      ["rcpt-amount", "rcpt-ref"].forEach(function (id) { var e = $(id); if (e) e.value = ""; });
+      if (fileEl) fileEl.value = "";
+    } catch (e) {
+      if (errEl) errEl.textContent = e.message || "Could not submit your receipt.";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Submit receipt for verification"; }
+    }
+  }
+
+  // ══════════════════════ TRANSACTION HISTORY (max 6 months) ══════════════════════
+  function sixMonthsAgo() {
+    var d = new Date();
+    d.setMonth(d.getMonth() - 6);
+    return d;
+  }
+
+  function openTransactions() {
+    var today = new Date();
+    var first = new Date(today.getFullYear(), today.getMonth(), 1);
+    var toEl = $("txn-to"), fromEl = $("txn-from");
+    if (toEl && !toEl.value) toEl.value = isoDate(today);
+    if (fromEl && !fromEl.value) fromEl.value = isoDate(first);
+    var min = isoDate(sixMonthsAgo());
+    [fromEl, toEl].forEach(function (el) {
+      if (!el) return;
+      el.setAttribute("min", min);
+      el.setAttribute("max", isoDate(today));
+    });
+    setText("txn-err", "");
+    showView("transactions");
+  }
+
+  async function loadTransactions() {
+    var from = val("txn-from"), to = val("txn-to");
+    var errEl = $("txn-err"), listEl = $("txn-list");
+    if (errEl) errEl.textContent = "";
+    if (!from || !to) { if (errEl) errEl.textContent = "Choose a start and end date."; return; }
+    if (from > to) { if (errEl) errEl.textContent = "The start date must be before the end date."; return; }
+    if (from < isoDate(sixMonthsAgo())) {
+      if (errEl) {
+        errEl.innerHTML = "History older than 6 months isn\u2019t available here. " +
+          "<button type='button' class='copy' id='txn-open-web'>Open the full app</button>.";
+        var b = $("txn-open-web");
+        if (b) b.onclick = function () { goExternal("dues"); };
+      }
+      return;
+    }
+    if (listEl) listEl.innerHTML = '<div class="card"><div class="skel" style="width:70%"></div></div>';
+    var btn = $("btn-txn-load");
+    if (btn) { btn.disabled = true; btn.textContent = "Loading\u2026"; }
+    try {
+      var res = await api("/api/transactions?limit=500");
+      var rows = Array.isArray(res) ? res : ((res && res.data) || []);
+      var filtered = rows.filter(function (r) {
+        var d = String(r.transaction_date || r.created_at || "").slice(0, 10);
+        return d && d >= from && d <= to;
+      });
+      renderTxns(filtered);
+    } catch (e) {
+      if (listEl) listEl.innerHTML = "";
+      if (errEl) errEl.textContent = e.message || "Could not load transactions.";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "View transactions"; }
+    }
+  }
+
+  function renderTxns(rows) {
+    var listEl = $("txn-list");
+    if (!listEl) return;
+    if (!rows.length) {
+      listEl.innerHTML = '<div class="card"><p class="hint">No transactions found in this date range.</p></div>';
+      return;
+    }
+    rows.sort(function (a, b) {
+      return String(b.transaction_date || b.created_at || "").localeCompare(String(a.transaction_date || a.created_at || ""));
+    });
+    var html = "";
+    rows.forEach(function (r) {
+      var isCredit = String(r.transaction_type || "").toUpperCase() === "CREDIT";
+      var date = String(r.transaction_date || r.created_at || "").slice(0, 10);
+      var title = r.narration || r.ledger_category || r.transaction_ref || "Transaction";
+      var ref = r.transaction_ref || r.channel_reference || "";
+      html += '<div class="txn ' + (isCredit ? "credit" : "debit") + '">' +
+        '<div><div style="font-size:13.5px;font-weight:700">' + esc(title) + '</div>' +
+        '<div class="d">' + esc(date) + (ref ? " \u00B7 " + esc(ref) : "") + '</div></div>' +
+        '<div class="amt">' + (isCredit ? "+" : "\u2212") + ngn(r.amount) + '</div></div>';
+    });
+    listEl.innerHTML = html;
+  }
+
+  // ══════════════════════ FINANCIAL HEALTH ══════════════════════
+  async function openHealth() {
+    showView("health");
+    ["fh-networth", "fh-assets", "fh-liab", "fh-borrow"].forEach(function (id) { setText(id, "\u2026"); });
+    setText("fh-units", "\u2026");
+    setText("fh-matrix", "");
+    if ($("fh-matrix")) $("fh-matrix").innerHTML = '<div class="skel" style="width:100%"></div>';
+    var mid = state.user && state.user.id;
+    try {
+      var res = await api("/api/members/" + mid + "/financial-health");
+      renderHealth(res && res.data);
+    } catch (e) {
+      toast(e.message || "Could not load your financial health.");
+      if ($("fh-matrix")) $("fh-matrix").innerHTML = "";
+    }
+  }
+
+  function renderHealth(d) {
+    if (!d) return;
+    var nw = d.net_worth || {};
+    setText("fh-networth", ngn(nw.net_worth_amount));
+    var sub = $("fh-networth-sub");
+    if (sub) sub.textContent = String(nw.status || "").toUpperCase() === "NEGATIVE"
+      ? "Estimated balance due if exiting today"
+      : "Estimated takeaway refund if exiting today";
+    setText("fh-assets", ngn(nw.total_assets));
+    setText("fh-liab", ngn(nw.total_liabilities));
+    setText("fh-units", String(nw.share_units != null ? nw.share_units : 0));
+    var borrow = d.borrowing_power;
+    if (borrow == null && d.ledger_balances && d.ledger_balances.savings) {
+      borrow = Number(d.ledger_balances.savings.available_balance || 0) * 2;
+    }
+    setText("fh-borrow", ngn(borrow));
+    setText("fh-fy", d.fiscal_period_label || (d.fiscal_year ? "FY " + d.fiscal_year : "\u2014"));
+    var matrix = d.monthly_matrix || [];
+    var box = $("fh-matrix");
+    if (!box) return;
+    if (!matrix.length) { box.innerHTML = '<p class="hint">No fiscal data available yet.</p>'; return; }
+    box.innerHTML = matrix.map(function (m) {
+      var s = String(m.status || "").toLowerCase();
+      var cls = "mcell " + (s === "paid" ? "paid" : (s === "missed" ? "missed" : "upcoming"));
+      return '<div class="' + cls + '">' +
+        '<div class="m">' + esc(m.month_name || "") + '</div>' +
+        '<div class="a">' + ngn(m.total_paid) + '</div>' +
+        '<div class="s">' + esc(m.status || "") + '</div></div>';
+    }).join("");
+  }
+
+  // ══════════════════════ IN-APP UPDATES ══════════════════════
+  var Updater = {
+    MANIFEST_URL: "/app-release.json",
+    info: null,
+    pending: null,
+    checking: false,
+    lastCheck: 0,
+    plugin: function () {
+      try {
+        var C = window.Capacitor;
+        if (C && typeof C.isNativePlatform === "function" && C.isNativePlatform() &&
+            C.Plugins && C.Plugins.WealthbridgeUpdater) {
+          return C.Plugins.WealthbridgeUpdater;
+        }
+      } catch (_) {}
+      return null;
+    },
+    async getInfo() {
+      var p = this.plugin();
+      if (!p) return null;
+      try { this.info = await p.getAppInfo(); return this.info; } catch (_) { return null; }
+    },
+    async check(opts) {
+      opts = opts || {};
+      var p = this.plugin();
+      if (!p) { if (!opts.silent) toast("Update checks are available in the app only."); return; }
+      if (this.checking) return;
+      if (opts.throttle && (Date.now() - this.lastCheck) < 1800000) return;
+      this.checking = true;
+      this.lastCheck = Date.now();
+      try {
+        var res = await fetch(this.MANIFEST_URL + "?t=" + Date.now(), { cache: "no-store" });
+        if (!res.ok) throw new Error("unavailable");
+        var man = await res.json();
+        var info = this.info || (await this.getInfo());
+        if (!info) return;
+        if (Number(man.versionCode) > Number(info.versionCode)) {
+          this.pending = man;
+          showUpdateModal(man);
+        } else if (!opts.silent) {
+          toast("You're on the latest version.");
+        }
+      } catch (_) {
+        if (!opts.silent) toast("Could not check for updates right now.");
+      } finally {
+        this.checking = false;
+      }
+    },
+    async install() {
+      var p = this.plugin();
+      var man = this.pending;
+      if (!p || !man) return;
+      var errEl = $("upd-err");
+      if (errEl) errEl.textContent = "";
+      var btn = $("upd-now");
+      if (btn) { btn.disabled = true; btn.textContent = "Preparing\u2026"; }
+      try {
+        var cap = null;
+        try { cap = await p.canInstall(); } catch (_) {}
+        if (cap && cap.allowed === false) {
+          if (errEl) errEl.textContent = "Allow \u201CInstall unknown apps\u201D for Wealthbridge, then tap Update now again.";
+          try { await p.openInstallSettings(); } catch (_) {}
+          return;
+        }
+        if (!man.apk_url) throw new Error("No download link is configured.");
+        await p.installApk({ url: man.apk_url, fileName: "wealthbridge-" + man.versionName + ".apk" });
+        toast("Follow the prompts to install the update.");
+        hideUpdateModal();
+      } catch (e) {
+        if (errEl) errEl.textContent = (e && (e.message || e.errorMessage)) || "The update could not be installed.";
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Update now"; }
+      }
+    }
+  };
+
+  function showUpdateModal(man) {
+    setText("upd-title", "Update available \u00B7 v" + man.versionName);
+    var body = "A new version of the Wealthbridge app is ready.";
+    if (man.notes) body += " " + man.notes;
+    body += " Tap Update now to download and install it.";
+    setText("upd-body", body);
+    setText("upd-err", "");
+    show("update-modal", true);
+  }
+  function hideUpdateModal() { show("update-modal", false); }
+
+  // ══════════════════════ SETTINGS ══════════════════════
+  async function openSettings() {
+    showView("settings");
+    show("change-pin-panel", false);
+    var toggle = $("fp-toggle");
+    var avail = await Bio.available();
+    if (toggle) {
+      toggle.checked = !!(state.fpEnabled && avail);
+      toggle.disabled = !avail;
+    }
+    setText("fp-desc", avail
+      ? "Sign in with your fingerprint instead of the PIN"
+      : "No fingerprint or biometric is enrolled on this device");
+    var setVer = function (i) { if (i) setText("ver-desc", "Version " + i.versionName + " (build " + i.versionCode + ")"); };
+    if (Updater.info) setVer(Updater.info); else Updater.getInfo().then(setVer);
+  }
+
+  function beginChangePin() {
+    show("change-pin-panel", true);
+    resetPin("chg-current");
+    pinError("chg", "");
+    setText("chg-prompt", "Enter your current PIN");
+  }
+
+  function changePinCurrent(entered) {
+    Store.get(K_PIN_SALT).then(function (salt) {
+      if (!salt) { pinError("chg", "No PIN is set on this device."); return; }
+      return sha256Hex(salt + entered).then(function (hash) {
+        return Store.get(K_PIN_HASH).then(function (stored) {
+          if (stored && hash === stored) {
+            pin.first = "ok"; // sentinel: current verified
+            pin.mode = "chg-new";
+            pin.buffer = "";
+            renderDots();
+            pinError("chg", "");
+            setText("chg-prompt", "Enter your new 4-digit PIN");
+          } else {
+            pin.buffer = "";
+            renderDots();
+            pinError("chg", "Incorrect current PIN.");
+          }
+        });
+      });
+    });
+  }
+
+  function changePinNew(entered) {
+    pin.first = entered;
+    pin.mode = "chg-confirm";
+    pin.buffer = "";
+    renderDots();
+    setText("chg-prompt", "Re-enter your new PIN");
+  }
+
+  function changePinConfirm(entered) {
+    if (entered !== pin.first) {
+      pin.buffer = "";
+      renderDots();
+      pinError("chg", "PINs did not match. Enter your new PIN again.");
+      pin.mode = "chg-new";
+      setText("chg-prompt", "Enter your new 4-digit PIN");
+      return;
+    }
+    var salt = randomSalt();
+    sha256Hex(salt + entered).then(async function (hash) {
+      await Store.set(K_PIN_SALT, salt);
+      await Store.set(K_PIN_HASH, hash);
+      pinError("chg", "");
+      show("change-pin-panel", false);
+      toast("Your login PIN has been updated.");
+    });
+  }
+
+  async function toggleFingerprint(on) {
+    var toggle = $("fp-toggle");
+    if (on) {
+      if (!(await Bio.available())) { if (toggle) toggle.checked = false; toast("No fingerprint or biometric is enrolled on this device."); return; }
+      var ok = await Bio.authenticate("Enable fingerprint sign-in");
+      if (!ok) { if (toggle) toggle.checked = false; return; }
+      await Store.set(K_FP_ENABLED, "1");
+      state.fpEnabled = true;
+      toast("Fingerprint sign-in enabled.");
+    } else {
+      await Store.set(K_FP_ENABLED, "0");
+      state.fpEnabled = false;
+      toast("Fingerprint sign-in disabled.");
+    }
+  }
+
+  // ══════════════════════ DRAWER ══════════════════════
+  function openDrawer() {
+    $("drawer").classList.add("open");
+    $("drawer").setAttribute("aria-hidden", "false");
+    $("drawer-backdrop").classList.remove("hidden");
+  }
+  function closeDrawer() {
+    $("drawer").classList.remove("open");
+    $("drawer").setAttribute("aria-hidden", "true");
+    $("drawer-backdrop").classList.add("hidden");
+  }
+
+  function goExternal(route) {
+    closeDrawer();
+    window.location.href = MAIN_APP_URL + "/" + (route ? "#/" + route : "");
+  }
+
+  function lockApp() {
+    closeDrawer();
+    state.token = null;
+    Store.get(K_PIN_HASH).then(function (hash) {
+      Store.get(K_DEVICE_TOKEN).then(function (dt) {
+        if (hash && dt) showUnlock(); else showLogin();
+      });
+    });
+  }
+
+  // ══════════════════════ WIRING ══════════════════════
+  function wire() {
+    buildKeypad($("kpad-setup"), onPinDigit, onPinBack);
+    buildKeypad($("kpad-unlock"), onPinDigit, onPinBack);
+    buildKeypad($("kpad-chg"), onPinDigit, onPinBack);
+
+    var lb = $("login-btn"); if (lb) lb.onclick = doPasswordLogin;
+    var lp = $("login-password"); if (lp) lp.addEventListener("keydown", function (e) { if (e.key === "Enter") doPasswordLogin(); });
+
+    var fp = $("btn-fp-unlock"); if (fp) fp.onclick = fingerprintUnlock;
+    var up = $("btn-use-password"); if (up) up.onclick = function () { showLogin(""); };
+
+    var mp = $("btn-make-payment"); if (mp) mp.onclick = openPayment;
+    var sq = $("btn-squad"); if (sq) sq.onclick = squadPay;
+    var ur = $("btn-upload-receipt"); if (ur) ur.onclick = submitReceipt;
+
+    var cp = $("btn-change-pin"); if (cp) cp.onclick = beginChangePin;
+    var ft = $("fp-toggle"); if (ft) ft.onchange = function () { toggleFingerprint(ft.checked); };
+
+    var tl = $("btn-txn-load"); if (tl) tl.onclick = loadTransactions;
+    var to = $("btn-txn-older"); if (to) to.onclick = function () { goExternal("dues"); };
+
+    var chk = $("btn-check-update"); if (chk) chk.onclick = function () { Updater.check({ silent: false }); };
+    var un = $("upd-now"); if (un) un.onclick = function () { Updater.install(); };
+    var ul = $("upd-later"); if (ul) ul.onclick = hideUpdateModal;
+
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") Updater.check({ silent: true, throttle: true });
+    });
+
+    var menu = $("btn-menu"); if (menu) menu.onclick = openDrawer;
+    var bd = $("drawer-backdrop"); if (bd) bd.onclick = closeDrawer;
+
+    document.querySelectorAll("[data-back]").forEach(function (b) {
+      b.onclick = function () { showView(b.getAttribute("data-back")); };
+    });
+
+    document.querySelectorAll("[data-nav]").forEach(function (b) {
+      b.onclick = function () {
+        var nav = b.getAttribute("data-nav");
+        closeDrawer();
+        if (nav === "dashboard") openDashboard();
+        else if (nav === "payment") openPayment();
+        else if (nav === "transactions") openTransactions();
+        else if (nav === "health") openHealth();
+        else if (nav === "settings") openSettings();
+        else if (nav === "lock") lockApp();
+      };
+    });
+
+    document.querySelectorAll("[data-ext]").forEach(function (b) {
+      b.onclick = function () { goExternal(b.getAttribute("data-ext")); };
+    });
+
+    // Copy-to-clipboard for account numbers
+    document.addEventListener("click", function (e) {
+      var c = e.target.closest("[data-copy]");
+      if (!c) return;
+      var text = c.getAttribute("data-copy");
+      try {
+        if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { toast("Account number copied."); });
+        else { toast(text); }
+      } catch (_) { toast(text); }
+    });
+  }
+
+  async function boot() {
+    state.fpEnabled = (await Store.get(K_FP_ENABLED)) === "1";
+    var hash = await Store.get(K_PIN_HASH);
+    var dt = await Store.get(K_DEVICE_TOKEN);
+    if (hash && dt) { await showUnlock(); }
+    else { showLogin(""); }
+    // Silent background update check (no-op outside the native app).
+    Updater.getInfo().then(function () { Updater.check({ silent: true }); });
+  }
+
+  document.addEventListener("DOMContentLoaded", function () {
+    wire();
+    boot();
+  });
+})();
