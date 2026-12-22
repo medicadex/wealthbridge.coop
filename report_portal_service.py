@@ -1640,10 +1640,10 @@ class ReportPortalService:
         - Returns (xlsx_bytes, filename)
         """
         rtype = (report_type or "").strip().upper()
-        if hasattr(db, "fs"):
-            return cls._get_firestore_report_data(db, rtype, params)
-        
-        # If Report #13 (Accounting Pack), delegate to multi-tab generator
+
+        # Report #13 (Accounting Pack) -> multi-tab generator. Works for both SQL and
+        # Firestore, because get_report_data() dispatches to the Firestore extractor
+        # whenever the database exposes an .fs backend.
         if rtype in ("ACCOUNTING_PACK", "13"):
             return cls._export_master_accounting_pack_excel(db, params)
 

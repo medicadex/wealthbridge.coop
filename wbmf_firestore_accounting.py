@@ -77,8 +77,34 @@ class FirestoreAccountingMixin:
         return {"statement": stmt, "lines": lines}
 
     def delete_bank_statement(self, statement_id: int, officer_id: Any = None, **kwargs) -> Dict[str, Any]:
-        self.fs.set_doc("bank_statements", str(statement_id), {"status": "DELETED"})
-        return {"status": "success"}
+        """Purges a bank statement, its lines, and its unallocated floating suspense
+        entries from the archive (mirrors the SQL implementation)."""
+        stmt = self.fs.get_doc("bank_statements", str(statement_id))
+        if not stmt:
+            raise ValueError(f"Bank statement #{statement_id} not found.")
+
+        lines = self.fs.query_eq("bank_statement_lines", "statement_id", int(statement_id), limit=1000)
+        line_ids = {int(l.get("id")) for l in lines if l.get("id") is not None}
+
+        if line_ids:
+            for s in self.fs.list_collection("floating_suspense_deposits", page_size=500):
+                if int(s.get("statement_line_id") or 0) in line_ids:
+                    if str(s.get("status") or "").upper() == "FLOATING":
+                        self.fs.delete_doc("floating_suspense_deposits", str(s.get("id")))
+                    else:
+                        self.fs.set_doc("floating_suspense_deposits", str(s.get("id")), {"statement_line_id": None})
+
+        for l in lines:
+            self.fs.delete_doc("bank_statement_lines", str(l.get("id")))
+        self.fs.delete_doc("bank_statements", str(statement_id))
+
+        return {
+            "status": "success",
+            "statement_id": statement_id,
+            "filename": stmt.get("filename"),
+            "deleted_lines": len(lines),
+            "message": f"Successfully purged statement '{stmt.get('filename')}' ({len(lines)} lines) from archive.",
+        }
 
     def process_and_reconcile_statement(
         self,

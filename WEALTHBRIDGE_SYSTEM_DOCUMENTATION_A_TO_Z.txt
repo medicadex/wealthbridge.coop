@@ -2296,3 +2296,69 @@ SAFEGUARDS
 - Auth not weakened; per-member randomness strengthens credential hygiene.
 ================================================================================
 
+SECTION 33: REPORTS 500 FIXES — MASTER ACCOUNTING PACK EXPORT & STATEMENT PURGE
+================================================================================
+REPORTED ISSUES
+---------------
+Two live 500 errors surfaced the generic dialog
+"An internal error occurred while processing your request..." (the sanitized 5xx
+handler masks all server detail; see wbmf_api.py L84-103):
+1. Executive Portal → Accounting → Reports & Backups → "Download 10-Tab Master
+   Pack (.xlsx)" failed to download.
+2. Treasury → Account Reconciliation → purging an uploaded statement of account
+   failed.
+
+Both occur only on the production Firestore backend; the local SQL sandbox was
+unaffected.
+
+ROOT CAUSE
+----------
+1. Master Pack export. `ReportPortalService.export_excel()` early-returned the raw
+   report dictionary on the Firestore path instead of the `(xlsx_bytes, filename)`
+   tuple the endpoint unpacks. The callback
+   `download_report_excel` (`GET /api/reports/{report_type}/excel`) therefore
+   raised when unpacking the result → 500.
+2. Statement purge. The Firestore implementation of `delete_bank_statement` was a
+   stub returning only `{"status": "success"}`. The API handler reads
+   `res["message"]` → `KeyError` → 500. (The SQL implementation and the
+   line-level `purge_statement_line` were already correct.)
+
+FIXES APPLIED
+-------------
+- `report_portal_service.py` — `export_excel()` no longer early-returns a dict for
+  Firestore. Report #13 (`ACCOUNTING_PACK` / `"13"`) now always delegates to
+  `_export_master_accounting_pack_excel(db, params)`, which builds the 10-tab
+  workbook and returns `(bytes, filename)`. This works for both backends because
+  `get_report_data()` dispatches to the Firestore extractor whenever the database
+  exposes an `.fs` backend.
+- `wbmf_firestore_accounting.py` — `delete_bank_statement()` reimplemented as a
+  real purge mirroring the SQL logic: it removes the statement's lines, purges its
+  `FLOATING` floating-suspense entries and unlinks (`statement_line_id: None`) any
+  already-allocated ones, deletes the statement row, and returns a dict including
+  the `message` key (`filename`, `deleted_lines` included). No longer raises
+  `KeyError` at the API layer.
+
+BEHAVIOUR AFTER FIX
+-------------------
+- "Download 10-Tab Master Pack (.xlsx)" streams a valid multi-sheet xlsx workbook.
+- Purging a statement of account removes its lines and unallocated suspense
+  entries and reports success back to the UI.
+
+VERIFICATION
+------------
+- `python -m py_compile report_portal_service.py wbmf_firestore_accounting.py`:
+  PASS (exit 0).
+- Throwaway stub-DB harness (run locally, then deleted):
+    * `export_excel(stub_db, "ACCOUNTING_PACK", {...})` returned real xlsx bytes
+      (11,253 bytes, `Wealthbridge_MASTER_ACCOUNTING_PACK_2026_<date>.xlsx`).
+    * `delete_bank_statement(5)` returned a dict with `status`, `message`,
+      `filename`, `deleted_lines=2`; statement + lines removed; `FLOATING` suspense
+      purged; allocated suspense unlinked.
+
+SAFEGUARDS
+----------
+- No financial formula, business rule, settlement logic, or report content changed;
+  only the (broken) delivery of already-correct report data was repaired.
+- Auth/permissions unchanged; the endpoints keep their existing officer guards.
+================================================================================
+
