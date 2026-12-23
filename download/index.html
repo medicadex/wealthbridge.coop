@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Download the Wealthbridge App | WMC</title>
+  <meta name="description" content="Download the Wealthbridge Multipurpose Cooperative Society mobile app for Android. Version history, release notes and install guide.">
+  <meta name="theme-color" content="#0B192C">
+
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
+  <link rel="icon" type="image/svg+xml" href="/static/icons/icon.svg">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            wmcNavy: { 950: '#071224', 900: '#0b1a30', 800: '#102544', 700: '#1a365d' },
+            wmcGold: { DEFAULT: '#d97706', light: '#f59e0b', dark: '#b45309' },
+            wmcEmerald: { DEFAULT: '#10b981', light: '#34d399', dark: '#059669' }
+          },
+          fontFamily: { sans: ['Inter', 'Segoe UI', 'system-ui', 'sans-serif'] }
+        }
+      }
+    }
+  </script>
+  <style>
+    html { -webkit-text-size-adjust: 100%; }
+    body { background: radial-gradient(1200px 600px at 20% -10%, #102544 0%, #071224 55%, #050b18 100%); }
+    .glow { box-shadow: 0 20px 60px -20px rgba(217, 119, 6, .45); }
+  </style>
+</head>
+<body class="font-sans text-slate-200 antialiased min-h-screen">
+
+  <!-- Header -->
+  <header class="border-b border-white/5">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
+      <a href="/" class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-wmcNavy-900 to-wmcNavy-700 flex items-center justify-center text-amber-400 font-extrabold text-xl shadow-md border border-amber-500/30">W</div>
+        <div>
+          <span class="font-extrabold text-lg tracking-tight text-white block leading-tight">WEALTHBRIDGE</span>
+          <span class="text-[10px] tracking-wider uppercase text-slate-400 font-semibold block">Multipurpose Cooperative Society</span>
+        </div>
+      </a>
+      <a href="/" class="text-xs sm:text-sm font-semibold text-slate-300 hover:text-amber-400 transition">Open Web App →</a>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-4 sm:px-6 pb-20">
+
+    <!-- Hero -->
+    <section class="pt-12 sm:pt-16 text-center">
+      <span class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-bold uppercase tracking-wider">
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Android App
+      </span>
+      <h1 class="mt-5 text-3xl sm:text-5xl font-extrabold text-white tracking-tight">Get the Wealthbridge App</h1>
+      <p class="mt-4 text-sm sm:text-base text-slate-400 max-w-2xl mx-auto">
+        Manage your contributions, savings, shares, loans and dividends on the go — with secure PIN and fingerprint sign-in.
+      </p>
+
+      <div id="latest-hero" class="mt-9"></div>
+
+      <p class="mt-4 text-[11px] text-slate-500">
+        Android only. iPhone / iPad users may use the web app at
+        <a href="/" class="text-amber-400 hover:underline">wealthbridge-app.onrender.com</a>.
+      </p>
+    </section>
+
+    <!-- Release history -->
+    <section class="mt-16 sm:mt-20">
+      <div class="flex items-end justify-between gap-4 mb-6">
+        <h2 class="text-xl sm:text-2xl font-bold text-white">All Versions &amp; What's New</h2>
+        <span class="text-[11px] text-slate-500 shrink-0" id="release-count"></span>
+      </div>
+      <div id="release-list" class="space-y-5"></div>
+    </section>
+
+    <!-- Install guide -->
+    <section class="mt-16 sm:mt-20">
+      <h2 class="text-xl sm:text-2xl font-bold text-white mb-6">How to Install (Android)</h2>
+      <ol class="grid sm:grid-cols-2 gap-4 text-sm">
+        <li class="rounded-2xl border border-white/5 bg-white/[0.03] p-5">
+          <div class="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold flex items-center justify-center">1</div>
+          <p class="mt-3 text-slate-300"><span class="font-semibold text-white">Tap Download</span> on the latest version above. The APK file saves to your phone's Downloads.</p>
+        </li>
+        <li class="rounded-2xl border border-white/5 bg-white/[0.03] p-5">
+          <div class="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold flex items-center justify-center">2</div>
+          <p class="mt-3 text-slate-300"><span class="font-semibold text-white">Allow installs.</span> If prompted, allow your browser to "Install unknown apps".</p>
+        </li>
+        <li class="rounded-2xl border border-white/5 bg-white/[0.03] p-5">
+          <div class="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold flex items-center justify-center">3</div>
+          <p class="mt-3 text-slate-300"><span class="font-semibold text-white">Open the file</span> and tap <span class="font-semibold text-white">Install</span>. If you already have the app, it updates in place — your data is kept.</p>
+        </li>
+        <li class="rounded-2xl border border-white/5 bg-white/[0.03] p-5">
+          <div class="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold flex items-center justify-center">4</div>
+          <p class="mt-3 text-slate-300"><span class="font-semibold text-white">Sign in</span> with your member email or phone, then create your private 4-digit PIN.</p>
+        </li>
+      </ol>
+      <p class="mt-5 text-xs text-slate-500">
+        Tip: The app always loads the latest Wealthbridge features from our secure server, so updates like the consolidated
+        transaction history apply automatically — no reinstall needed.
+      </p>
+    </section>
+  </main>
+
+  <footer class="border-t border-white/5">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 py-8 text-center text-[11px] text-slate-500">
+      © <span id="year"></span> Wealthbridge Multipurpose Cooperative Society Limited · Lagos State Cooperative Societies Law (Cap C15)
+    </div>
+  </footer>
+
+  <script>
+    // ── Release catalogue (source of truth for this page) ──────────────────────
+    var RELEASES = [
+      {
+        version: "3.0",
+        code: 3,
+        date: "23 December 2026",
+        size: "6.84 MB",
+        apk: "/downloads/wealthbridge-lite-3.0.apk",
+        notes: [
+          "Phone push notifications — alerts for payments, approvals and duties.",
+          "In-app notification centre with an unread badge.",
+          "Mandatory password change for default / initial passwords."
+        ]
+      },
+      {
+        version: "2.0",
+        code: 2,
+        date: "22 December 2026",
+        size: "6.19 MB",
+        apk: "/downloads/wealthbridge-lite-2.0.apk",
+        notes: [
+          "First dedicated mobile member app.",
+          "Secure 4-digit PIN sign-in and fingerprint unlock.",
+          "In-app update checker.",
+          "Savings, shares, loans and dividend balances on the go."
+        ]
+      }
+    ];
+
+    function esc(s) {
+      return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+      });
+    }
+
+    function noteList(notes) {
+      return notes.map(function (n) {
+        return '<li class="flex items-start gap-2 text-slate-300 text-sm"><svg class="w-4 h-4 mt-0.5 shrink-0 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg><span>' + esc(n) + "</span></li>";
+      }).join("");
+    }
+
+    function renderHero(r) {
+      document.getElementById("latest-hero").innerHTML =
+        '<div class="glow rounded-3xl border border-amber-500/20 bg-gradient-to-b from-white/[0.06] to-white/[0.02] p-6 sm:p-8 text-left max-w-2xl mx-auto">' +
+          '<div class="flex items-center justify-between gap-4 flex-wrap">' +
+            '<div>' +
+              '<p class="text-[11px] uppercase tracking-wider text-amber-300 font-bold">Latest version</p>' +
+              '<p class="text-2xl font-extrabold text-white">Version ' + esc(r.version) + '</p>' +
+              '<p class="text-xs text-slate-400 mt-1">Build ' + esc(r.code) + ' · Released ' + esc(r.date) + ' · ' + esc(r.size) + '</p>' +
+            '</div>' +
+            '<span class="px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold uppercase tracking-wider">Recommended</span>' +
+          '</div>' +
+          '<div class="mt-6">' +
+            '<a href="' + esc(r.apk) + '" download class="inline-flex items-center justify-center gap-2 w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-400 text-wmcNavy-950 font-extrabold text-sm transition active:scale-[.98] shadow-lg">' +
+              '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>' +
+              "Download APK (Android)" +
+            '</a>' +
+          '</div>' +
+          '<p class="mt-3 text-[11px] text-slate-500">File: wealthbridge-lite-' + esc(r.version) + '.apk</p>' +
+        '</div>';
+    }
+
+    function renderList(releases) {
+      var latest = releases[0];
+      document.getElementById("release-count").textContent = releases.length + " releases";
+      document.getElementById("release-list").innerHTML = releases.map(function (r, i) {
+        var isLatest = i === 0 && r.code === latest.code;
+        return '' +
+        '<article class="rounded-2xl border border-white/5 bg-white/[0.03] overflow-hidden">' +
+          '<div class="flex items-center justify-between gap-4 flex-wrap p-5 border-b border-white/5">' +
+            '<div class="flex items-center gap-3">' +
+              '<div class="w-11 h-11 rounded-xl bg-wmcNavy-900 border border-amber-500/30 flex items-center justify-center text-amber-400 font-extrabold">v' + esc(r.version) + '</div>' +
+              '<div>' +
+                '<p class="font-bold text-white">Version ' + esc(r.version) + (isLatest ? ' <span class="ml-2 align-middle px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold uppercase tracking-wider">Latest</span>' : '') + '</p>' +
+                '<p class="text-xs text-slate-400">Build ' + esc(r.code) + ' · ' + esc(r.date) + ' · ' + esc(r.size) + '</p>' +
+              '</div>' +
+            '</div>' +
+            '<a href="' + esc(r.apk) + '" download class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-amber-500/40 text-amber-300 hover:bg-amber-500 hover:text-wmcNavy-950 font-bold text-xs transition">' +
+              '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>' +
+              "Download" +
+            '</a>' +
+          '</div>' +
+          '<div class="p-5">' +
+            '<p class="text-[11px] uppercase tracking-wider text-slate-500 font-bold mb-3">What\'s new</p>' +
+            '<ul class="space-y-2.5">' + noteList(r.notes) + '</ul>' +
+          '</div>' +
+        '</article>';
+      }).join("");
+    }
+
+    function render(releases) {
+      releases.sort(function (a, b) { return b.code - a.code; });
+      renderHero(releases[0]);
+      renderList(releases);
+    }
+
+    // Render immediately from the static catalogue.
+    render(RELEASES.slice());
+
+    // Then reconcile with the live manifest so the hero always reflects the
+    // currently published release, even if this page is not edited.
+    (function () {
+      fetch("/app-release.json?_=" + Date.now(), { cache: "no-store" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (m) {
+          if (!m || !m.versionCode) return;
+          var known = RELEASES.some(function (r) { return r.version === (m.versionName || m.version); });
+          if (!known && Number(m.versionCode) >= Number(RELEASES[0].code)) {
+            RELEASES.unshift({
+              version: String(m.versionName || m.versionCode),
+              code: Number(m.versionCode),
+              date: "Latest release",
+              size: "—",
+              apk: m.apk_url || ("/downloads/wealthbridge-lite-" + (m.versionName || "") + ".apk"),
+              notes: String(m.notes || "").split(/\s*·\s*|\s*;\s*/).filter(Boolean)
+            });
+            render(RELEASES.slice());
+          }
+        })
+        .catch(function () { /* keep the static catalogue */ });
+    })();
+
+    document.getElementById("year").textContent = new Date().getFullYear();
+  </script>
+</body>
+</html>

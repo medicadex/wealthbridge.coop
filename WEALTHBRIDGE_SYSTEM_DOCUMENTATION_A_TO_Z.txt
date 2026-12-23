@@ -2916,3 +2916,41 @@ payment is split across ledger buckets (Savings, Shares, Welfare, Levies, etc.).
   previously over-counted as the split rows.
 ================================================================================
 
+SECTION 40: PUBLIC APP DOWNLOAD PAGE (VERSION HISTORY + WHAT'S NEW)
+===================================================================
+Objective: give members a single, shareable web page to download the Android app,
+showing every version with its release date, build number and what's new.
+
+1. LOCATION & URL
+-----------------
+- New static page: `download/index.html`.
+- Served by the existing root static mount (`app.mount("/", StaticFiles(..., html=True))`).
+- Public URLs:  https://wealthbridge-app.onrender.com/download/
+  and           https://wealthbridge-app.onrender.com/download  (307 -> /download/)
+- APK files remain under `downloads/` and are served directly by the same mount:
+  https://wealthbridge-app.onrender.com/downloads/wealthbridge-lite-3.0.apk
+
+2. CONTENT
+----------
+- Branded (navy/gold) responsive page: hero with the LATEST version and a primary
+  "Download APK" button, then "All Versions & What's New" cards, then an Android
+  install guide and an iPhone/web-app note.
+- Release catalogue is data-driven in-page (`RELEASES` array): version, build
+  (versionCode), date, size, APK path and bullet notes. Latest is highlighted.
+- On load the page also fetches `/app-release.json` (cache-busted, `no-store`) and,
+  if the manifest advertises a higher versionCode, prepends it as the current
+  release — so the hero stays accurate between manual page edits.
+
+3. RELEASE CATALOGUE (current)
+------------------------------
+- v3.0 (build 3, 23 December 2026, 6.84 MB): phone push notifications, in-app
+  notification centre, mandatory password change for default/reset passwords.
+- v2.0 (build 2, 22 December 2026, 6.19 MB): first dedicated mobile member app,
+  PIN + fingerprint sign-in, in-app update checker, on-the-go balances.
+
+4. VERIFICATION
+---------------
+- Starlette static route check: `/download/` -> 200, `/download` -> 307 to
+  `/download/`, `/downloads/wealthbridge-lite-3.0.apk` -> 200, `/app-release.json` -> 200.
+================================================================================
+
