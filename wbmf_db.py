@@ -8324,8 +8324,12 @@ class WealthbridgeDB:
                 is_future = (start_dt > today)
                 is_current = (c_year == today.year and m_num == today.month)
                 
+                # Count CONSOLIDATED payments, not raw ledger lines: one remittance
+                # split across buckets (e.g. savings + shares) shares a single
+                # channel_reference/transaction_ref and must count as ONE payment.
                 cursor.execute("""
-                    SELECT COALESCE(SUM(amount), 0.00) AS total_paid, COUNT(*) AS txn_count
+                    SELECT COALESCE(SUM(amount), 0.00) AS total_paid,
+                           COUNT(DISTINCT COALESCE(NULLIF(channel_reference, ''), transaction_ref)) AS txn_count
                     FROM transactions
                     WHERE member_id = %s AND transaction_type = 'CREDIT'
                       AND status <> 'REVERSED'
@@ -13863,8 +13867,16 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
-    def get_notifications(self, user_id: int, is_admin: bool = False) -> List[Dict[str, Any]]:
-        """Retrieves system notifications for member or administrative officer."""
+    def get_notifications(self, user_id: int, is_admin: bool = False,
+                          user_roles: Optional[List[str]] = None,
+                          is_admin_only: bool = False) -> List[Dict[str, Any]]:
+        """Retrieves system notifications for member or administrative officer.
+
+        `user_roles`/`is_admin_only` are accepted to match the Firestore connector's
+        signature (the API route passes them); scoping here mirrors the SQL schema:
+        members see only their own MEMBER notifications, officers also see the
+        ALL_ADMIN/OFFICER desk notifications.
+        """
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -13889,7 +13901,8 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
-    def mark_notification_as_read(self, notification_id: int, user_id: int) -> bool:
+    def mark_notification_as_read(self, notification_id: int, user_id: Optional[int] = None,
+                                  is_admin: bool = False) -> bool:
         """Marks a notification as read."""
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
@@ -13897,6 +13910,39 @@ class WealthbridgeDB:
             cursor.execute("UPDATE system_notifications SET is_read = TRUE WHERE id = %s;", (notification_id,))
             conn.commit()
             return True
+        finally:
+            cursor.close()
+            conn.close()
+
+    def mark_notification_as_unread(self, notification_id: int, user_id: Optional[int] = None,
+                                    is_admin: bool = False) -> bool:
+        """Marks a notification as unread."""
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("UPDATE system_notifications SET is_read = FALSE WHERE id = %s;", (notification_id,))
+            conn.commit()
+            return True
+        finally:
+            cursor.close()
+            conn.close()
+
+    def mark_all_notifications_read(self, user_id: int, is_admin: bool = False,
+                                    user_roles: Optional[List[str]] = None,
+                                    is_admin_only: bool = False) -> int:
+        """Marks every notification visible to this user as read; returns the count."""
+        items = self.get_notifications(user_id, is_admin=is_admin, user_roles=user_roles, is_admin_only=is_admin_only)
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        count = 0
+        try:
+            for it in items:
+                if it.get("is_read"):
+                    continue
+                cursor.execute("UPDATE system_notifications SET is_read = TRUE WHERE id = %s;", (it["id"],))
+                count += 1
+            conn.commit()
+            return count
         finally:
             cursor.close()
             conn.close()

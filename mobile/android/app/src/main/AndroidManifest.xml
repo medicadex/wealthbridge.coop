@@ -41,4 +41,9 @@
     <!-- In-app updates (direct-APK distribution): lets the app hand a downloaded
          APK to the system package installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Push notifications (Firebase Cloud Messaging). Android 13+ (API 33) gates
+         the display of notifications behind this runtime permission; the in-app
+         "Turn on notifications" prompt requests it before registering for push. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>

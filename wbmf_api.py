@@ -45,6 +45,7 @@ from report_pdf_service import ReportPdfService
 from report_portal_service import ReportPortalService
 from id_card_pdf_service import IdCardPdfService
 import gdrive_backup
+import push_service
 
 app = FastAPI(
     title="Wealthbridge Cooperative API & RBAC Gateway (WMC)",
@@ -1434,6 +1435,11 @@ def create_device_token(
     Requires an already-authenticated session (a full password login), so a device
     token can never be minted without first proving the account password.
     """
+    if user.get("must_change_password"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Please change your default password before enabling quick PIN/biometric sign-in.",
+        )
     device_name = (payload.device_name if payload and payload.device_name else "Mobile device")
     raw = _issue_device_token(user["id"], device_name)
     return {
@@ -1666,6 +1672,15 @@ def change_password(
     """Updates password for an authenticated member and revokes all other sessions."""
     try:
         result = db.change_password(user["id"], payload.old_password, payload.new_password)
+        # Drop this session's cached authorization context so the cleared
+        # must_change_password flag takes effect immediately (e.g. the client can
+        # mint a device token right after changing a default password).
+        if credentials and credentials.credentials:
+            with _auth_lock:
+                _sess = _sessions.get(_token_hash(credentials.credentials))
+                if _sess:
+                    _sess.pop("cached_user", None)
+                    _sess.pop("user_cached_at", None)
         # Invalidate every other active session for this identity; keep the caller signed in.
         _revoke_sessions_for(user["id"], keep_token=credentials.credentials if credentials else None)
         # A password rotation must also invalidate biometric device tokens, which
@@ -4705,6 +4720,18 @@ def _emit_notification(
             target_roles=target_roles,
             action_route=action_route,
         )
+        # Best-effort OS push to the recipients' registered mobile devices.
+        push_service.dispatch_push_notification(
+            db=db,
+            recipient_type=recipient_type,
+            title=title,
+            message=message,
+            recipient_id=recipient_id,
+            category=category,
+            severity=severity,
+            target_roles=target_roles,
+            action_route=action_route,
+        )
     except Exception as e:
         logger.warning(f"[NOTIFICATION] skipped: {e}")
 
@@ -4875,6 +4902,27 @@ def clear_all_system_notifications(user: Dict[str, Any] = Depends(get_current_us
         is_admin_only=bool(user.get("is_admin_only")),
     ) if hasattr(db, "clear_all_notifications") else 0
     return {"success": True, "cleared": cnt}
+
+
+class PushTokenRequest(BaseModel):
+    token: str = Field(..., min_length=8, max_length=4096)
+    platform: Optional[str] = "android"
+
+
+@app.post("/api/push/register")
+def register_push_token(payload: PushTokenRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Registers (or refreshes) this device's FCM registration token so that
+    server-side alerts can reach the authenticated member's phone."""
+    ok = push_service.register_token(user["id"], payload.token, payload.platform, db=db)
+    return {"status": "SUCCESS" if ok else "IGNORED"}
+
+
+@app.post("/api/push/unregister")
+def unregister_push_token(payload: PushTokenRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Drops this device's FCM registration token for the authenticated member."""
+    push_service.unregister_token(payload.token, db=db)
+    return {"status": "SUCCESS"}
+
 
 @app.get("/api/members/{member_id}/login-prompts")
 def get_member_login_prompts(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):

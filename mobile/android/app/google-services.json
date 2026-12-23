@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "124339693917",
+    "project_id": "wealthbridge-coop",
+    "storage_bucket": "wealthbridge-coop.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:124339693917:android:bffb981a1a16bc401260b4",
+        "android_client_info": {
+          "package_name": "coop.wealthbridge.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "124339693917-2fuovad9tmpfgk57q5j32le9rr7v49d5.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBkJOMil7QCpYylOgARRyCRt_Df8iOun20"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "124339693917-2fuovad9tmpfgk57q5j32le9rr7v49d5.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

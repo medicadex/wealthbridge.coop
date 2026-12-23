@@ -119,9 +119,24 @@
   .footnote{font-size:11px;color:var(--muted);text-align:center;margin-top:22px;line-height:1.6}
   .txn{display:flex;justify-content:space-between;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
   .txn .d{font-size:11px;color:var(--muted);margin-top:3px}
+  .txn .split{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+  .txn .split span{font-size:10px;color:var(--muted);background:#0e1f38;border:1px solid var(--line);border-radius:6px;padding:2px 6px}
   .txn .amt{font-weight:900;font-size:14px;white-space:nowrap}
   .txn.credit .amt{color:var(--ok)}
   .txn.debit .amt{color:var(--danger)}
+  .icon-btn{position:relative}
+  .icon-btn .badge{position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;border-radius:9px;
+    background:var(--danger);color:#fff;font-size:10px;font-weight:900;display:flex;align-items:center;
+    justify-content:center;padding:0 4px;line-height:1}
+  .notif{position:relative;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:13px}
+  .notif.unread{border-color:#3a5c8a;background:#15294a}
+  .notif .t{font-size:13.5px;font-weight:800;padding-right:16px}
+  .notif .m{font-size:12px;color:var(--muted);margin-top:4px;line-height:1.55}
+  .notif .dt{font-size:10.5px;color:var(--muted);margin-top:7px}
+  .notif .dot{position:absolute;top:13px;right:13px;width:8px;height:8px;border-radius:50%;background:var(--danger)}
+  .notif .actions{margin-top:9px;display:flex;gap:14px}
+  .notif .actions button{font-size:11px;font-weight:800;background:none;padding:0;color:var(--teal)}
+  .notif .actions button.gray{color:var(--muted)}
   .matrix{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
   .mcell{border:1px solid var(--line);border-radius:10px;padding:9px 6px;background:#0e1f38;text-align:center}
   .mcell .m{font-size:10.5px;font-weight:800;color:var(--muted)}
@@ -169,6 +184,31 @@
   <p class="footnote">Secure member access · Wealthbridge Multipurpose Cooperative Society</p>
 </section>
 
+<!-- ══════════════ FORCED PASSWORD CHANGE ══════════════ -->
+<section class="view" data-view="password-change">
+  <div class="center" style="margin-top:5vh">
+    <div class="brand">Secure your account <small>PASSWORD UPDATE REQUIRED</small></div>
+    <p class="muted" id="pwc-subtitle" style="font-size:13px;margin-top:12px">You signed in with a default password. Create your own password to continue.</p>
+  </div>
+  <div class="card stack">
+    <div>
+      <label for="pwc-old">Current (default) password</label>
+      <input id="pwc-old" type="password" autocomplete="current-password" placeholder="Your current password">
+    </div>
+    <div>
+      <label for="pwc-new">New password</label>
+      <input id="pwc-new" type="password" autocomplete="new-password" placeholder="At least 8 characters">
+    </div>
+    <div>
+      <label for="pwc-confirm">Confirm new password</label>
+      <input id="pwc-confirm" type="password" autocomplete="new-password" placeholder="Re-enter new password">
+    </div>
+    <div class="err" id="pwc-err"></div>
+    <button class="btn" id="btn-pwc-submit" type="button">Update password</button>
+  </div>
+  <p class="footnote">For your security the default password cannot be used to access the app.</p>
+</section>
+
 <!-- ══════════════ PIN SETUP ══════════════ -->
 <section class="view" data-view="pin-setup">
   <div class="center" style="margin-top:6vh">
@@ -207,7 +247,19 @@
       <div class="who" id="dash-name">Member</div>
     </div>
     <div class="spacer"></div>
+    <button class="icon-btn" id="btn-notifications" type="button" aria-label="Notifications">
+      &#128276;<span class="badge hidden" id="notif-badge">0</span>
+    </button>
     <span class="pill" id="dash-status">—</span>
+  </div>
+
+  <div id="notif-perm" class="card hidden" style="margin-bottom:14px">
+    <div style="font-size:13.5px;font-weight:800">Turn on notifications</div>
+    <p class="hint" style="margin-top:6px">Get alerts on your phone for approvals, dues and account activity.</p>
+    <div class="row" style="margin-top:12px">
+      <button class="btn sm ghost" id="notif-perm-dismiss" type="button">Not now</button>
+      <button class="btn sm teal" id="notif-perm-enable" type="button">Enable</button>
+    </div>
   </div>
 
   <div class="stack">
@@ -427,6 +479,17 @@
   </div>
 </section>
 
+<!-- ══════════════ NOTIFICATIONS ══════════════ -->
+<section class="view" data-view="notifications">
+  <div class="topbar">
+    <button class="icon-btn" data-back="dashboard" type="button" aria-label="Back">&#8249;</button>
+    <div class="who">Notifications</div>
+    <div class="spacer"></div>
+    <button class="link" id="btn-notif-readall" type="button">Mark all read</button>
+  </div>
+  <div id="notif-list" class="stack"></div>
+</section>
+
 <!-- Drawer -->
 <div id="drawer-backdrop" class="backdrop hidden"></div>
 <aside id="drawer" class="drawer" aria-hidden="true">
@@ -438,6 +501,7 @@
     <button class="navitem" data-nav="dashboard" type="button"><span class="ic">&#127968;</span> Dashboard</button>
     <button class="navitem" data-nav="payment" type="button"><span class="ic">&#128179;</span> Make Payment</button>
     <button class="navitem" data-nav="transactions" type="button"><span class="ic">&#128220;</span> Transaction History</button>
+    <button class="navitem" data-nav="notifications" type="button"><span class="ic">&#128276;</span> Notifications <span class="ext-arrow hidden" id="drawer-notif-count"></span></button>
     <button class="navitem" data-nav="health" type="button"><span class="ic">&#128200;</span> Financial Health</button>
     <button class="navitem" data-nav="settings" type="button"><span class="ic">&#9881;</span> Settings</button>
     <div class="sect-title" style="margin:14px 10px 4px">MORE IN THE FULL APP</div>

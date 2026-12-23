@@ -20,7 +20,9 @@
     token: null,
     user: null,
     fpEnabled: false,
-    busy: false
+    busy: false,
+    notifications: [],
+    pwFrom: "password"
   };
 
   // ── tiny DOM helpers ──────────────────────────────────────────────────────
@@ -269,6 +271,7 @@
       state.token = data.token;
       state.user = data.user;
       try { localStorage.setItem("wmc_lite_last_id", identifier); } catch (_) {}
+      if (state.user && state.user.must_change_password) { openPasswordChange("password"); return; }
       await ensureDeviceToken();
       var existingPin = await Store.get(K_PIN_HASH);
       if (existingPin) { openDashboard(); }
@@ -345,6 +348,7 @@
       var data = await api("/api/auth/device-login", { method: "POST", auth: false, body: { device_token: dt } });
       state.token = data.token;
       state.user = data.user;
+      if (state.user && state.user.must_change_password) { openPasswordChange("device"); return; }
       openDashboard();
     } catch (e) {
       if (e.status === 401 || e.status === 403) {
@@ -373,6 +377,51 @@
     await Store.del(K_FP_ENABLED);
   }
 
+  // Mandatory password change — a member who signed in with a default/reset
+  // password cannot set a PIN or reach the dashboard until they change it.
+  function openPasswordChange(from) {
+    state.pwFrom = from || "password";
+    setText("pwc-subtitle", from === "device"
+      ? "Your password was reset. Set a new password to continue."
+      : "You signed in with a default password. Create your own password to continue.");
+    ["pwc-old", "pwc-new", "pwc-confirm"].forEach(function (id) { var e = $(id); if (e) e.value = ""; });
+    setText("pwc-err", "");
+    showView("password-change");
+  }
+
+  async function submitPasswordChange() {
+    var errEl = $("pwc-err");
+    var oldP = $("pwc-old") ? $("pwc-old").value : "";
+    var newP = $("pwc-new") ? $("pwc-new").value : "";
+    var confP = $("pwc-confirm") ? $("pwc-confirm").value : "";
+    if (errEl) errEl.textContent = "";
+    if (!oldP || !newP || !confP) { if (errEl) errEl.textContent = "Fill in all password fields."; return; }
+    if (newP.length < 8) { if (errEl) errEl.textContent = "Your new password must be at least 8 characters."; return; }
+    if (newP !== confP) { if (errEl) errEl.textContent = "The new passwords do not match."; return; }
+    if (oldP === newP) { if (errEl) errEl.textContent = "Choose a password different from the current one."; return; }
+    var btn = $("btn-pwc-submit");
+    if (btn) { btn.disabled = true; btn.textContent = "Updating\u2026"; }
+    try {
+      await api("/api/auth/change-password", { method: "POST", body: { old_password: oldP, new_password: newP } });
+      if (state.user) state.user.must_change_password = false;
+      toast("Password updated. Your account is now secured.");
+      if (state.pwFrom === "device") {
+        // Changing the password revokes all device tokens server-side, so start clean.
+        await forgetDevice();
+        showLogin("Your password has been updated. Please sign in with your new password.");
+        return;
+      }
+      await ensureDeviceToken();
+      var existingPin = await Store.get(K_PIN_HASH);
+      if (existingPin) openDashboard();
+      else startPinSetup();
+    } catch (e) {
+      if (errEl) errEl.textContent = e.message || "Could not update your password.";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Update password"; }
+    }
+  }
+
   // ══════════════════════ DASHBOARD ══════════════════════
   function openDashboard() {
     var u = state.user || {};
@@ -382,6 +431,9 @@
     if (st) { st.textContent = (u.membership_status || u.status || "ACTIVE").replace(/_/g, " "); }
     showView("dashboard");
     loadDashboard();
+    loadNotifications();
+    maybeShowNotifPrompt();
+    syncPush();
   }
 
   function setDashLoading() {
@@ -616,10 +668,15 @@
     var btn = $("btn-txn-load");
     if (btn) { btn.disabled = true; btn.textContent = "Loading\u2026"; }
     try {
-      var res = await api("/api/transactions?limit=500");
-      var rows = Array.isArray(res) ? res : ((res && res.data) || []);
-      var filtered = rows.filter(function (r) {
-        var d = String(r.transaction_date || r.created_at || "").slice(0, 10);
+      var mid = state.user && state.user.id;
+      // Consolidated ledger: one deposit = one row. A remittance split across
+      // buckets (e.g. savings + shares) is grouped by its channel reference so it
+      // counts once — matching the Financial Health payment count.
+      var res = await api("/api/members/" + mid + "/unified-ledger?limit=500");
+      var data = (res && res.data) || {};
+      var entries = Array.isArray(data.entries) ? data.entries : [];
+      var filtered = entries.filter(function (e) {
+        var d = String(e.date || "").slice(0, 10);
         return d && d >= from && d <= to;
       });
       renderTxns(filtered);
@@ -631,6 +688,21 @@
     }
   }
 
+  function breakdownPills(d) {
+    if (!d) return "";
+    var labels = [
+      ["savings", "Savings"], ["shares", "Shares"], ["welfare", "Welfare"],
+      ["registration", "Registration"], ["admin_levy", "Dev Due"],
+      ["loan", "Loan"], ["fines", "Fines"], ["targets", "Target"]
+    ];
+    var out = [];
+    labels.forEach(function (p) {
+      var v = Number(d[p[0]] || 0);
+      if (v > 0) out.push("<span>" + p[1] + ": " + ngn(v) + "</span>");
+    });
+    return out.join("");
+  }
+
   function renderTxns(rows) {
     var listEl = $("txn-list");
     if (!listEl) return;
@@ -639,20 +711,196 @@
       return;
     }
     rows.sort(function (a, b) {
-      return String(b.transaction_date || b.created_at || "").localeCompare(String(a.transaction_date || a.created_at || ""));
+      return String(b.date || "").localeCompare(String(a.date || ""));
     });
     var html = "";
-    rows.forEach(function (r) {
-      var isCredit = String(r.transaction_type || "").toUpperCase() === "CREDIT";
-      var date = String(r.transaction_date || r.created_at || "").slice(0, 10);
-      var title = r.narration || r.ledger_category || r.transaction_ref || "Transaction";
-      var ref = r.transaction_ref || r.channel_reference || "";
+    rows.forEach(function (e) {
+      var isCredit = String(e.direction || "").toUpperCase() === "INFLOW" ||
+                     String(e.type || "").toUpperCase() === "CREDIT";
+      var date = String(e.date || "").slice(0, 10);
+      var title = e.narration || e.category || e.transaction_ref || "Transaction";
+      var ref = e.channel_reference || e.transaction_ref || "";
+      if (ref === title) ref = "";
+      var pills = breakdownPills(e.distribution);
       html += '<div class="txn ' + (isCredit ? "credit" : "debit") + '">' +
-        '<div><div style="font-size:13.5px;font-weight:700">' + esc(title) + '</div>' +
-        '<div class="d">' + esc(date) + (ref ? " \u00B7 " + esc(ref) : "") + '</div></div>' +
-        '<div class="amt">' + (isCredit ? "+" : "\u2212") + ngn(r.amount) + '</div></div>';
+        '<div style="min-width:0">' +
+        '<div style="font-size:13.5px;font-weight:700">' + esc(title) + '</div>' +
+        '<div class="d">' + esc(date) + (ref ? " \u00B7 " + esc(ref) : "") + '</div>' +
+        (pills ? '<div class="split">' + pills + '</div>' : '') +
+        '</div>' +
+        '<div class="amt">' + (isCredit ? "+" : "\u2212") + ngn(e.amount) + '</div></div>';
     });
     listEl.innerHTML = html;
+  }
+
+  // ══════════════════════ NOTIFICATIONS ══════════════════════
+  var K_NOTIF_ENABLED = "wmc_notif_enabled";
+
+  function activeView() {
+    var v = document.querySelector(".view.active");
+    return v ? v.getAttribute("data-view") : "";
+  }
+
+  function unreadCount() {
+    var n = 0;
+    for (var i = 0; i < state.notifications.length; i++) if (!state.notifications[i].is_read) n++;
+    return n;
+  }
+
+  function renderNotifBadge() {
+    var n = unreadCount();
+    var b = $("notif-badge");
+    if (b) { b.textContent = n > 99 ? "99+" : String(n); b.classList.toggle("hidden", n === 0); }
+    var d = $("drawer-notif-count");
+    if (d) { d.textContent = n > 0 ? String(n) + " new" : ""; d.classList.toggle("hidden", n === 0); }
+  }
+
+  async function loadNotifications() {
+    if (!state.token) return;
+    try {
+      var data = await api("/api/notifications");
+      state.notifications = Array.isArray(data) ? data : ((data && data.data) || []);
+    } catch (_) {
+      // Network hiccup — keep whatever we last had.
+      return;
+    }
+    renderNotifBadge();
+    if (activeView() === "notifications") renderNotifications();
+  }
+
+  function renderNotifications() {
+    var listEl = $("notif-list");
+    if (!listEl) return;
+    if (!state.notifications.length) {
+      listEl.innerHTML = '<div class="card"><p class="hint">You have no notifications yet.</p></div>';
+      return;
+    }
+    var html = "";
+    state.notifications.forEach(function (n) {
+      var isRead = Boolean(n.is_read);
+      var when = n.created_at ? String(n.created_at).replace("T", " ").slice(0, 16) : "";
+      var route = n.action_route || "";
+      html += '<div class="notif' + (isRead ? "" : " unread") + '">' +
+        (isRead ? "" : '<span class="dot"></span>') +
+        '<div class="t">' + esc(n.title || "Notification") + '</div>' +
+        (n.message ? '<div class="m">' + esc(n.message) + '</div>' : '') +
+        (when ? '<div class="dt">' + esc(when) + '</div>' : '') +
+        '<div class="actions">' +
+        (isRead
+          ? '<button type="button" class="gray" data-notif-unread="' + n.id + '">Mark unread</button>'
+          : '<button type="button" data-notif-read="' + n.id + '">Mark read</button>') +
+        (route ? '<button type="button" data-notif-open="' + esc(route) + '" data-notif-id="' + n.id + '">Open \u2192</button>' : '') +
+        '</div></div>';
+    });
+    listEl.innerHTML = html;
+  }
+
+  function openNotifications() {
+    showView("notifications");
+    loadNotifications().then(renderNotifications);
+    renderNotifications();
+  }
+
+  async function markNotifRead(id, read) {
+    var item = null;
+    for (var i = 0; i < state.notifications.length; i++) {
+      if (Number(state.notifications[i].id) === Number(id)) { item = state.notifications[i]; break; }
+    }
+    if (item) item.is_read = read;
+    renderNotifBadge();
+    renderNotifications();
+    try {
+      await api("/api/notifications/" + id + (read ? "/read" : "/unread"), { method: "POST" });
+    } catch (_) {}
+  }
+
+  async function markAllNotifRead() {
+    if (!state.notifications.length) return;
+    state.notifications.forEach(function (n) { n.is_read = true; });
+    renderNotifBadge();
+    renderNotifications();
+    try { await api("/api/notifications/read-all", { method: "POST" }); } catch (_) {}
+  }
+
+  function openNotifRoute(route, id) {
+    if (id) markNotifRead(id, true);
+    var r = String(route || "").replace(/^[#/]+/, "");
+    goExternal(r);
+  }
+
+  // ── OS notification permission prompt (native only) ───────────────────────
+  function pushPlugin() {
+    try {
+      var C = window.Capacitor;
+      if (C && typeof C.isNativePlatform === "function" && C.isNativePlatform() &&
+          C.Plugins && C.Plugins.PushNotifications) {
+        return C.Plugins.PushNotifications;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  var K_PUSH_TOKEN = "wmc_push_token";
+
+  async function registerPushToken(token) {
+    token = token ? String(token) : "";
+    if (!token) return;
+    try { await Store.set(K_PUSH_TOKEN, token); } catch (_) {}
+    try { await api("/api/push/register", { method: "POST", body: { token: token, platform: "android" } }); } catch (_) {}
+  }
+
+  function wirePushListeners(p) {
+    if (!p || p.__wbWired) return;
+    p.__wbWired = true;
+    try {
+      p.addListener("registration", function (t) { registerPushToken(t && t.value); });
+      p.addListener("registrationError", function () {});
+      // Foreground delivery: refresh the in-app centre (the OS banner is shown natively).
+      p.addListener("pushNotificationReceived", function () { loadNotifications(); });
+      // Tap on an OS notification: deep-link to the referenced screen.
+      p.addListener("pushNotificationActionPerformed", function (res) {
+        var d = (res && res.notification && res.notification.data) || {};
+        if (d.route) { goExternal(String(d.route).replace(/^[#/]+/, "")); }
+        else { openNotifications(); }
+      });
+    } catch (_) {}
+  }
+
+  async function syncPush() {
+    var p = pushPlugin();
+    if (!p) return;
+    wirePushListeners(p);
+    if ((await Store.get(K_NOTIF_ENABLED)) !== "1") return;
+    // Re-registering refreshes the FCM token (it can rotate) and re-asserts it server-side.
+    try { await p.register(); } catch (_) {}
+  }
+
+  async function enablePush() {
+    await Store.set(K_NOTIF_ENABLED, "1");
+    show("notif-perm", false);
+    var p = pushPlugin();
+    if (!p) { toast("Notifications enabled in the app."); return; }
+    wirePushListeners(p);
+    try {
+      var perm = await p.checkPermissions();
+      if (!perm || perm.receive !== "granted") perm = await p.requestPermissions();
+      if (!perm || perm.receive !== "granted") { toast("Enable notifications in your phone settings to get alerts."); return; }
+      await p.register();
+      toast("Notifications enabled.");
+    } catch (e) {
+      toast("Notifications enabled in the app.");
+    }
+  }
+
+  async function maybeShowNotifPrompt() {
+    if (!pushPlugin()) return;
+    if ((await Store.get(K_NOTIF_ENABLED)) === "1") return;
+    show("notif-perm", true);
+  }
+
+  async function dismissNotifPrompt() {
+    await Store.set(K_NOTIF_ENABLED, "1");
+    show("notif-perm", false);
   }
 
   // ══════════════════════ FINANCIAL HEALTH ══════════════════════
@@ -899,6 +1147,9 @@
   function lockApp() {
     closeDrawer();
     state.token = null;
+    state.notifications = [];
+    renderNotifBadge();
+    show("notif-perm", false);
     Store.get(K_PIN_HASH).then(function (hash) {
       Store.get(K_DEVICE_TOKEN).then(function (dt) {
         if (hash && dt) showUnlock(); else showLogin();
@@ -915,6 +1166,11 @@
     var lb = $("login-btn"); if (lb) lb.onclick = doPasswordLogin;
     var lp = $("login-password"); if (lp) lp.addEventListener("keydown", function (e) { if (e.key === "Enter") doPasswordLogin(); });
 
+    var pws = $("btn-pwc-submit"); if (pws) pws.onclick = submitPasswordChange;
+    ["pwc-old", "pwc-new", "pwc-confirm"].forEach(function (id) {
+      var e = $(id); if (e) e.addEventListener("keydown", function (ev) { if (ev.key === "Enter") submitPasswordChange(); });
+    });
+
     var fp = $("btn-fp-unlock"); if (fp) fp.onclick = fingerprintUnlock;
     var up = $("btn-use-password"); if (up) up.onclick = function () { showLogin(""); };
 
@@ -928,13 +1184,24 @@
     var tl = $("btn-txn-load"); if (tl) tl.onclick = loadTransactions;
     var to = $("btn-txn-older"); if (to) to.onclick = function () { goExternal("dues"); };
 
+    var bell = $("btn-notifications"); if (bell) bell.onclick = openNotifications;
+    var nra = $("btn-notif-readall"); if (nra) nra.onclick = markAllNotifRead;
+    var npe = $("notif-perm-enable"); if (npe) npe.onclick = enablePush;
+    var npd = $("notif-perm-dismiss"); if (npd) npd.onclick = dismissNotifPrompt;
+
     var chk = $("btn-check-update"); if (chk) chk.onclick = function () { Updater.check({ silent: false }); };
     var un = $("upd-now"); if (un) un.onclick = function () { Updater.install(); };
     var ul = $("upd-later"); if (ul) ul.onclick = hideUpdateModal;
 
     document.addEventListener("visibilitychange", function () {
-      if (document.visibilityState === "visible") Updater.check({ silent: true, throttle: true });
+      if (document.visibilityState === "visible") {
+        Updater.check({ silent: true, throttle: true });
+        if (state.token) loadNotifications();
+      }
     });
+
+    // Background refresh of in-app notifications while signed in.
+    setInterval(function () { if (state.token) loadNotifications(); }, 60000);
 
     var menu = $("btn-menu"); if (menu) menu.onclick = openDrawer;
     var bd = $("drawer-backdrop"); if (bd) bd.onclick = closeDrawer;
@@ -950,6 +1217,7 @@
         if (nav === "dashboard") openDashboard();
         else if (nav === "payment") openPayment();
         else if (nav === "transactions") openTransactions();
+        else if (nav === "notifications") openNotifications();
         else if (nav === "health") openHealth();
         else if (nav === "settings") openSettings();
         else if (nav === "lock") lockApp();
@@ -960,8 +1228,14 @@
       b.onclick = function () { goExternal(b.getAttribute("data-ext")); };
     });
 
-    // Copy-to-clipboard for account numbers
+    // Notification actions + copy-to-clipboard for account numbers
     document.addEventListener("click", function (e) {
+      var rd = e.target.closest("[data-notif-read]");
+      if (rd) { markNotifRead(rd.getAttribute("data-notif-read"), true); return; }
+      var un = e.target.closest("[data-notif-unread]");
+      if (un) { markNotifRead(un.getAttribute("data-notif-unread"), false); return; }
+      var op = e.target.closest("[data-notif-open]");
+      if (op) { openNotifRoute(op.getAttribute("data-notif-open"), op.getAttribute("data-notif-id")); return; }
       var c = e.target.closest("[data-copy]");
       if (!c) return;
       var text = c.getAttribute("data-copy");

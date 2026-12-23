@@ -2765,3 +2765,89 @@ APP SIDE (lite.js `Updater` module)
   inside the app.
 ================================================================================
 
+================================================================================
+SECTION 38: MEMBER NOTIFICATIONS (IN-APP CENTRE + OS PUSH) & MANDATORY PASSWORD CHANGE
+================================================================================
+
+1. IN-APP NOTIFICATION CENTRE (LITE APP)
+----------------------------------------
+WHY: Members needed visibility of approvals, dues and account activity without
+relying on email.
+- Dashboard top bar gains a bell (`#btn-notifications`) with an unread badge
+  (`#notif-badge`); the drawer shows the same count (`#drawer-notif-count`).
+- New `notifications` view lists cards with title, message, timestamp and an unread
+  dot, plus per-item "Mark read" / "Mark unread" / "Open" actions and a
+  "Mark all read" control.
+- Data comes from the existing endpoints: `GET /api/notifications`,
+  `POST /api/notifications/{id}/read|unread`, `POST /api/notifications/read-all`,
+  `DELETE /api/notifications/{id}`, `POST /api/notifications/clear-all`.
+- The list auto-refreshes every 60s and whenever the app returns to the foreground.
+- SQL engine alignment: `WealthbridgeDB.get_notifications` now accepts
+  `user_roles`/`is_admin_only` (matching the Firestore connector and the API route),
+  and `mark_notification_as_read`/`_unread`/`mark_all_notifications_read` were
+  added/aligned so the endpoints work under both `DB_ENGINE` values.
+
+2. MANDATORY PASSWORD CHANGE FOR DEFAULT / RESET PASSWORDS (MOBILE)
+-------------------------------------------------------------------
+WHY: A member whose password was reset (or who still held a default password) could
+previously skip the change and go straight to PIN setup in the mobile app.
+- Server: `POST /api/auth/device-token` returns `403` while `must_change_password`
+  is set, so a device token (PIN/biometric login) cannot be minted until the member
+  creates their own password.
+- Server: `change_password` now drops the caller's cached authorization context so
+  the cleared flag applies immediately, then revokes all other sessions and device
+  tokens.
+- Client (lite): after a password login the app checks `user.must_change_password`
+  and routes to a new `password-change` view (current + new + confirm). It does not
+  mint a device token, offer PIN setup, or reach the dashboard until the change
+  succeeds. The same gate runs after a device (PIN) login.
+- A device-login attempt on a flagged account signs the member out and asks them to
+  re-authenticate with the new password.
+
+3. OS PUSH NOTIFICATIONS (FIREBASE CLOUD MESSAGING)
+---------------------------------------------------
+WHY: In-app alerts only appear while the app is open; real OS notifications reach
+the phone for approvals, dues and account activity.
+
+Server:
+- New module `push_service.py`: a fail-safe FCM dispatcher. It keeps a registration
+  token registry (SHA-256 keyed, JSON-persisted, mirrored to the Firestore
+  `push_tokens` collection when available), resolves recipients by the same rules as
+  `email_service.py`, and sends via `firebase_admin` multicast on a background
+  thread. If credentials or `firebase-admin` are absent it silently no-ops.
+- Credentials are read from `FIRESTORE_CREDENTIALS_JSON` / `FIRESTORE_CREDENTIALS_PATH`
+  (already used for the Firestore database), then `FIREBASE_SERVICE_ACCOUNT_JSON` /
+  `GOOGLE_APPLICATION_CREDENTIALS`, then a local gitignored
+  `*-firebase-adminsdk-*.json` (development only).
+- The central emitter `_emit_notification` in `wbmf_api.py` now also calls
+  `push_service.dispatch_push_notification(...)`, so every existing notification
+  (in-app + email) additionally pushes to registered devices.
+- New endpoints: `POST /api/push/register` and `POST /api/push/unregister`
+  (authenticated). Invalid/unregistered tokens are pruned automatically.
+
+Android:
+- Dependency `@capacitor/push-notifications` (synced into the Gradle project);
+  `firebase-admin` added to `requirements.txt`.
+- `AndroidManifest.xml` adds `android.permission.POST_NOTIFICATIONS` (required from
+  Android 13 to display notifications).
+- The app registers the FCM token with the backend on first enable and re-registers
+  on each dashboard open (FCM tokens rotate). Foreground deliveries refresh the
+  in-app centre; tapping an OS notification deep-links to the referenced screen.
+- Required build inputs: `google-services.json` in `mobile/android/app/` (client
+  config from the Firebase console) and the service-account key in the server
+  environment. The `google-services` Gradle apply is conditional, so the build still
+  succeeds without the file (push simply stays off).
+
+4. FINANCIAL HEALTH CONSOLIDATED-PAYMENT COUNT
+----------------------------------------------
+- The `wbmf_db.py` Financial Health aggregation now counts CONSOLIDATED payments
+  (`COUNT(DISTINCT COALESCE(NULLIF(channel_reference, ''), transaction_ref))`) rather
+  than raw ledger lines, so a remittance split across buckets (savings + shares +
+  welfare) counts as ONE payment instead of inflating the payment count.
+
+5. RELEASE
+----------
+- `versionCode 3` / `versionName "3.0"` in `build.gradle`, mirrored in
+  `app-release.json`; APK published as `downloads/wealthbridge-lite-3.0.apk`.
+================================================================================
+
