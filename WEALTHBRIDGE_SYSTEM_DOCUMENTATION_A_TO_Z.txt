@@ -2954,3 +2954,92 @@ showing every version with its release date, build number and what's new.
   `/download/`, `/downloads/wealthbridge-lite-3.0.apk` -> 200, `/app-release.json` -> 200.
 ================================================================================
 
+SECTION 41: PAYMENT CHANNEL FIXES (MOBILE SQUAD AUTO-CREDIT, REGISTRATION
+            UPLOAD REJECTION, CHANNEL CORRELATION)
+===================================================================
+Objective: resolve three production payment defects reported from the mobile
+APK and the Treasury desk.
+
+1. MOBILE SQUAD PAYMENT NOT CREDITED UNTIL PWA VERIFY (FIXED)
+------------------------------------------------------------
+Symptom: paying via the Squad checkout link inside the mobile APK succeeded, but
+the ledger was only credited after the payment was verified from the PWA.
+
+Root cause: the mobile app (`lite.js`) only redirected the WebView to the Squad
+checkout URL and returned to the PWA root — it never triggered the server-side
+verification that actually credits the member. Credit therefore depended on the
+member (or an officer) manually verifying from the PWA.
+
+Fix (files: `lite.js`):
+- `squadPay()` now issues Squat init with `callback_url = <app>/lite` (the lite
+  app, not the PWA root). Note: the app exposes `/lite` (no trailing slash).
+- The checkout `transaction_ref` returned by `/api/squad/initialize` is persisted
+  in `localStorage` (`wmc_pending_squad_ref`) before the redirect.
+- New `verifyPendingSquad()` runs on dashboard load and on app resume
+  (`visibilitychange`). It reads the pending reference (or a `reference` /
+  `transaction_ref` / `trxref` query param left on the callback URL) and calls
+  the existing `GET /api/squad/verify/{reference}` — the same endpoint the PWA
+  uses — which performs the idempotent credit and emits the member notification.
+- On a definitive server response the reference is cleared; on a transient
+  network error it is retained and retried on the next resume. The Squad webhook
+  remains the server-side backstop.
+
+2. "REJECTION ERROR: MANUAL BANK PAYMENT NOT FOUND" (FIXED)
+-----------------------------------------------------------
+Symptom: rejecting an uploaded payment failed with
+`Rejection Error: Manual bank payment not found.`
+
+Root cause: the unified inward-upload queue (`get_inward_upload_queue`) merges
+real `manual_bank_payments` rows with synthetic registration/passbook receipt
+rows whose IDs are NEGATIVE (`id = -<member_id>`, `is_registration_upload: true`).
+The Reject / Open & Allocate buttons pass that negative ID to the manual-payment
+endpoints, which looked up `manual_bank_payments/"-<member_id>"` — a document
+that never exists — and raised the error.
+
+Fix (files: `wbmf_firestore_treasury.py`, `wbmf_firestore_members.py`,
+`wbmf_firestore.py`):
+- `reject_manual_bank_payment` and `verify_manual_bank_payment` now detect a
+  negative ID and route it to registration handling:
+    - reject  -> `verify_registration_payment(..., approved=False)` (REJECTED)
+    - verify  -> `verify_registration_payment(..., approved=True)`  (CONFIRMED)
+  so the row clears from the queue instead of erroring.
+- `verify_registration_payment` was normalised to accept BOTH calling
+  conventions: the SQL-style `(member_id, admin_id, action, notes)` and the
+  Firestore-style `(member_id, officer_id, approved)`. Previously the Firestore
+  implementation ignored `action`, so a REJECT silently approved. It now honours
+  the explicit action.
+- `process_simplified_remittance` now also handles a negative `linked_payment_id`
+  (registration upload): after the ledger posting commits, it confirms the
+  member's registration so "Open & Allocate" clears the queue row too.
+
+3. SQUAD CHECKOUT PAYMENTS REPORTED AS "POLARIS BANK" (FIXED)
+-------------------------------------------------------------
+Symptom: payments made through the Squad checkout API were labelled with the
+Polaris bank channel.
+
+Root cause: `process_simplified_remittance` hardcoded
+`payment_method = "POLARIS_BANK_TRANSFER"` on every ledger line, regardless of
+the remittance `source`. Squad credits therefore displayed as Polaris.
+
+Fix (files: `wbmf_firestore.py`, `wbmf_firestore_credit_reports.py`,
+`wbmf_db.py`):
+- `process_simplified_remittance` derives the transaction channel from `source`:
+  Squad/online -> `SQUAD_ONLINE`, suspense -> `SUSPENSE_2040`,
+  internal -> `INTERNAL_SET_OFF`, direct debit -> `DIRECT_DEBIT`,
+  otherwise -> `POLARIS_BANK_TRANSFER`.
+- `get_member_unified_ledger` recovers the true channel for HISTORICAL rows that
+  were written before per-channel tagging (narration contains "squad", or the
+  reference starts with `WMC-SQD`/`SQD`): shown as `SQUAD_ONLINE`/`SQUAD_DVA`
+  so old and new rows correlate.
+- The SQL backend's `record_squad_webhook_credit` preliminary transaction insert
+  now writes `SQUAD_DVA` instead of the hardcoded `POLARIS_BANK_TRANSFER`.
+
+4. VERIFICATION
+---------------
+- `python -m py_compile` passes for all edited modules.
+- `node --check lite.js` passes.
+- Reject/verify of a registration row (-<member_id>) now updates the member's
+  `registration_verification_status` instead of returning "not found".
+================================================================================
+
+

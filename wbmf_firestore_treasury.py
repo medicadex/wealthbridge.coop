@@ -598,6 +598,13 @@ class FirestoreTreasuryMixin:
         return self.fs.query_eq("manual_bank_payments", "status", "PENDING_RECONCILIATION", limit=200)
 
     def verify_manual_bank_payment(self, payment_id: int, officer_id: Any = None, officer_role: str = "", distribution_override: Optional[Dict[str, float]] = None, verification_notes: str = "") -> Dict[str, Any]:
+        # Synthetic negative IDs (-<member_id>) are member registration / passbook
+        # receipt uploads surfaced in the inward-upload queue. They are not real
+        # manual_bank_payments rows, so confirm the registration instead of failing.
+        if int(payment_id) < 0:
+            member_id = abs(int(payment_id))
+            reg = self.verify_registration_payment(member_id=member_id, officer_id=officer_id, approved=True)
+            return {"status": "success", "member_id": member_id, "amount": 0.0, "registration": reg}
         pmt = self.fs.get_doc("manual_bank_payments", str(payment_id))
         if not pmt:
             raise ValueError("Manual bank payment not found.")
@@ -615,6 +622,13 @@ class FirestoreTreasuryMixin:
         )
 
     def reject_manual_bank_payment(self, payment_id: int, officer_id: Any = None, officer_role: str = "", rejection_reason: str = "") -> Dict[str, Any]:
+        # Synthetic negative IDs (-<member_id>) are member registration / passbook
+        # receipt uploads shown in the inward-upload queue. Reject the registration
+        # rather than looking up a non-existent manual_bank_payments document.
+        if int(payment_id) < 0:
+            member_id = abs(int(payment_id))
+            reg = self.verify_registration_payment(member_id=member_id, officer_id=officer_id, approved=False)
+            return {"status": "success", "member_id": member_id, "amount": 0.0, "registration": reg}
         pmt = self.fs.get_doc("manual_bank_payments", str(payment_id))
         if not pmt:
             raise ValueError("Manual bank payment not found.")

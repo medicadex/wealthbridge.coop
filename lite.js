@@ -431,6 +431,7 @@
     if (st) { st.textContent = (u.membership_status || u.status || "ACTIVE").replace(/_/g, " "); }
     showView("dashboard");
     loadDashboard();
+    verifyPendingSquad();
     loadNotifications();
     maybeShowNotifPrompt();
     syncPush();
@@ -565,6 +566,15 @@
       '<p class="hint">Transfers to this account are credited to your savings ledger automatically.</p>';
   }
 
+  var K_PENDING_SQD = "wmc_pending_squad_ref";
+
+  function setPendingSquadRef(ref) {
+    try { if (ref) localStorage.setItem(K_PENDING_SQD, String(ref)); } catch (_) {}
+  }
+  function clearPendingSquadRef() {
+    try { localStorage.removeItem(K_PENDING_SQD); } catch (_) {}
+  }
+
   async function squadPay() {
     var amt = parseFloat(val("squad-amount"));
     if (!isFinite(amt) || amt <= 0) { toast("Enter a valid amount to pay."); return; }
@@ -573,16 +583,52 @@
     try {
       var res = await api("/api/squad/initialize", {
         method: "POST",
-        body: { amount: amt, purpose: "Monthly Contribution", callback_url: MAIN_APP_URL + "/" }
+        body: { amount: amt, purpose: "Monthly Contribution", callback_url: MAIN_APP_URL + "/lite" }
       });
       var d = (res && res.data) || {};
       var url = d.checkout_url || d.checkoutUrl || d.url;
-      if (url) { window.location.href = url; }
-      else { toast("Could not start Squad checkout. Please try again."); }
+      if (url) {
+        // Remember the reference so the payment is verified and credited automatically
+        // when checkout returns to the app — no PWA round-trip needed.
+        setPendingSquadRef(d.transaction_ref || d.reference || "");
+        window.location.href = url;
+      } else { toast("Could not start Squad checkout. Please try again."); }
     } catch (e) {
       toast(e.message || "Squad checkout failed.");
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = "Pay with Squad"; }
+    }
+  }
+
+  // After returning from the Squad checkout (or on app resume), verify the pending
+  // reference server-side so the member's ledger is credited without needing the PWA.
+  async function verifyPendingSquad() {
+    if (!state.token) return;
+    var ref = "";
+    try { ref = localStorage.getItem(K_PENDING_SQD) || ""; } catch (_) {}
+    // Squad may also hand the reference back as a query param on the callback URL.
+    try {
+      var m = /[?&](?:reference|transaction_ref|trxref)=([^&#]+)/.exec(window.location.search || "");
+      if (m && m[1]) { ref = decodeURIComponent(m[1]); setPendingSquadRef(ref); }
+    } catch (_) {}
+    if (!ref) return;
+    try {
+      var res = await api("/api/squad/verify/" + encodeURIComponent(ref));
+      // A definitive server response means the reference has been resolved server-side;
+      // stop retrying regardless of gateway outcome (webhook remains the backstop).
+      clearPendingSquadRef();
+      try {
+        if (window.history && window.history.replaceState) {
+          window.history.replaceState({}, "", window.location.pathname);
+        }
+      } catch (_) {}
+      var cr = res && res.credit_result;
+      if (cr && (cr.status === "SUCCESS" || cr.status === "ALREADY_PROCESSED")) {
+        toast("Payment received. Your account has been credited.");
+        loadDashboard();
+      }
+    } catch (e) {
+      // Transient/network error — keep the reference and retry on the next resume.
     }
   }
 
@@ -1196,7 +1242,7 @@
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible") {
         Updater.check({ silent: true, throttle: true });
-        if (state.token) loadNotifications();
+        if (state.token) { loadNotifications(); verifyPendingSquad(); }
       }
     });
 

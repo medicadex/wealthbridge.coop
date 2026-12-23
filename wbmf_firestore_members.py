@@ -390,15 +390,22 @@ class FirestoreMembersMixin:
         })
         return {"status": "success", "registration_verification_status": "RECEIPT_UPLOADED"}
 
-    def verify_registration_payment(self, member_id: int, officer_id: Any = None, approved: bool = True, **kwargs) -> Dict[str, Any]:
+    def verify_registration_payment(self, member_id: int, admin_id: Any = None, action: str = None, notes: str = None, officer_id: Any = None, approved: Optional[bool] = None, **kwargs) -> Dict[str, Any]:
+        # Accept both calling conventions:
+        #   SQL-style:       verify_registration_payment(member_id, admin_id, action="APPROVE"/"REJECT", notes)
+        #   Firestore-style: verify_registration_payment(member_id, officer_id=..., approved=True/False)
+        if approved is None:
+            approved = str(action or "APPROVE").strip().upper() not in ("REJECT", "REJECTED", "DECLINE", "DENY")
+        eff_officer = officer_id if officer_id is not None else admin_id
         patch = {
             "registration_fee_paid": bool(approved),
             "registration_verification_status": "CONFIRMED" if approved else "REJECTED",
-            "registration_verified_by": officer_id,
+            "registration_verified_by": eff_officer,
             "registration_paid_at": self._now_iso() if approved else None,
+            "updated_at": self._now_iso(),
         }
         self.fs.set_doc("members", str(member_id), patch)
-        return {"status": "success", **patch}
+        return {"status": "success", "member_id": member_id, **patch}
 
     def get_pending_registration_payments(self) -> List[Dict[str, Any]]:
         rows = self.fs.query_eq("members", "registration_verification_status", "RECEIPT_UPLOADED", limit=100)

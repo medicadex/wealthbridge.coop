@@ -1133,6 +1133,21 @@ class WealthbridgeFirestoreDB(
             }]
             created_txns: List[str] = []
 
+            # Derive the payment channel/method from the remittance source so that
+            # every channel is reported accurately (Squad checkout, DVA inflow,
+            # manual bank transfer, internal transfer, suspense clearing, etc.).
+            _src_up = str(source or "").strip().upper()
+            if "SQUAD" in _src_up or _src_up in ("ONLINE_GATEWAY", "ONLINE", "GATEWAY", "CHECKOUT", "WEB"):
+                _pmethod = "SQUAD_ONLINE"
+            elif _src_up in ("SUSPENSE_2040", "SUSPENSE"):
+                _pmethod = "SUSPENSE_2040"
+            elif "INTERNAL" in _src_up:
+                _pmethod = "INTERNAL_SET_OFF"
+            elif _src_up.startswith("DIRECT_DEBIT"):
+                _pmethod = "DIRECT_DEBIT"
+            else:
+                _pmethod = "POLARIS_BANK_TRANSFER"
+
             for cat, amt_kobo in alloc_kobo.items():
                 tid = self.fs.next_seq("transactions")
                 tref = f"TXN-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{tid:05d}"
@@ -1145,7 +1160,7 @@ class WealthbridgeFirestoreDB(
                     "ledger_category": cat,
                     "amount_kobo": amt_kobo,
                     "amount": kobo_to_naira(amt_kobo),
-                    "payment_method": "POLARIS_BANK_TRANSFER",
+                    "payment_method": _pmethod,
                     "channel_reference": payment_ref,
                     "narration": narration[:255],
                     "status": "VERIFIED",
@@ -1236,6 +1251,14 @@ class WealthbridgeFirestoreDB(
                 })
 
             self.fs.commit_transaction(tx, writes)
+            # Synthetic negative linked IDs (-<member_id>) are registration/passbook
+            # receipt uploads from the inward-upload queue: after crediting, confirm
+            # the member's registration so the queue row is cleared.
+            if linked_payment_id and int(linked_payment_id) < 0:
+                try:
+                    self.verify_registration_payment(member_id=abs(int(linked_payment_id)), officer_id=officer_id, approved=True)
+                except Exception:
+                    pass
             susp_id = kwargs.get("suspense_deposit_id")
             if susp_id:
                 try:

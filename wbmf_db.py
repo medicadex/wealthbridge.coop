@@ -4625,7 +4625,7 @@ class WealthbridgeDB:
                 cursor.execute("""
                     INSERT INTO transactions
                     (transaction_ref, member_id, transaction_type, ledger_category, amount, payment_method, channel_reference, narration, status)
-                    VALUES (%s, %s, 'CREDIT', 'SAVINGS', %s, 'POLARIS_BANK_TRANSFER', %s, %s, 'VERIFIED');
+                    VALUES (%s, %s, 'CREDIT', 'SAVINGS', %s, 'SQUAD_DVA', %s, %s, 'VERIFIED');
                 """, (
                     tx_ref, member_id, Decimal(str(amount_ngn)), reference, narration[:250]
                 ))

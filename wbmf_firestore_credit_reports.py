@@ -569,6 +569,14 @@ class FirestoreCreditReportsMixin:
             cat = str(r.get("ledger_category") or "SAVINGS").upper()
             amt = round(float(r.get("amount") or 0.0), 2)
             pm = r.get("payment_method") or "POLARIS_BANK_TRANSFER"
+            # Historical Squad/DVA credits were written with the generic Polaris
+            # channel before per-channel tagging; recover the true channel from the
+            # narration / reference so older rows correlate with new ones.
+            if str(pm).strip().upper() in ("", "POLARIS_BANK_TRANSFER"):
+                _narr = str(r.get("narration") or "").lower()
+                _cref = str(r.get("channel_reference") or "").strip().upper()
+                if ("squad" in _narr) or _cref.startswith("WMC-SQD") or _cref.startswith("SQD"):
+                    pm = "SQUAD_DVA" if "inward" in _narr else "SQUAD_ONLINE"
 
             if g_key not in grouped_txns:
                 display_ref = str(r.get("channel_reference") or "").strip() or str(r.get("transaction_ref") or g_key)
