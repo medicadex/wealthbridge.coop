@@ -38,8 +38,8 @@ import argparse
 
 from dotenv import load_dotenv
 
-load_dotenv("WEALTHBRIDGE_WEB_APP/.env", override=True)
-load_dotenv(".env", override=True)
+load_dotenv("WEALTHBRIDGE_WEB_APP/.env", override=False)
+load_dotenv(".env", override=False)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
