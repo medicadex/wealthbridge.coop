@@ -3034,6 +3034,23 @@ Fix (files: `wbmf_firestore.py`, `wbmf_firestore_credit_reports.py`,
 - The SQL backend's `record_squad_webhook_credit` preliminary transaction insert
   now writes `SQUAD_DVA` instead of the hardcoded `POLARIS_BANK_TRANSFER`.
 
+3b. ONE-OFF DATA BACKFILL (STORED ROWS)
+----------------------------------------
+The read-time recovery above only corrects what is DISPLAYED. To also rewrite the
+STORED `payment_method` on historical rows (so exports/reports agree), a one-off
+migration is provided:
+
+    migrations/backfill_payment_channel.py
+
+- Defaults to a DRY RUN (prints what it would change); pass `--apply` to write.
+- Scans the `transactions` collection and, for rows whose `payment_method` is
+  blank or `POLARIS_BANK_TRANSFER`, sets it to `SQUAD_ONLINE`/`SQUAD_DVA` using
+  the same narration/reference heuristic. Idempotent and safe to re-run.
+- Requires Firestore credentials (run with `DB_ENGINE=firestore`).
+- Limitation: only Squad rows are identifiable from stored data; historical rows
+  for other channels (internal transfers / suspense) cannot be inferred and are
+  left unchanged (all NEW rows are tagged correctly at write time).
+
 4. VERIFICATION
 ---------------
 - `python -m py_compile` passes for all edited modules.

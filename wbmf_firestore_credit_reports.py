@@ -576,7 +576,7 @@ class FirestoreCreditReportsMixin:
                 _narr = str(r.get("narration") or "").lower()
                 _cref = str(r.get("channel_reference") or "").strip().upper()
                 if ("squad" in _narr) or _cref.startswith("WMC-SQD") or _cref.startswith("SQD"):
-                    pm = "SQUAD_DVA" if "inward" in _narr else "SQUAD_ONLINE"
+                    pm = "SQUAD_DVA" if ("dva" in _narr or "inward" in _narr or "inflow" in _narr) else "SQUAD_ONLINE"
 
             if g_key not in grouped_txns:
                 display_ref = str(r.get("channel_reference") or "").strip() or str(r.get("transaction_ref") or g_key)
