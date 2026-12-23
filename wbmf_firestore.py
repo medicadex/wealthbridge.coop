@@ -821,6 +821,26 @@ class WealthbridgeFirestoreDB(
             self._member_label_cache = {"ts": now, "data": member_map}
         return member_map
 
+    @staticmethod
+    def _consolidated_payment_key(txn: Dict[str, Any], member_id: Any = None) -> str:
+        """Canonical key that consolidates one actual payment into a single row.
+
+        The ledger splits a single remittance across multiple bucket rows. Those
+        rows share a real ``channel_reference``; when that reference is blank or
+        is itself a generated ``TXN-`` ref they instead share the same
+        ``created_at`` second, so we fall back to a batch key. This mirrors the
+        grouping used by ``get_recent_transactions`` so that the Consolidated
+        views, the mobile history, and Financial Health all agree on "one payment".
+        """
+        mid = member_id if member_id is not None else txn.get("member_id")
+        ttype = str(txn.get("transaction_type") or "CREDIT").upper()
+        cref = str(txn.get("channel_reference") or "").strip()
+        tref = str(txn.get("transaction_ref") or "").strip()
+        if not cref or cref == tref or cref.startswith("TXN-"):
+            batch_ts = str(txn.get("created_at") or txn.get("transaction_date") or "")[:19]
+            return f"BATCH|{mid}|{ttype}|{batch_ts}"
+        return f"REF|{mid}|{ttype}|{cref}"
+
     def get_recent_transactions(self, limit: int = 15, consolidated: bool = False, search: Optional[str] = None) -> List[Dict[str, Any]]:
         txns = self.fs.list_collection("transactions", page_size=500)
         member_map = self._get_member_label_map()
@@ -858,14 +878,9 @@ class WealthbridgeFirestoreDB(
         order: List[str] = []
         for t in enriched:
             mid = int(t.get("member_id") or 0)
-            ttype = str(t.get("transaction_type") or "CREDIT").upper()
             cref = str(t.get("channel_reference") or "").strip()
             tref = str(t.get("transaction_ref") or "").strip()
-            if not cref or cref == tref or cref.startswith("TXN-"):
-                batch_ts = str(t.get("created_at") or t.get("transaction_date") or "")[:19]
-                gkey = f"BATCH|{mid}|{ttype}|{batch_ts}"
-            else:
-                gkey = f"REF|{mid}|{ttype}|{cref}"
+            gkey = self._consolidated_payment_key(t, member_id=mid)
 
             amt_kobo = int(t.get("amount_kobo") or naira_to_kobo(t.get("amount") or 0.0))
             cat = str(t.get("ledger_category") or "SAVINGS").upper()

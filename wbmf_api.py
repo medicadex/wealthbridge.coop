@@ -2191,6 +2191,43 @@ def process_onboarding(payload: OnboardingRequest, user: Dict[str, Any] = Depend
         detail="Legacy /api/onboarding endpoint is deprecated. Use the 4-Gate Admission workflow (/api/admin/approve-member) and Remittance Console."
     )
 
+
+def _consolidate_member_transactions(db, rows: List[Dict[str, Any]], member_id: int) -> List[Dict[str, Any]]:
+    """Collapse a member's raw ledger lines so one actual payment renders as a
+    single consolidated row. Multi-bucket splits of one remittance share a real
+    ``channel_reference``; when that reference is blank the shared ``created_at``
+    second is used as the batch key (see ``_consolidated_payment_key``)."""
+    grouped: Dict[str, Dict[str, Any]] = {}
+    order: List[str] = []
+    for r in rows:
+        try:
+            gkey = db._consolidated_payment_key(r, member_id=member_id)
+        except Exception:
+            gkey = str(r.get("channel_reference") or r.get("transaction_ref") or r.get("id"))
+        amt = round(float(r.get("amount") or 0.0), 2)
+        if gkey not in grouped:
+            cref = str(r.get("channel_reference") or "").strip()
+            tref = str(r.get("transaction_ref") or "").strip()
+            display_ref = cref if (cref and not cref.startswith("TXN-")) else (tref or gkey)
+            grouped[gkey] = {
+                **r,
+                "transaction_ref": display_ref,
+                "channel_reference": display_ref,
+                "ledger_category": "CONSOLIDATED_REMITTANCE",
+                "amount": 0.0,
+                "breakdown_items": [],
+                "distributions": [],
+            }
+            order.append(gkey)
+        g = grouped[gkey]
+        g["amount"] = round(g["amount"] + amt, 2)
+        cat = str(r.get("ledger_category") or "OTHER")
+        item = {"id": r.get("id"), "transaction_ref": r.get("transaction_ref"), "category": cat, "amount": amt}
+        g["breakdown_items"].append(item)
+        g["distributions"].append(item)
+    return [grouped[k] for k in order]
+
+
 @app.get("/api/transactions")
 def get_transactions(
     limit: int = Query(default=50, ge=1, le=500),
@@ -2221,10 +2258,14 @@ def get_transactions(
                 q = search.strip().lower()
                 rows = [r for r in rows if q in str(r.get("transaction_ref", "")).lower() or q in str(r.get("narration", "")).lower()]
             rows.sort(key=lambda x: (str(x.get("created_at", "")), int(x.get("id") or 0)), reverse=True)
+            if consolidated:
+                rows = _consolidate_member_transactions(db, rows, int(user["id"]))
             return rows[:limit]
         pl = db.get_member_passbook_ledger(member_id=int(user["id"]))
         entries = list((pl or {}).get("entries") or [])
         entries.reverse()
+        if consolidated:
+            entries = _consolidate_member_transactions(db, entries, int(user["id"]))
         return entries[:limit]
     except Exception as e:
         logger.error(f"[GET TRANSACTIONS ERROR] {e}", exc_info=True)

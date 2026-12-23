@@ -241,15 +241,16 @@ class FirestoreCreditReportsMixin:
                 if str(t.get("transaction_date") or t.get("created_at") or "").startswith(ym_prefix)
             ]
             amt_paid = round(sum(float(t.get("amount") or 0.0) for t in m_txns), 2)
-            distinct_payments = {
+            distinct_refs = {
                 str(t.get("channel_reference") or "").strip() or str(t.get("transaction_ref") or t.get("id"))
                 for t in m_txns
             }
             # Subtract any partial refunds belonging to credits in this month
-            for rk in distinct_payments:
+            for rk in distinct_refs:
                 if rk in refunded_by_orig_ref and rk not in fully_refunded_refs:
                     amt_paid = max(0.0, round(amt_paid - refunded_by_orig_ref[rk], 2))
-            pay_count = len(distinct_payments) if amt_paid > 0 else 0
+            # Count CONSOLIDATED payments (one per actual remittance), not raw ledger lines.
+            pay_count = len({self._consolidated_payment_key(t, member_id=member_id) for t in m_txns}) if amt_paid > 0 else 0
 
             if is_future:
                 m_status = "UPCOMING"
@@ -338,16 +339,19 @@ class FirestoreCreditReportsMixin:
             pm = str(tx.get("payment_method") or "UNKNOWN")
             method_totals[pm] = method_totals.get(pm, 0.0) + amt
 
-            g_key = str(tx.get("channel_reference") or "").strip() or str(tx.get("transaction_ref") or tx.get("id"))
+            g_key = self._consolidated_payment_key(tx, member_id=member_id)
             if g_key not in grouped:
+                _cref = str(tx.get("channel_reference") or "").strip()
+                _tref = str(tx.get("transaction_ref") or "").strip()
+                _display_ref = _cref if (_cref and not _cref.startswith("TXN-")) else (_tref or g_key)
                 grouped[g_key] = {
                     "id": tx.get("id"),
-                    "transaction_ref": g_key,
+                    "transaction_ref": _display_ref,
                     "transaction_date": str(tx.get("transaction_date") or tx.get("created_at") or "")[:16].replace("T", " "),
                     "ledger_category": "CONSOLIDATED_REMITTANCE",
                     "amount": amt,
                     "payment_method": pm,
-                    "channel_reference": tx.get("channel_reference") or g_key,
+                    "channel_reference": tx.get("channel_reference") or _display_ref,
                     "narration": tx.get("narration") or "Inward Remittance Lodgement",
                     "status": tx.get("status", "VERIFIED"),
                     "distribution": {
@@ -559,7 +563,7 @@ class FirestoreCreditReportsMixin:
 
         grouped_txns: Dict[str, Dict[str, Any]] = {}
         for r in rows:
-            g_key = str(r.get("channel_reference") or "").strip() or str(r.get("transaction_ref") or r.get("id"))
+            g_key = self._consolidated_payment_key(r, member_id=member_id)
             t_date_str = str(r.get("transaction_date") or r.get("created_at") or "")[:16].replace("T", " ")
             ttype = str(r.get("transaction_type") or "CREDIT").upper()
             cat = str(r.get("ledger_category") or "SAVINGS").upper()
@@ -567,10 +571,11 @@ class FirestoreCreditReportsMixin:
             pm = r.get("payment_method") or "POLARIS_BANK_TRANSFER"
 
             if g_key not in grouped_txns:
+                display_ref = str(r.get("channel_reference") or "").strip() or str(r.get("transaction_ref") or g_key)
                 grouped_txns[g_key] = {
                     "id": r.get("id"),
-                    "transaction_ref": g_key,
-                    "channel_reference": r.get("channel_reference") or g_key,
+                    "transaction_ref": display_ref,
+                    "channel_reference": r.get("channel_reference") or display_ref,
                     "date": t_date_str,
                     "type": ttype,
                     "direction": "INFLOW" if ttype == "CREDIT" else "OUTFLOW",

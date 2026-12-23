@@ -3192,6 +3192,25 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+    @staticmethod
+    def _consolidated_payment_key(txn: Dict[str, Any], member_id: Any = None) -> str:
+        """Canonical key that consolidates one actual payment into a single row.
+
+        A single remittance is split across multiple ledger rows that share a real
+        ``channel_reference``; when that reference is blank or is itself a
+        generated ``TXN-`` ref they instead share the same timestamp, so we fall
+        back to a batch key. Mirrors the Firestore adapter so both backends agree
+        on "one payment" for the Consolidated views, mobile history and Financial Health.
+        """
+        mid = member_id if member_id is not None else txn.get("member_id")
+        ttype = str(txn.get("transaction_type") or "CREDIT").upper()
+        cref = str(txn.get("channel_reference") or "").strip()
+        tref = str(txn.get("transaction_ref") or "").strip()
+        if not cref or cref == tref or cref.startswith("TXN-"):
+            batch_ts = str(txn.get("created_at") or txn.get("transaction_date") or "")[:19]
+            return f"BATCH|{mid}|{ttype}|{batch_ts}"
+        return f"REF|{mid}|{ttype}|{cref}"
+
     def get_recent_transactions(self, limit: int = 15, consolidated: bool = False, search: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         Retrieves ledger transactions audit trail.
@@ -6119,16 +6138,19 @@ class WealthbridgeDB:
                 tx_date_str = tx["transaction_date"].strftime("%Y-%m-%d %H:%M") if isinstance(tx["transaction_date"], (datetime, date)) else str(tx["transaction_date"] or "")
 
                 # Consolidate split rows sharing the same deposit channel reference / parent remittance
-                g_key = (tx.get("channel_reference") or "").strip() or tx["transaction_ref"]
+                g_key = self._consolidated_payment_key(tx, member_id=member_id)
                 if g_key not in grouped_txns:
+                    _cref = str(tx.get("channel_reference") or "").strip()
+                    _tref = str(tx.get("transaction_ref") or "").strip()
+                    _display_ref = _cref if (_cref and not _cref.startswith("TXN-")) else (_tref or g_key)
                     grouped_txns[g_key] = {
                         "id": tx["id"],
-                        "transaction_ref": g_key,
+                        "transaction_ref": _display_ref,
                         "transaction_date": tx_date_str,
                         "ledger_category": "CONSOLIDATED_REMITTANCE",
                         "amount": amt,
                         "payment_method": pm,
-                        "channel_reference": tx.get("channel_reference") or g_key,
+                        "channel_reference": tx.get("channel_reference") or _display_ref,
                         "narration": tx.get("narration") or "Inward Remittance Lodgement",
                         "status": tx.get("status", "VERIFIED"),
                         "distribution": {
@@ -12178,7 +12200,7 @@ class WealthbridgeDB:
                 SELECT 
                     t.id, t.transaction_ref, t.transaction_type, t.ledger_category,
                     t.amount, t.payment_method, t.channel_reference, t.narration,
-                    t.status, t.transaction_date,
+                    t.status, t.transaction_date, t.created_at,
                     pad.id AS distribution_id,
                     pad.allocated_fines, pad.allocated_loan, pad.allocated_welfare,
                     pad.allocated_admin_levy, pad.allocated_shares, pad.allocated_savings,
@@ -12220,20 +12242,21 @@ class WealthbridgeDB:
                     "distribution": None
                 })
 
-            # Group raw transaction rows by channel_reference or transaction_ref so one deposit = one ledger row
+            # Group raw transaction rows so one deposit = one consolidated ledger row
             grouped_txns = {}
             for r in rows:
-                g_key = (r.get("channel_reference") or "").strip() or r["transaction_ref"]
+                g_key = self._consolidated_payment_key(r, member_id=member_id)
                 t_date_str = r["transaction_date"].strftime("%Y-%m-%d %H:%M") if isinstance(r["transaction_date"], (datetime, date)) else str(r["transaction_date"] or "")
                 
                 cat = r["ledger_category"]
                 amt = float(r["amount"] or 0.0)
 
                 if g_key not in grouped_txns:
+                    display_ref = (r.get("channel_reference") or "").strip() or r.get("transaction_ref") or g_key
                     grouped_txns[g_key] = {
                         "id": r["id"],
-                        "transaction_ref": g_key,
-                        "channel_reference": r.get("channel_reference") or g_key,
+                        "transaction_ref": display_ref,
+                        "channel_reference": r.get("channel_reference") or display_ref,
                         "date": t_date_str,
                         "type": r["transaction_type"],
                         "direction": "INFLOW" if r["transaction_type"] == "CREDIT" else "OUTFLOW",

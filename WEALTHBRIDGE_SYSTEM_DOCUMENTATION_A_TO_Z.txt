@@ -2851,3 +2851,68 @@ Android:
   `app-release.json`; APK published as `downloads/wealthbridge-lite-3.0.apk`.
 ================================================================================
 
+
+SECTION 39: CONSOLIDATED TRANSACTIONS AS THE DEFAULT (SINGLE-PAYMENT GROUPING)
+==============================================================================
+Objective: one payment a member actually makes = ONE transaction row by default.
+"Consolidated" shows the single amount remitted; "Detailed" shows how that single
+payment is split across ledger buckets (Savings, Shares, Welfare, Levies, etc.).
+
+1. ROOT CAUSE (empty channel_reference split rows)
+--------------------------------------------------
+- A single inward remittance is posted as several `transactions` rows (one per
+  ledger bucket). Those rows share a real `channel_reference`; when the reference
+  is blank (e.g. some Paystack/manual postings) they instead share the SAME
+  `created_at` second.
+- Prior code grouped by `channel_reference or transaction_ref`, so a blank
+  reference made every bucket row fall back to its own unique `transaction_ref`
+  and NOTHING merged. Symptom: member Qazeem Adebowale's ₦1,000 payment showed as
+  ₦500 (SAVINGS) + ₦500 (SHARE_CAPITAL) in both the Consolidated view and the
+  Financial Health count.
+
+2. NEW CANONICAL GROUPING KEY (both backends)
+---------------------------------------------
+- Added `_consolidated_payment_key(txn, member_id=None)` to BOTH `wbmf_firestore.py`
+  and `wbmf_db.py`. It returns:
+    - `REF|<member>|<type>|<channel_reference>` when a real reference exists, else
+    - `BATCH|<member>|<type>|<created_at second>` when the reference is blank or is
+      itself a generated `TXN-` reference.
+- This single helper is now used everywhere a payment is consolidated, so both
+  backends and every report agree on what "one payment" means.
+
+3. WHERE IT WAS APPLIED
+-----------------------
+- `wbmf_firestore.py` `get_recent_transactions` (exec "main transactions").
+- `wbmf_firestore_credit_reports.py` `get_member_unified_ledger`, `get_member_financial_health`
+  and `get_member_credits_statement`.
+- `wbmf_db.py` `get_member_unified_ledger` and `get_member_credits_statement`
+  (SQL `get_member_financial_health` already counted consolidated).
+- Consolidated rows keep a human `transaction_ref`/`channel_reference` (real
+  channel ref, else the first bucket's ref) and carry `breakdown_items`/
+  `distributions` so the Detailed/Waterfall view can still show the split.
+
+4. MEMBER DASHBOARD "TRANSACTION AUDIT TRAIL" NOW CONSOLIDATED BY DEFAULT
+-----------------------------------------------------------------------
+- `wbmf_api.py`: the standard-member branch of `GET /api/transactions` now accepts
+  `consolidated=true` and collapses the member's rows via the new
+  `_consolidate_member_transactions()` helper (batches by the shared key above).
+- `app.js` `refreshTransactions()` requests `/transactions?limit=15&consolidated=true`
+  and `renderTransactionsTable()` renders the bucket breakdown as pills beneath the
+  consolidated amount. The exec "Verified Transactions" table and the member
+  "Consolidated Passbook" already defaulted to Consolidated and are unchanged.
+
+5. MOBILE APP & FINANCIAL HEALTH
+--------------------------------
+- Mobile history (`lite.js` → `/api/members/{id}/unified-ledger`) is consolidated by
+  definition; it inherits the corrected grouping automatically.
+- Financial Health counts CONSOLIDATED payments (one per actual remittance), not raw
+  ledger lines, on both backends.
+
+6. VERIFICATION
+---------------
+- Firestore unified ledger for member 1: the ₦1,000 payment is a single row
+  (`items=[('SAVINGS',500),('SHARE_CAPITAL',500)]`), total records 5 → 4.
+- Firestore Financial Health: December 2026 `total=16000.00 count=2` (₦1,000 + ₦15,000),
+  previously over-counted as the split rows.
+================================================================================
+

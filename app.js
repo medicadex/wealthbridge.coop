@@ -9108,7 +9108,7 @@ async function refreshTransactions() {
   let fetchedOnline = false;
 
   try {
-    const res = await fetch(`${API_BASE_URL}/transactions?limit=15`);
+    const res = await fetch(`${API_BASE_URL}/transactions?limit=15&consolidated=true`);
     if (res.ok) {
       const txns = await res.json();
       renderTransactionsTable(txns);
@@ -9149,6 +9149,14 @@ function renderTransactionsTable(txns) {
       t.ledger_category === 'WELFARE_FUND' ? 'text-purple-700 bg-purple-50 border-purple-200' :
       'text-slate-700 bg-slate-50 border-slate-200';
 
+    const breakdown = Array.isArray(t.breakdown_items) ? t.breakdown_items : [];
+    const catCell = breakdown.length > 1
+      ? `<div class="flex flex-wrap gap-1">${breakdown.map(b => `
+          <span class="px-2 py-0.5 rounded text-[10px] font-bold border text-slate-700 bg-slate-50 border-slate-200">
+            ${b.category}: ₦${parseFloat(b.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+          </span>`).join("")}</div>`
+      : `<span class="px-2 py-0.5 rounded text-[10px] font-bold border ${catClass}">${t.ledger_category}</span>`;
+
     return `
       <tr class="hover:bg-slate-50 transition">
         <td class="py-2.5 font-mono text-[11px] text-slate-500">
@@ -9156,7 +9164,7 @@ function renderTransactionsTable(txns) {
           <div class="text-[10px] text-slate-400">${t.transaction_ref}</div>
         </td>
         <td class="py-2.5">
-          <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${catClass}">${t.ledger_category}</span>
+          ${catCell}
         </td>
         <td class="py-2.5 text-slate-700">${t.narration}</td>
         <td class="py-2.5 font-bold text-slate-900">₦${parseFloat(t.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
