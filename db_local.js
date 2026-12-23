@@ -13,7 +13,7 @@
   'use strict';
 
   const DB_NAME = 'wealthbridge_local';
-  const APP_CACHE_VERSION = 'wealthbridge-v5';
+  const APP_CACHE_VERSION = 'wealthbridge-v6';
   const DEFAULT_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours soft staleness indicator
 
   const SENSITIVE_KEYS = new Set([
@@ -55,6 +55,21 @@
         notification_cache: '[member_id+id], member_id, created_at, is_read',
         sync_queue: '++id, member_id, operation_type, status, idempotency_key, created_at, updated_at',
         sync_metadata: 'key',
+      });
+      // v2 adds a generic per-member module cache so any read endpoint (dues,
+      // loans, admin, targets, banks, health, reports…) can be served offline
+      // from IndexedDB without a bespoke table per module.
+      db.version(2).stores({
+        member_profile: 'member_id, updated_at',
+        dashboard_cache: 'member_id, updated_at',
+        savings_cache: 'member_id, updated_at',
+        transactions_cache: '[member_id+id], member_id, created_at, category, type',
+        loan_drafts: '++local_id, member_id, idempotency_key, status, updated_at',
+        marketplace_cache: 'id, category, status, updated_at',
+        notification_cache: '[member_id+id], member_id, created_at, is_read',
+        sync_queue: '++id, member_id, operation_type, status, idempotency_key, created_at, updated_at',
+        sync_metadata: 'key',
+        module_cache: '[member_id+key], member_id, updated_at',
       });
       return db;
     } catch (err) {
@@ -150,6 +165,7 @@
       await instance.savings_cache.clear();
       await instance.transactions_cache.clear();
       await instance.notification_cache.clear();
+      await instance.module_cache.clear();
       if (!keepDrafts) {
         await instance.loan_drafts.clear();
         await instance.sync_queue.clear();
@@ -168,6 +184,7 @@
       await instance.savings_cache.where('member_id').equals(id).delete();
       await instance.transactions_cache.where('member_id').equals(id).delete();
       await instance.notification_cache.where('member_id').equals(id).delete();
+      await instance.module_cache.where('member_id').equals(id).delete();
       await instance.loan_drafts.where('member_id').equals(id).delete();
       await instance.sync_queue.where('member_id').equals(id).delete();
       await instance.sync_metadata.delete(`sync:${id}`);
@@ -229,6 +246,46 @@
     const id = resolveMemberId(memberId);
     if (!id) return null;
     return safeRun((instance) => instance.savings_cache.get(id), null);
+  }
+
+  // ── Generic module cache (offline-first reads for any endpoint) ────────────
+  // Lets the sync engine persist and replay any JSON GET response (dues, loans,
+  // admin, targets, banks, health, reports…) without a bespoke table per module.
+  async function saveModuleCache(memberId, key, payload) {
+    const id = resolveMemberId(memberId);
+    if (!id || !key) return false;
+    const now = new Date().toISOString();
+    return safeRun(
+      (instance) =>
+        instance.module_cache.put({
+          member_id: id,
+          key: String(key),
+          data: stripSensitiveFields(payload),
+          updated_at: now,
+        }),
+      false
+    );
+  }
+
+  async function getModuleCache(memberId, key) {
+    const id = resolveMemberId(memberId);
+    if (!id || !key) return null;
+    return safeRun(
+      (instance) => instance.module_cache.get([id, String(key)]),
+      null
+    );
+  }
+
+  async function clearModuleCache(memberId = null) {
+    const id = resolveMemberId(memberId);
+    return safeRun(async (instance) => {
+      if (id) {
+        await instance.module_cache.where('member_id').equals(id).delete();
+      } else {
+        await instance.module_cache.clear();
+      }
+      return true;
+    }, false);
   }
 
   async function upsertTransactions(memberId, items) {
@@ -512,6 +569,9 @@
     getDashboardCache,
     saveSavingsCache,
     getSavingsCache,
+    saveModuleCache,
+    getModuleCache,
+    clearModuleCache,
     upsertTransactions,
     getTransactions,
     upsertNotifications,

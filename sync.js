@@ -24,6 +24,80 @@
   let _statusPillEl = null;
   let _pendingCountEl = null;
 
+  // ── Offline read cache (generic GET interceptor) ──────────────────────
+  // Network-first. Every successful JSON GET under /api/ is persisted to the
+  // member-scoped module_cache (IndexedDB). When a request fails because the
+  // device is offline, the last cached body is served instead, so dashboards,
+  // dues, loans, targets and admin views stay usable without a bespoke cache
+  // per module. Non-GET, blob/PDF and auth/handshake routes pass straight
+  // through untouched.
+  const CACHE_SKIP_PREFIXES = ['/api/auth/', '/api/health', '/api/squad/', '/api/upload'];
+  let _offlineReadCacheInstalled = false;
+
+  function _cacheMemberId() {
+    const u = global.currentUser;
+    return (u && u.id != null) ? String(u.id) : null;
+  }
+
+  function _cacheKeyForUrl(url) {
+    try {
+      const base = (global.location && global.location.origin) || 'http://localhost';
+      const u = new URL(url, base);
+      return u.pathname + (u.search || '');
+    } catch (_) {
+      return String(url);
+    }
+  }
+
+  function installOfflineReadCache() {
+    if (_offlineReadCacheInstalled || typeof global.fetch !== 'function') return;
+    _offlineReadCacheInstalled = true;
+    const nativeFetch = global.fetch.bind(global);
+
+    global.fetch = function (input, init) {
+      const url = (typeof input === 'string') ? input : (input && input.url);
+      const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      if (method !== 'GET' || typeof url !== 'string' || url.indexOf('/api/') === -1) {
+        return nativeFetch(input, init);
+      }
+
+      const key = _cacheKeyForUrl(url);
+      for (let i = 0; i < CACHE_SKIP_PREFIXES.length; i++) {
+        if (key.indexOf(CACHE_SKIP_PREFIXES[i]) === 0) return nativeFetch(input, init);
+      }
+
+      const memberId = _cacheMemberId();
+
+      return nativeFetch(input, init).then(function (res) {
+        if (res && res.ok && memberId) {
+          try {
+            const ct = res.headers.get('content-type') || '';
+            if (ct.indexOf('application/json') !== -1) {
+              res.clone().json().then(function (body) {
+                const LDB = global.WealthbridgeLocalDB;
+                if (LDB && typeof LDB.saveModuleCache === 'function') {
+                  LDB.saveModuleCache(memberId, key, body).catch(function () {});
+                }
+              }).catch(function () {});
+            }
+          } catch (_) {}
+        }
+        return res;
+      }).catch(function (err) {
+        const LDB = global.WealthbridgeLocalDB;
+        if (!memberId || !LDB || typeof LDB.getModuleCache !== 'function') throw err;
+        return LDB.getModuleCache(memberId, key).then(function (row) {
+          if (row && row.data != null) {
+            const headers = new Headers({ 'Content-Type': 'application/json' });
+            headers.set('X-WB-Offline', '1');
+            return new Response(JSON.stringify(row.data), { status: 200, statusText: 'OK (offline cache)', headers: headers });
+          }
+          throw err;
+        });
+      });
+    };
+  }
+
   // ── Status Pill ───────────────────────────────────────────────────────
   const STATUS_STYLES = {
     ONLINE:         { text: '🟢 ONLINE',          bg: 'bg-emerald-100', fg: 'text-emerald-800', border: 'border-emerald-300' },
@@ -117,8 +191,10 @@
 
   async function heartbeat() {
     if (!global.API_BASE_URL) return;
+    // The liveness probe is served at /health (not /api/health).
+    const healthUrl = String(global.API_BASE_URL).replace(/\/api\/?$/, '') + '/health';
     try {
-      const res = await fetch(`${global.API_BASE_URL}/health`, {
+      const res = await fetch(healthUrl, {
         method: 'GET',
         cache: 'no-store',
         signal: AbortSignal.timeout(8000),
@@ -230,6 +306,21 @@
       case 'MARKETPLACE_PURCHASE_REQUEST':
         url = `${global.API_BASE_URL}/marketplace/orders`;
         break;
+      case 'MEMBER_CONTRIBUTION':
+        // Member self-reported monthly remittance. The backend de-duplicates on
+        // the channel reference (unique lock), so reuse the idempotency key as a
+        // stable reference to keep offline retries idempotent.
+        url = `${global.API_BASE_URL}/contributions`;
+        body = { ...item.payload };
+        if (!body.channel_reference) body.channel_reference = item.idempotency_key;
+        break;
+      case 'MANUAL_PAYMENT':
+        // Member-logged bank transfer with proof. De-duplicated on the bank
+        // reference; fall back to the idempotency key when none was supplied.
+        url = `${global.API_BASE_URL}/members/${item.member_id}/manual-payments`;
+        body = { ...item.payload };
+        if (!body.payment_reference) body.payment_reference = item.idempotency_key;
+        break;
       default:
         console.warn('[WealthbridgeSync] Unknown operation_type:', item.operation_type);
         return { success: false, error: `Unknown operation type: ${item.operation_type}` };
@@ -250,6 +341,12 @@
         return { success: true };
       }
       const errText = await res.text().catch(() => res.statusText);
+      // Some endpoints report an idempotency duplicate as HTTP 400 with a
+      // "duplicate"/"already submitted" message — treat that as de-duped success
+      // so the outbox item is cleared instead of retrying forever.
+      if (res.status === 400 && /duplicate|already been submitted|already exists/i.test(errText)) {
+        return { success: true };
+      }
       return { success: false, error: `HTTP ${res.status}: ${errText}` };
     } catch (err) {
       return { success: false, error: String(err) };
@@ -279,16 +376,29 @@
       }
     } catch (_) {}
 
-    // Re-fetch recent transactions
+    // Re-fetch recent transactions — delta since the last successful sync so a
+    // reconnect only transfers rows that changed, then render the merged cache.
     try {
-      const res = await fetch(`${global.API_BASE_URL}/transactions?limit=15`);
+      const LDB = global.WealthbridgeLocalDB;
+      const meta = LDB && typeof LDB.getSyncMeta === 'function' ? await LDB.getSyncMeta(memberId) : null;
+      const txSince = meta && meta.last_tx_sync;
+      const txUrl = txSince
+        ? `${global.API_BASE_URL}/transactions?limit=15&consolidated=true&since=${encodeURIComponent(txSince)}`
+        : `${global.API_BASE_URL}/transactions?limit=15&consolidated=true`;
+      const res = await fetch(txUrl);
       if (res.ok) {
         const txns = await res.json();
-        if (typeof global.renderTransactionsTable === 'function') {
-          global.renderTransactionsTable(txns);
+        let rows = txns;
+        if (LDB) {
+          await LDB.upsertTransactions(memberId, txns);
+          if (txSince) {
+            const cached = await LDB.getTransactions(memberId, { offset: 0, limit: 15 });
+            if (cached && cached.items && cached.items.length) rows = cached.items;
+          }
         }
-        const LDB = global.WealthbridgeLocalDB;
-        if (LDB) LDB.upsertTransactions(memberId, txns).catch(() => {});
+        if (typeof global.renderTransactionsTable === 'function') {
+          global.renderTransactionsTable(rows);
+        }
       }
     } catch (_) {}
 
@@ -312,6 +422,7 @@
 
   // ── Init ──────────────────────────────────────────────────────────────
   function init() {
+    installOfflineReadCache();
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
 
@@ -341,6 +452,7 @@
     init,
     processQueue,
     pullIncrementalData,
+    installOfflineReadCache,
     isOnline: () => _isOnline,
     isSyncing: () => _isSyncing,
     goOnline,

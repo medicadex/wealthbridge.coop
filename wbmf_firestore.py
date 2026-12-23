@@ -206,12 +206,38 @@ class FirestoreRestClient:
     def _headers(self) -> Dict[str, str]:
         return {"Authorization": f"Bearer {self._get_token()}", "Content-Type": "application/json"}
 
+    _RETRY_STATUS = (429, 500, 502, 503, 504)
+
+    def _request(self, method: str, url: str, attempts: int = 6, **kwargs) -> requests.Response:
+        """HTTP call with exponential backoff for transient Firestore failures.
+
+        Firestore's REST endpoint intermittently returns 429 (rate limit) and 5xx
+        under bursty multi-call flows (a single remittance posts many documents).
+        Retrying transparently keeps reverse/repost and waterfall postings reliable.
+        """
+        kwargs.setdefault("timeout", 15)
+        last_exc: Optional[Exception] = None
+        for attempt in range(attempts):
+            try:
+                resp = requests.request(method, url, headers=self._headers(), **kwargs)
+            except requests.RequestException as exc:  # network hiccup
+                last_exc = exc
+                if attempt < attempts - 1:
+                    time.sleep(min(0.5 * (2 ** attempt), 8.0))
+                    continue
+                raise
+            if resp.status_code in self._RETRY_STATUS and attempt < attempts - 1:
+                time.sleep(min(0.5 * (2 ** attempt), 8.0))
+                continue
+            return resp
+        raise last_exc if last_exc else RuntimeError(f"{method} {url} failed after {attempts} attempts.")
+
     def doc_path(self, collection: str, doc_id: str) -> str:
         return f"projects/{self.project_id}/databases/{self.database_id}/documents/{collection}/{doc_id}"
 
     def get_doc(self, collection: str, doc_id: str, transaction: Optional[str] = None) -> Optional[Dict[str, Any]]:
         params = {"transaction": transaction} if transaction else None
-        r = requests.get(f"{self.docs_url}/{collection}/{doc_id}", headers=self._headers(), params=params, timeout=15)
+        r = self._request("GET", f"{self.docs_url}/{collection}/{doc_id}", params=params)
         if r.status_code == 404:
             return None
         r.raise_for_status()
@@ -238,12 +264,11 @@ class FirestoreRestClient:
             ("updateMask.fieldPaths", k if str(k).replace("_", "").isalnum() else f"`{k}`")
             for k in safe_data.keys()
         ]
-        r = requests.patch(
+        r = self._request(
+            "PATCH",
             f"{self.docs_url}/{collection}/{doc_id}",
-            headers=self._headers(),
             params=params,
             json={"fields": _encode_fields(safe_data)},
-            timeout=15,
         )
         r.raise_for_status()
         return _decode_doc(r.json())
@@ -262,7 +287,7 @@ class FirestoreRestClient:
                 "limit": limit,
             }
         }
-        r = requests.post(f"{self.docs_url}:runQuery", headers=self._headers(), json=payload, timeout=15)
+        r = self._request("POST", f"{self.docs_url}:runQuery", json=payload)
         r.raise_for_status()
         out = []
         for item in r.json():
@@ -277,11 +302,10 @@ class FirestoreRestClient:
             params: Dict[str, Any] = {"pageSize": page_size}
             if page_token:
                 params["pageToken"] = page_token
-            r = requests.get(
+            r = self._request(
+                "GET",
                 f"{self.docs_url}/{collection}",
-                headers=self._headers(),
                 params=params,
-                timeout=15,
             )
             if r.status_code == 404:
                 return results
@@ -294,26 +318,24 @@ class FirestoreRestClient:
         return results
 
     def delete_doc(self, collection: str, doc_id: str) -> None:
-        r = requests.delete(f"{self.docs_url}/{collection}/{doc_id}", headers=self._headers(), timeout=15)
+        r = self._request("DELETE", f"{self.docs_url}/{collection}/{doc_id}")
         if r.status_code not in (200, 404):
             r.raise_for_status()
 
     def begin_transaction(self) -> str:
-        r = requests.post(
+        r = self._request(
+            "POST",
             f"{self.docs_url}:beginTransaction",
-            headers=self._headers(),
             json={"options": {"readWrite": {}}},
-            timeout=15,
         )
         r.raise_for_status()
         return r.json()["transaction"]
 
     def commit_transaction(self, transaction: str, writes: List[Dict[str, Any]]) -> Dict[str, Any]:
-        r = requests.post(
+        r = self._request(
+            "POST",
             f"{self.docs_url}:commit",
-            headers=self._headers(),
             json={"transaction": transaction, "writes": writes},
-            timeout=15,
         )
         r.raise_for_status()
         return r.json()
@@ -420,15 +442,25 @@ class WealthbridgeFirestoreDB(
     def ensure_remittance_gl_readiness(self, cursor=None) -> None:
         return None
 
-    def health_check(self) -> Dict[str, Any]:
-        admins = self.fs.query_eq("admin_users", "is_active", True, limit=100)
-        return {
+    def health_check(self, deep: bool = False) -> Dict[str, Any]:
+        """Liveness probe for the Firestore engine.
+
+        Default (deep=False) performs NO Firestore read: the client connectivity
+        heartbeat hits /health every 30s per device, so a read here would be a
+        large, needless read sink. Pass deep=True for a real read-readiness check
+        (ops / monitoring only), which does issue a Firestore query.
+        """
+        payload: Dict[str, Any] = {
             "status": "ok",
             "db_connected": True,
             "engine": "firestore",
             "project_id": self.fs.project_id,
-            "admin_users": len(admins),
         }
+        if deep:
+            admins = self.fs.query_eq("admin_users", "is_active", True, limit=100)
+            payload["admin_users"] = len(admins)
+            payload["deep"] = True
+        return payload
 
     def authenticate_user(self, identifier: str, password: str) -> Dict[str, Any]:
         cleaned = (identifier or "").strip()
@@ -841,7 +873,10 @@ class WealthbridgeFirestoreDB(
             return f"BATCH|{mid}|{ttype}|{batch_ts}"
         return f"REF|{mid}|{ttype}|{cref}"
 
-    def get_recent_transactions(self, limit: int = 15, consolidated: bool = False, search: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_recent_transactions(self, limit: int = 15, consolidated: bool = False, search: Optional[str] = None, since: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Ledger audit trail. Pass `since` (ISO-8601) for offline-first PWA
+        incremental delta sync so only rows created/updated after the last sync
+        are returned."""
         txns = self.fs.list_collection("transactions", page_size=500)
         member_map = self._get_member_label_map()
 
@@ -858,6 +893,13 @@ class WealthbridgeFirestoreDB(
             if not row.get("member_code"):
                 row["member_code"] = minfo.get("member_code") or (f"ID-{mid}" if mid else "-")
             enriched.append(row)
+
+        if since and since.strip():
+            s = since.strip()
+            enriched = [
+                t for t in enriched
+                if str(t.get("updated_at") or "") > s or str(t.get("created_at") or "") > s
+            ]
 
         if search and search.strip():
             q = search.strip().lower()
@@ -1519,6 +1561,7 @@ class WealthbridgeFirestoreDB(
         member_id: Any = None,
         user_roles: Optional[List[str]] = None,
         is_admin_only: bool = False,
+        since: Optional[str] = None,
         **kwargs,
     ) -> List[Dict[str, Any]]:
         uid = user_id if user_id is not None else member_id
@@ -1543,6 +1586,9 @@ class WealthbridgeFirestoreDB(
             item["is_read"] = is_read
             item["scope"] = "MARKETPLACE" if rtype == "ALL_MEMBERS" else ("PERSONAL" if rtype == "MEMBER" else "EXCO")
             visible.append(item)
+        if since and since.strip():
+            s = since.strip()
+            visible = [d for d in visible if str(d.get("created_at") or "") > s]
         visible.sort(key=lambda x: (str(x.get("created_at", "")), int(x.get("id") or 0)), reverse=True)
         return visible[:60]
 

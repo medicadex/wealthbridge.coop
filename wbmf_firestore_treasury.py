@@ -6,6 +6,7 @@ Manual Payment verification/rejection, Direct Member Credits/Debits,
 Administrative Ledgers, Squad/Paystack DVA webhooks, and Tier evaluation.
 """
 import secrets
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -468,8 +469,11 @@ class FirestoreTreasuryMixin:
             "created_at": a.get("created_at"),
         }
 
-    def get_member_payment_advices(self, member_id: int) -> List[Dict[str, Any]]:
+    def get_member_payment_advices(self, member_id: int, since: Optional[str] = None) -> List[Dict[str, Any]]:
         rows = self.fs.query_eq("payment_advices", "member_id", int(member_id), limit=50)
+        if since and since.strip():
+            s = since.strip()
+            rows = [r for r in rows if str(r.get("updated_at") or r.get("created_at") or "") > s]
         rows.sort(key=lambda x: str(x.get("billing_period", "")), reverse=True)
         m = self.fs.get_doc("members", str(member_id)) or {}
         mmap = {str(member_id): m}
@@ -1120,22 +1124,500 @@ class FirestoreTreasuryMixin:
         self.fs.set_doc("members", str(member_id), {"contribution_tier": tier})
         return {"member_id": member_id, "contribution_tier": tier}
 
-    def modify_grouped_remittance(self, group_reference: str, **kwargs) -> Dict[str, Any]:
-        return {"status": "success", "group_reference": group_reference, "note": "Updated in Firestore"}
+    # ── Remittance Modification / Redistribution / Reversal ───────────────
+    # Maps a ledger category to the human-facing bucket key used by the
+    # payment-advice allocation model.
+    _REMITTANCE_CATEGORY_KEYS = {
+        "DISCIPLINARY_FINE": "fines",
+        "FINE": "fines",
+        "REGISTRATION_FEE": "registration_fee",
+        "LOAN_REPAYMENT": "loan_repayment",
+        "WELFARE_FUND": "welfare",
+        "ADMINISTRATIVE_LEVY": "admin_levies",
+        "SHARE_CAPITAL": "shares",
+        "SAVINGS": "savings",
+        "TARGET_SAVINGS": "target_savings",
+    }
+    # Accepts either canonical categories or the legacy `allocated_*` bucket keys.
+    _ALLOCATION_KEY_TO_CATEGORY = {
+        "DISCIPLINARY_FINE": "DISCIPLINARY_FINE", "FINE": "DISCIPLINARY_FINE", "FINES": "DISCIPLINARY_FINE",
+        "allocated_fines": "DISCIPLINARY_FINE", "fines": "DISCIPLINARY_FINE",
+        "REGISTRATION_FEE": "REGISTRATION_FEE", "allocated_registration_fee": "REGISTRATION_FEE", "registration_fee": "REGISTRATION_FEE",
+        "LOAN_REPAYMENT": "LOAN_REPAYMENT", "LOAN": "LOAN_REPAYMENT", "allocated_loan": "LOAN_REPAYMENT", "loan": "LOAN_REPAYMENT", "loan_repayment": "LOAN_REPAYMENT",
+        "WELFARE_FUND": "WELFARE_FUND", "WELFARE": "WELFARE_FUND", "allocated_welfare": "WELFARE_FUND", "welfare": "WELFARE_FUND",
+        "ADMINISTRATIVE_LEVY": "ADMINISTRATIVE_LEVY", "ADMIN_LEVY": "ADMINISTRATIVE_LEVY", "allocated_admin_levy": "ADMINISTRATIVE_LEVY", "admin_levies": "ADMINISTRATIVE_LEVY",
+        "SHARE_CAPITAL": "SHARE_CAPITAL", "SHARES": "SHARE_CAPITAL", "allocated_shares": "SHARE_CAPITAL", "shares": "SHARE_CAPITAL",
+        "SAVINGS": "SAVINGS", "REGULAR_SAVINGS": "SAVINGS", "allocated_savings": "SAVINGS",
+        "TARGET_SAVINGS": "TARGET_SAVINGS", "allocated_targets": "TARGET_SAVINGS", "targets": "TARGET_SAVINGS",
+    }
 
-    def redistribute_remittance(self, distribution_id: Any, new_allocations: Dict[str, float], officer_id: Any = None, officer_role: str = "", reason: str = "") -> Dict[str, Any]:
-        return {"status": "success", "distribution_id": distribution_id, "allocations": new_allocations}
+    def _find_remittance_group_lines(self, member_id: int, group_reference: str) -> List[Dict[str, Any]]:
+        """Return the live (non-reversed) ledger lines that form one actual payment group."""
+        ref = str(group_reference or "").strip()
+        rows = self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
+        matched = [
+            r for r in rows
+            if str(r.get("status") or "").upper() != "REVERSED"
+            and (str(r.get("channel_reference") or "").strip() == ref or self._consolidated_payment_key(r) == ref)
+        ]
+        matched.sort(key=lambda x: int(x.get("id") or 0))
+        return matched
 
-    def reverse_or_delete_transaction(self, transaction_id: int, officer_id: Any = None, officer_name: str = "", reason: str = "", **kwargs) -> Dict[str, Any]:
+    def _reverse_lines_into_accounts(self, lines: List[Dict[str, Any]], member_id: int) -> Dict[str, Any]:
+        """Unwind, in memory, the member sub-ledger impact of the given posted lines.
+
+        Mirrors wbmf_db._reverse_transaction_balance_with_cursor. Returns the loaded
+        documents plus the previous split so the caller can persist and audit it.
+        """
+        now_iso = self._now_iso()
+        sav = self.fs.get_doc("savings_accounts", str(member_id)) or {"member_id": member_id, "total_balance_kobo": 0, "encumbered_balance_kobo": 0}
+        shr = self.fs.get_doc("share_accounts", str(member_id)) or {"member_id": member_id, "units_held": 0, "paid_up_amount_kobo": 0, "is_minimum_met": False, "benefits_qualified": False}
+        wlf = self.fs.get_doc("welfare_accounts", str(member_id)) or {"member_id": member_id, "total_contributed_kobo": 0}
+        m_doc = self.fs.get_doc("members", str(member_id))
+
+        loans = [
+            ln for ln in self.fs.query_eq("loans", "member_id", member_id, limit=50)
+            if str(ln.get("status") or "").upper() in ("ACTIVE", "COMPLETED")
+        ]
+        loans.sort(key=lambda x: int(x.get("id") or 0))
+        loan_doc = loans[-1] if loans else None
+
+        vaults = [
+            v for v in self.fs.query_eq("target_savings_accounts", "member_id", member_id, limit=50)
+            if str(v.get("status") or "").upper() == "ACTIVE"
+        ]
+        vaults.sort(key=lambda x: int(x.get("id") or 0))
+
+        old_alloc: Dict[str, float] = {}
+        old_total_kobo = 0
+        je_refs: List[str] = []
+        changed = 0
+
+        for ln in lines:
+            amt_kobo = int(ln.get("amount_kobo") or self._naira_to_kobo(ln.get("amount") or 0))
+            if amt_kobo <= 0:
+                continue
+            old_total_kobo += amt_kobo
+            cat = str(ln.get("ledger_category") or "SAVINGS").upper()
+            ttype = str(ln.get("transaction_type") or "CREDIT").upper()
+            bucket = self._REMITTANCE_CATEGORY_KEYS.get(cat)
+            if bucket:
+                old_alloc[bucket] = round(old_alloc.get(bucket, 0.0) + self._kobo_to_naira(amt_kobo), 2)
+            cref = str(ln.get("channel_reference") or "").strip()
+            if cref and cref not in je_refs:
+                je_refs.append(cref)
+
+            if ttype == "CREDIT":
+                if cat == "SAVINGS":
+                    sav["total_balance_kobo"] = max(0, int(sav.get("total_balance_kobo", 0)) - amt_kobo)
+                    sav["total_balance"] = self._kobo_to_naira(sav["total_balance_kobo"])
+                    enc_kobo = int(sav.get("encumbered_balance_kobo") or 0)
+                    sav["available_balance"] = self._kobo_to_naira(max(0, sav["total_balance_kobo"] - enc_kobo))
+                    sav["last_updated"] = now_iso
+                    changed += 1
+                elif cat == "SHARE_CAPITAL":
+                    shr["paid_up_amount_kobo"] = max(0, int(shr.get("paid_up_amount_kobo", 0)) - amt_kobo)
+                    shr["paid_up_amount"] = self._kobo_to_naira(shr["paid_up_amount_kobo"])
+                    units = shr["paid_up_amount_kobo"] // 100_000
+                    shr["units_held"] = units
+                    shr["is_minimum_met"] = units >= 10
+                    shr["benefits_qualified"] = units >= 10
+                    shr["last_updated"] = now_iso
+                    changed += 1
+                elif cat == "WELFARE_FUND":
+                    wlf["total_contributed_kobo"] = max(0, int(wlf.get("total_contributed_kobo", 0)) - amt_kobo)
+                    wlf["total_contributed"] = self._kobo_to_naira(wlf["total_contributed_kobo"])
+                    wlf["cumulative_contributions"] = wlf["total_contributed"]
+                    wlf["last_updated"] = now_iso
+                    changed += 1
+                elif cat == "REGISTRATION_FEE" and m_doc:
+                    m_doc["registration_fee_paid"] = False
+                    m_doc["registration_verification_status"] = "RECEIPT_UPLOADED"
+                    m_doc["updated_at"] = now_iso
+                    changed += 1
+                elif cat == "LOAN_REPAYMENT" and loan_doc:
+                    amt_naira = self._kobo_to_naira(amt_kobo)
+                    loan_doc["outstanding_balance"] = round(float(loan_doc.get("outstanding_balance") or 0.0) + amt_naira, 2)
+                    loan_doc["total_paid"] = round(max(0.0, float(loan_doc.get("total_paid") or 0.0) - amt_naira), 2)
+                    loan_doc["status"] = "ACTIVE"
+                    loan_doc["updated_at"] = now_iso
+                    changed += 1
+                elif cat == "TARGET_SAVINGS":
+                    amt_naira = self._kobo_to_naira(amt_kobo)
+                    tot_bal = sum(float(v.get("current_balance") or 0.0) for v in vaults)
+                    if vaults and tot_bal > 0:
+                        for v in vaults:
+                            share = (float(v.get("current_balance") or 0.0) / tot_bal) * amt_naira
+                            new_bal = round(max(0.0, float(v.get("current_balance") or 0.0) - share), 2)
+                            v["current_balance"] = new_bal
+                            v["current_balance_kobo"] = self._naira_to_kobo(new_bal)
+                            v["updated_at"] = now_iso
+                        changed += 1
+                    else:
+                        sav["total_balance_kobo"] = max(0, int(sav.get("total_balance_kobo", 0)) - amt_kobo)
+                        sav["total_balance"] = self._kobo_to_naira(sav["total_balance_kobo"])
+                        changed += 1
+            else:  # DEBIT (money was deducted; reversal adds it back)
+                if cat == "SAVINGS":
+                    sav["total_balance_kobo"] = int(sav.get("total_balance_kobo", 0)) + amt_kobo
+                    sav["total_balance"] = self._kobo_to_naira(sav["total_balance_kobo"])
+                    changed += 1
+
+        return {
+            "savings": sav, "shares": shr, "welfare": wlf, "member": m_doc,
+            "loan": loan_doc, "vaults": vaults, "je_refs": je_refs,
+            "total_kobo": old_total_kobo, "allocations": old_alloc, "changed": changed,
+        }
+
+    def _rollback_advice_paid(self, member_id: int, old_total_kobo: int, old_alloc: Dict[str, float], now_iso: str) -> Optional[Dict[str, Any]]:
+        """Reduce a member's latest payment-advice paid counters by the reversed amounts."""
+        advs = self.fs.query_eq("payment_advices", "member_id", int(member_id), limit=100)
+        if not advs:
+            return None
+        advs.sort(key=lambda x: str(x.get("billing_period") or ""), reverse=True)
+        adv = advs[0]
+        col_map = {
+            "fines": "paid_fines", "registration_fee": "paid_registration",
+            "loan_repayment": "paid_loan", "welfare": "paid_welfare",
+            "admin_levies": "paid_admin_levy", "shares": "paid_shares",
+            "savings": "paid_savings", "target_savings": "paid_targets",
+        }
+        patch: Dict[str, Any] = {}
+        for bucket, col in col_map.items():
+            if bucket in old_alloc:
+                patch[col] = round(max(0.0, float(adv.get(col) or 0.0) - old_alloc.get(bucket, 0.0)), 2)
+        new_tot_paid = round(max(0.0, float(adv.get("total_amount_paid") or 0.0) - self._kobo_to_naira(old_total_kobo)), 2)
+        tot_exp = float(adv.get("total_expected_amount") or adv.get("total_amount") or 0.0)
+        new_out = round(max(0.0, tot_exp - new_tot_paid), 2)
+        patch["total_amount_paid"] = new_tot_paid
+        patch["outstanding_balance"] = new_out
+        patch["status"] = "FULLY_SETTLED" if new_out <= 0.01 else "PARTIALLY_PAID"
+        patch["updated_at"] = now_iso
+        adv_doc_id = str(adv.get("id") or f"{member_id}__{adv.get('billing_period')}")
+        return {"doc_id": adv_doc_id, "patch": patch}
+
+    def _reverse_and_repost_remittance(self, group_reference: str, member_id: int, source: str, transaction_type: str,
+                                        payment_date: str, total_amount: float, payment_ref: Optional[str],
+                                        narration: Optional[str], allocations: Dict[str, float],
+                                        officer_id: Any, officer_name: str, reason: str,
+                                        action: str, actor_role: str) -> Dict[str, Any]:
+        """Atomic reverse & repost of a remittance group under the same reference.
+
+        Mirrors wbmf_db.modify_grouped_remittance: unwinds the old ledger lines,
+        removes their journal entries, rolls back the payment advice, then reposts
+        the corrected remittance via process_simplified_remittance.
+        """
+        member_id = int(member_id)
+        lines = self._find_remittance_group_lines(member_id, group_reference)
+        if not lines:
+            raise ValueError(
+                f"No live remittance ledger lines found for reference '{group_reference}' "
+                f"(member #{member_id}). It may already be reversed."
+            )
+
+        rev = self._reverse_lines_into_accounts(lines, member_id)
+        now_iso = self._now_iso()
+        writes: List[Dict[str, Any]] = [
+            {"update": {"name": self.fs.doc_path("savings_accounts", str(member_id)), "fields": self._encode_fields(rev["savings"])}},
+            {"update": {"name": self.fs.doc_path("share_accounts", str(member_id)), "fields": self._encode_fields(rev["shares"])}},
+            {"update": {"name": self.fs.doc_path("welfare_accounts", str(member_id)), "fields": self._encode_fields(rev["welfare"])}},
+        ]
+        if rev["member"]:
+            writes.append({"update": {"name": self.fs.doc_path("members", str(member_id)), "fields": self._encode_fields(rev["member"])}})
+        if rev["loan"]:
+            writes.append({"update": {"name": self.fs.doc_path("loans", str(rev["loan"].get("id"))), "fields": self._encode_fields(rev["loan"])}})
+        for v in rev["vaults"]:
+            writes.append({"update": {"name": self.fs.doc_path("target_savings_accounts", str(v.get("id"))), "fields": self._encode_fields(v)}})
+
+        # Roll back the payment advice paid counters (credit remittances only).
+        if str(lines[0].get("transaction_type") or "CREDIT").upper() == "CREDIT":
+            adv_rb = self._rollback_advice_paid(member_id, rev["total_kobo"], rev["allocations"], now_iso)
+            if adv_rb:
+                writes.append({
+                    "update": {"name": self.fs.doc_path("payment_advices", adv_rb["doc_id"]), "fields": self._encode_fields(adv_rb["patch"])},
+                    "updateMask": {"fieldPaths": list(adv_rb["patch"].keys())},
+                })
+
+        # Remove the old ledger lines and the journal entries that funded them.
+        for ln in lines:
+            writes.append({"delete": self.fs.doc_path("transactions", str(ln.get("id")))})
+        for ref in rev["je_refs"]:
+            for je in self.fs.query_eq("journal_entries", "source_reference", ref, limit=100):
+                if str(je.get("source_module") or "") == "REMITTANCE_WATERFALL":
+                    writes.append({"delete": self.fs.doc_path("journal_entries", str(je.get("id")))})
+
+        tx = self.fs.begin_transaction()
+        try:
+            self.fs.commit_transaction(tx, writes)
+        except Exception:
+            self.fs.rollback_transaction(tx)
+            raise
+
+        # Repost the corrected split. The reversal above is already committed, so
+        # the repost must not be left to a single attempt: retry transient Firestore
+        # failures (e.g. HTTP 429 rate limiting) with exponential backoff.
+        repost: Optional[Dict[str, Any]] = None
+        last_err: Optional[Exception] = None
+        for attempt in range(6):
+            try:
+                repost = self.process_simplified_remittance(
+                    member_id=member_id,
+                    source=source or "POLARIS_BANK_TRANSFER",
+                    transaction_type="CREDIT",
+                    payment_date=payment_date or now_iso[:10],
+                    total_amount=float(total_amount),
+                    payment_ref=(str(payment_ref).strip() if payment_ref else group_reference),
+                    narration=narration or f"Remittance modification ({group_reference})",
+                    allocations=allocations or {},
+                    linked_payment_id=None,
+                    officer_id=self._clean_officer_id(officer_id),
+                )
+                break
+            except Exception as exc:  # noqa: BLE001 - retry transient Firestore errors
+                last_err = exc
+                if attempt < 5:
+                    time.sleep(min(0.5 * (2 ** attempt), 8.0))
+        if repost is None:
+            raise RuntimeError(
+                f"Remittance {group_reference} was reversed but the corrected repost failed "
+                f"after retries: {last_err}. The member's sub-ledger has been unwound; "
+                f"re-post the corrected split before serving further requests."
+            )
+
+        self.log_audit_event(
+            user_id=self._clean_officer_id(officer_id),
+            actor_name=officer_name or "Treasury Officer",
+            actor_role=actor_role,
+            action=action,
+            resource_type="REMITTANCE",
+            resource_id=str(group_reference),
+            details_before={"total": self._kobo_to_naira(rev["total_kobo"]), "allocations": rev["allocations"]},
+            details_after={"total": round(float(total_amount or 0.0), 2), "allocations": allocations, "reason": reason},
+            summary=f"{action} for {group_reference} (member #{member_id}). Reason: {reason}",
+        )
+
+        return {
+            "status": "SUCCESS",
+            "group_reference": group_reference,
+            "member_id": member_id,
+            "removed_lines": len(lines),
+            "mutated": len(lines),
+            "previous_allocations": rev["allocations"],
+            "repost": repost,
+            "message": f"Remittance {group_reference} reversed and reposted successfully.",
+        }
+
+    def modify_grouped_remittance(self, group_reference: str, member_id: int, source: str = "",
+                                  transaction_type: str = "CREDIT", payment_date: Optional[str] = None,
+                                  total_amount: float = 0.0, payment_ref: Optional[str] = None,
+                                  narration: Optional[str] = None, allocations: Optional[Dict[str, float]] = None,
+                                  officer_id: Any = None, officer_name: str = "", reason: str = "",
+                                  **kwargs) -> Dict[str, Any]:
+        return self._reverse_and_repost_remittance(
+            group_reference=group_reference, member_id=member_id, source=source,
+            transaction_type=transaction_type, payment_date=payment_date, total_amount=total_amount,
+            payment_ref=payment_ref, narration=narration, allocations=allocations or {},
+            officer_id=officer_id, officer_name=officer_name,
+            reason=reason or "Chairman modification (reverse & repost)",
+            action="REMITTANCE_MODIFIED", actor_role="CHAIRMAN_PRESIDENT",
+        )
+
+    def redistribute_remittance(self, distribution_id: Any, new_allocations: Dict[str, float],
+                                officer_id: Any = None, officer_role: str = "", reason: str = "") -> Dict[str, Any]:
+        """Reallocate an already-posted remittance across member ledgers.
+
+        In the Firestore model a remittance's split is stored as its child ledger
+        rows, so `distribution_id` identifies the group through any one of its
+        transaction ids. The new split must total the same amount that was received.
+        """
+        anchor = self.fs.get_doc("transactions", str(distribution_id))
+        if not anchor:
+            raise ValueError(f"Remittance distribution '{distribution_id}' not found.")
+        member_id = int(anchor.get("member_id"))
+        group_reference = str(anchor.get("channel_reference") or "").strip() or self._consolidated_payment_key(anchor)
+
+        lines = self._find_remittance_group_lines(member_id, group_reference)
+        if not lines:
+            raise ValueError(f"No live ledger lines found for remittance '{group_reference}'.")
+
+        received = round(sum(self._kobo_to_naira(ln.get("amount_kobo") or self._naira_to_kobo(ln.get("amount") or 0)) for ln in lines), 2)
+        mapped: Dict[str, float] = {}
+        for raw_key, amount in (new_allocations or {}).items():
+            cat = self._ALLOCATION_KEY_TO_CATEGORY.get(str(raw_key or "").strip())
+            if not cat:
+                cat = str(raw_key or "").strip().upper()
+            mapped[cat] = round(mapped.get(cat, 0.0) + float(amount or 0.0), 2)
+        mapped = {k: v for k, v in mapped.items() if v > 0}
+        total_new = round(sum(mapped.values()), 2)
+        if abs(total_new - received) > 0.05:
+            raise ValueError(
+                f"Redistributed sum (NGN {total_new:,.2f}) must match total received (NGN {received:,.2f})."
+            )
+
+        res = self._reverse_and_repost_remittance(
+            group_reference=group_reference, member_id=member_id,
+            source=str(anchor.get("payment_method") or "POLARIS_BANK_TRANSFER"),
+            transaction_type="CREDIT", payment_date=str(anchor.get("transaction_date") or ""),
+            total_amount=received, payment_ref=group_reference,
+            narration=f"Redistributed by {officer_role or 'Treasury'}: {reason or 'Adjusted split'}",
+            allocations=mapped, officer_id=officer_id, officer_name=officer_role,
+            reason=reason or "Adjusted split",
+            action="REMITTANCE_REDISTRIBUTED", actor_role=officer_role or "TREASURY",
+        )
+        res["distribution_id"] = distribution_id
+        res["allocations"] = mapped
+        return res
+
+    def reverse_or_delete_transaction(self, transaction_id: int, officer_id: Any = None,
+                                      officer_name: str = "", reason: str = "", **kwargs) -> Dict[str, Any]:
+        """Reverse one posted ledger line: unwinds its balance impact, flags it REVERSED."""
         txn = self.fs.get_doc("transactions", str(transaction_id))
         if not txn:
-            raise ValueError("Transaction not found.")
-        self.fs.set_doc("transactions", str(transaction_id), {"status": "REJECTED", "reversal_reason": reason, "reversed_by": officer_id, "updated_at": self._now_iso()})
-        return {"status": "success"}
+            raise ValueError(f"Transaction #{transaction_id} not found.")
+        if str(txn.get("status") or "").upper() == "REVERSED":
+            raise ValueError(f"Transaction #{transaction_id} is already reversed.")
 
-    def update_transaction_details(self, transaction_id: int, **kwargs) -> Dict[str, Any]:
-        self.fs.set_doc("transactions", str(transaction_id), {**kwargs, "updated_at": self._now_iso()})
-        return {"status": "success"}
+        member_id = int(txn.get("member_id"))
+        rev = self._reverse_lines_into_accounts([txn], member_id)
+        now_iso = self._now_iso()
+
+        writes: List[Dict[str, Any]] = [
+            {"update": {"name": self.fs.doc_path("savings_accounts", str(member_id)), "fields": self._encode_fields(rev["savings"])}},
+            {"update": {"name": self.fs.doc_path("share_accounts", str(member_id)), "fields": self._encode_fields(rev["shares"])}},
+            {"update": {"name": self.fs.doc_path("welfare_accounts", str(member_id)), "fields": self._encode_fields(rev["welfare"])}},
+        ]
+        if rev["member"]:
+            writes.append({"update": {"name": self.fs.doc_path("members", str(member_id)), "fields": self._encode_fields(rev["member"])}})
+        if rev["loan"]:
+            writes.append({"update": {"name": self.fs.doc_path("loans", str(rev["loan"].get("id"))), "fields": self._encode_fields(rev["loan"])}})
+        for v in rev["vaults"]:
+            writes.append({"update": {"name": self.fs.doc_path("target_savings_accounts", str(v.get("id"))), "fields": self._encode_fields(v)}})
+
+        new_narration = (str(txn.get("narration") or "") + f" [REVERSED: {reason}]")[:500]
+        writes.append({
+            "update": {"name": self.fs.doc_path("transactions", str(transaction_id)), "fields": self._encode_fields({
+                "status": "REVERSED",
+                "narration": new_narration,
+                "reversal_reason": reason,
+                "reversed_by": self._clean_officer_id(officer_id),
+                "updated_at": now_iso,
+            })},
+            "updateMask": {"fieldPaths": ["status", "narration", "reversal_reason", "reversed_by", "updated_at"]},
+        })
+
+        tx = self.fs.begin_transaction()
+        try:
+            self.fs.commit_transaction(tx, writes)
+        except Exception:
+            self.fs.rollback_transaction(tx)
+            raise
+
+        self.log_audit_event(
+            user_id=self._clean_officer_id(officer_id),
+            actor_name=officer_name or "Treasury Officer",
+            actor_role="CHAIRMAN_PRESIDENT",
+            action="TRANSACTION_REVERSED",
+            resource_type="TRANSACTION",
+            resource_id=str(transaction_id),
+            details_before={"amount": float(txn.get("amount") or 0.0), "category": txn.get("ledger_category"), "type": txn.get("transaction_type"), "status": txn.get("status")},
+            details_after={"status": "REVERSED", "reason": reason},
+            summary=f"Reversed Transaction #{transaction_id} ({txn.get('transaction_ref')}) of NGN {float(txn.get('amount') or 0.0):,.2f}. Reason: {reason}",
+        )
+        return {
+            "status": "SUCCESS",
+            "mutated": 1,
+            "transaction_id": transaction_id,
+            "message": f"Transaction #{transaction_id} reversed successfully.",
+        }
+
+    def update_transaction_details(self, transaction_id: int, officer_id: Any = None, officer_name: str = "",
+                                   new_amount: Optional[float] = None, new_narration: Optional[str] = None,
+                                   **kwargs) -> Dict[str, Any]:
+        """Adjust a posted ledger line's amount/narration and reconcile the balance variance."""
+        txn = self.fs.get_doc("transactions", str(transaction_id))
+        if not txn:
+            raise ValueError(f"Transaction #{transaction_id} not found.")
+        if str(txn.get("status") or "").upper() == "REVERSED":
+            raise ValueError(f"Cannot modify already REVERSED transaction #{transaction_id}.")
+
+        member_id = int(txn.get("member_id"))
+        cat = str(txn.get("ledger_category") or "SAVINGS").upper()
+        ttype = str(txn.get("transaction_type") or "CREDIT").upper()
+        old_amount = round(float(txn.get("amount") or 0.0), 2)
+        now_iso = self._now_iso()
+
+        patch: Dict[str, Any] = {}
+        if new_narration is not None:
+            patch["narration"] = str(new_narration).strip()
+        balance_writes: List[Dict[str, Any]] = []
+
+        diff = round(float(new_amount) - old_amount, 2) if new_amount is not None else 0.0
+        if abs(diff) > 0.001:
+            delta_kobo = self._naira_to_kobo(diff)
+            if ttype == "DEBIT":
+                delta_kobo = -delta_kobo
+            if cat == "SAVINGS":
+                acc = self.fs.get_doc("savings_accounts", str(member_id)) or {"member_id": member_id, "total_balance_kobo": 0}
+                acc["total_balance_kobo"] = max(0, int(acc.get("total_balance_kobo", 0)) + delta_kobo)
+                acc["total_balance"] = self._kobo_to_naira(acc["total_balance_kobo"])
+                enc_kobo = int(acc.get("encumbered_balance_kobo") or 0)
+                acc["available_balance"] = self._kobo_to_naira(max(0, acc["total_balance_kobo"] - enc_kobo))
+                acc["last_updated"] = now_iso
+                balance_writes = [{"update": {"name": self.fs.doc_path("savings_accounts", str(member_id)), "fields": self._encode_fields(acc)}}]
+            elif cat == "SHARE_CAPITAL" and ttype == "CREDIT":
+                acc = self.fs.get_doc("share_accounts", str(member_id)) or {"member_id": member_id, "paid_up_amount_kobo": 0}
+                acc["paid_up_amount_kobo"] = max(0, int(acc.get("paid_up_amount_kobo", 0)) + delta_kobo)
+                acc["paid_up_amount"] = self._kobo_to_naira(acc["paid_up_amount_kobo"])
+                units = acc["paid_up_amount_kobo"] // 100_000
+                acc["units_held"] = units
+                acc["is_minimum_met"] = units >= 10
+                acc["benefits_qualified"] = units >= 10
+                acc["last_updated"] = now_iso
+                balance_writes = [{"update": {"name": self.fs.doc_path("share_accounts", str(member_id)), "fields": self._encode_fields(acc)}}]
+            elif cat == "WELFARE_FUND" and ttype == "CREDIT":
+                acc = self.fs.get_doc("welfare_accounts", str(member_id)) or {"member_id": member_id, "total_contributed_kobo": 0}
+                acc["total_contributed_kobo"] = max(0, int(acc.get("total_contributed_kobo", 0)) + delta_kobo)
+                acc["total_contributed"] = self._kobo_to_naira(acc["total_contributed_kobo"])
+                acc["cumulative_contributions"] = acc["total_contributed"]
+                acc["last_updated"] = now_iso
+                balance_writes = [{"update": {"name": self.fs.doc_path("welfare_accounts", str(member_id)), "fields": self._encode_fields(acc)}}]
+            patch["amount_kobo"] = self._naira_to_kobo(new_amount)
+            patch["amount"] = round(float(new_amount), 2)
+
+        if not patch:
+            raise ValueError("No changes supplied.")
+
+        patch["status"] = "MODIFIED"
+        patch["updated_at"] = now_iso
+        writes = balance_writes + [{
+            "update": {"name": self.fs.doc_path("transactions", str(transaction_id)), "fields": self._encode_fields(patch)},
+            "updateMask": {"fieldPaths": list(patch.keys())},
+        }]
+
+        tx = self.fs.begin_transaction()
+        try:
+            self.fs.commit_transaction(tx, writes)
+        except Exception:
+            self.fs.rollback_transaction(tx)
+            raise
+
+        self.log_audit_event(
+            user_id=self._clean_officer_id(officer_id),
+            actor_name=officer_name or "Chairman",
+            actor_role="CHAIRMAN_PRESIDENT",
+            action="TRANSACTION_MODIFIED",
+            resource_type="TRANSACTION",
+            resource_id=str(transaction_id),
+            details_before={"amount": old_amount, "narration": txn.get("narration")},
+            details_after={"amount": float(new_amount or old_amount), "narration": new_narration or txn.get("narration")},
+            summary=f"Modified Transaction #{transaction_id} ({txn.get('transaction_ref')}). New amount: NGN {float(new_amount or old_amount):,.2f}",
+        )
+        return {
+            "status": "SUCCESS",
+            "mutated": 1,
+            "transaction_id": transaction_id,
+            "message": f"Transaction #{transaction_id} updated successfully.",
+        }
 
     # ── Administrative Ledgers ────────────────────────────────────────────
     def create_administrative_ledger(self, ledger_code: str, title: str, billing_amount: float = 0.0, **kwargs) -> Dict[str, Any]:

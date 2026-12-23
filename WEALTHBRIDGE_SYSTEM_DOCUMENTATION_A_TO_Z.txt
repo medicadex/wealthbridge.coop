@@ -3060,3 +3060,420 @@ migration is provided:
 ================================================================================
 
 
+================================================================================
+SECTION 42: FIRESTORE "FAKE SUCCESS" STUB REMEDIATION (REAL REMITTANCE
+            MODIFICATION / REDISTRIBUTION / REVERSAL / EDIT)
+================================================================================
+Date Implemented: 2026-12-24
+
+Objective: eliminate a class of silent-failure defect where a Firestore mixin
+returned `{"status": "success"}` without writing anything, the endpoint answered
+HTTP 200, and the UI showed a green toast while the ledger stayed unchanged.
+
+1. PROBLEM (REPORTED)
+---------------------
+A member's remittance was modified from the Treasury desk and the ledger "was yet
+to reflect". Confirmed on production: member Hameed Oriyomi Badmus (id=6,
+WMC-2026-006), reference `WMC-SQD-1798022789173` (NGN 2,000, SQUAD_ONLINE), had
+its original auto-distribution (Welfare 400 / Admin Levy 600 / Share Capital
+1,000) unchanged — the redistribution never posted, yet the officer saw success.
+
+Root cause: four methods in `wbmf_firestore_treasury.py` were STUBS that returned
+a fake success payload with no database effect:
+  - `modify_grouped_remittance`
+  - `redistribute_remittance`
+  - `reverse_or_delete_transaction`
+  - `update_transaction_details`
+The correct behaviour existed ONLY in the PostgreSQL backend (`wbmf_db.py`),
+which production (DB_ENGINE=firestore) never runs. So on Render these actions
+silently did nothing.
+
+2. FIX — REAL FIRESTORE IMPLEMENTATIONS (file: wbmf_firestore_treasury.py)
+--------------------------------------------------------------------------
+The four stubs were replaced with atomic, Postgres-equivalent implementations
+that follow a reverse-&-repost pattern.
+
+New shared constants / helpers:
+  - `_REMITTANCE_CATEGORY_KEYS` : ledger category -> human bucket key
+    (e.g. WELFARE_FUND -> "welfare", SHARE_CAPITAL -> "shares").
+  - `_ALLOCATION_KEY_TO_CATEGORY` : accepts both canonical categories and the
+    legacy `allocated_*` bucket keys the frontend sends.
+  - `_find_remittance_group_lines(member_id, group_reference)` : the live
+    (non-REVERSED) ledger lines forming one payment group, matched by real
+    `channel_reference` or the consolidated batch key.
+  - `_reverse_lines_into_accounts(lines, member_id)` : unwinds each line's
+    sub-ledger impact in memory (Savings, Shares, Welfare, Registration Fee,
+    Loan outstanding, Target Savings vaults) — mirrors
+    `wbmf_db._reverse_transaction_balance_with_cursor`.
+  - `_rollback_advice_paid(...)` : reduces the member's latest payment-advice
+    paid_* counters and recomputes total_amount_paid / outstanding_balance /
+    status.
+  - `_reverse_and_repost_remittance(...)` : the shared engine — finds the group,
+    unwinds it, deletes the old ledger lines AND their REMITTANCE_WATERFALL
+    journal entries, rolls back the payment advice, commits atomically, reposts
+    the corrected split via `process_simplified_remittance`, and writes a
+    before/after audit event.
+
+Real methods:
+  - `modify_grouped_remittance(...)` -> reverse & repost (action
+    REMITTANCE_MODIFIED, role CHAIRMAN_PRESIDENT).
+  - `redistribute_remittance(distribution_id, new_allocations, ...)` -> anchors
+    on `transactions/{distribution_id}`, derives the group reference from
+    `channel_reference` (or the consolidated key), enforces that the new split
+    equals the amount received (tolerance NGN 0.05), then reverse & repost
+    (action REMITTANCE_REDISTRIBUTED).
+  - `reverse_or_delete_transaction(...)` -> unwinds one line's balance impact,
+    sets status=REVERSED with reversal_reason/reversed_by, immutable audit
+    (action TRANSACTION_REVERSED).
+  - `update_transaction_details(...)` -> applies the amount variance directly to
+    the matching account (Savings both directions; Shares/Welfare credit-only),
+    sets status=MODIFIED. Raises `ValueError("No changes supplied.")` when
+    nothing was supplied so an empty edit cannot masquerade as success.
+
+3. FIX — HTTP-200 SUCCESS GUARD (file: wbmf_api.py)
+---------------------------------------------------
+To prevent this CLASS of bug from recurring, a guard now validates the domain
+result before an endpoint may return success:
+
+  `_MUTATION_SUCCESS_STATES = {"SUCCESS", "PROCESSED", "ALREADY_PROCESSED"}`
+  `_assert_mutation_applied(result, action)`:
+    - non-dict result                 -> HTTP 500
+    - status not in success states    -> HTTP 500 (with the returned status)
+    - `mutated` present and <= 0      -> HTTP 500 ("made no changes")
+
+Wrapped endpoints (the four fake-success paths):
+  - `PUT    /api/transactions/{id}`                            (update_transaction_details)
+  - `DELETE /api/transactions/{id}`                            (reverse_or_delete_transaction)
+  - `POST   /api/admin/remittances/{distribution_id}/redistribute` (redistribute_remittance)
+  - `POST   /api/treasury/modify-remittance`                   (modify_grouped_remittance)
+
+A method that fails to change state now returns HTTP 500 and a red error toast,
+instead of a false green success.
+
+4. WHY IT CANNOT SILENTLY RECUR
+-------------------------------
+- The four production stubs no longer exist; each now performs a real atomic
+  Firestore commit (with rollback on error).
+- Even if a future method returned a success payload without effect, the shared
+  `_assert_mutation_applied` guard converts it into an HTTP 500 for every
+  wrapped endpoint.
+- Every path writes an immutable `log_audit_event` with before/after values.
+- The reverse & repost is not one Firestore transaction (the repost must read the
+  post-reversal balances), so the corrected repost is now retried with
+  exponential backoff; a persistent failure raises a loud, actionable error
+  instead of leaving a silent partial state.
+
+4b. FIRESTORE REST TRANSIENT-FAILURE HARDENING (file: wbmf_firestore.py)
+-----------------------------------------------------------------------
+While applying the data correction, Firestore's REST endpoint returned sustained
+`429 Quota exceeded / RESOURCE_EXHAUSTED` (free-tier daily cap). The REST client
+had no retry, so a burst of calls in one remittance (a single remittance posts
+many documents) could fail mid-flow. `FirestoreRestClient._request()` was added
+as a single HTTP entry point (used by get_doc/set_doc/query_eq/list_collection/
+delete_doc/begin_transaction/commit_transaction) that retries HTTP 429 and 5xx
+with exponential backoff (up to 6 attempts). This makes waterfall posting and the
+reverse & repost resilient to transient rate limiting.
+
+5. VERIFICATION
+---------------
+- `python -m py_compile wbmf_firestore_treasury.py` -> OK
+- `python -m py_compile wbmf_api.py wbmf_firestore.py` -> OK
+- Import check confirms all new methods exist on `FirestoreTreasuryMixin`.
+
+6. DATA CORRECTION
+------------------
+The already-posted NGN 2,000 remittance for member #6 (ref
+`WMC-SQD-1798022789173`, currently Welfare 400 / Admin Levy 600 / Share Capital
+1,000) is to be re-split to the intended buckets: Welfare 400 / Admin Levy 600 /
+Savings 500 / Shares 500 (net: Shares -500, Savings +500). A verified one-off
+script reverse & reposts it through the new engine. STATUS: BLOCKED on the
+Firestore free-tier daily quota (`429 Quota exceeded`); to be re-run after the
+quota resets or the project is upgraded to a paid plan.
+================================================================================
+
+
+================================================================================
+SECTION 43: OFFLINE-FIRST READ-REDUCTION, DELTA SYNC & DEVICE SIGN-OUT
+================================================================================
+Date Implemented: 2026-12-24
+
+Objective: cut avoidable Firestore reads, extend the offline-first layer to
+more modules, and make the mobile (APK / Lite) app react precisely when a
+member's password has changed elsewhere.
+
+1. BACKGROUND (WHY)
+------------------
+Production is DB_ENGINE=firestore on the `wealthbridge-coop` project, currently on
+the free tier. A burst of reads exhausted the daily quota (`429 RESOURCE_
+EXHAUSTED`), which locked members out: `/health` returned HTTP 500 on 8/8 probes,
+and every screen (served through the backend `/api/*`) failed while the static
+shell (`/lite`) still loaded. Two structural read sinks were identified:
+  (a) the client connectivity heartbeat polled `/health` every 30s per device,
+      and `/health` issued a real Firestore read each call -> ~2,880 reads/day per
+      open app; and
+  (b) each reconnect re-pulled whole lists (transactions, notifications, etc.).
+
+2. CHANGE A — DB-FREE LIVENESS PROBE (`/health`)
+-----------------------------------------------
+Files: wbmf_api.py, wbmf_firestore.py
+  - `GET /health` is now a pure liveness probe by default and performs NO
+    database read, so the 30s-per-device heartbeat no longer consumes Firestore
+    reads. `?deep=true` restores a real read-readiness check (ops/monitoring
+    only), which issues the `admin_users` query.
+  - Firestore: `health_check(deep=False)` returns status/engine/project_id with
+    no query; only `deep=True` queries `admin_users`.
+  - The API tolerates connectors whose `health_check()` predates the `deep`
+    parameter (TypeError fallback), so the Postgres engine is unaffected.
+
+3. CHANGE B — DELTA SYNC (`?since=ISO-8601`) ON READ ENDPOINTS
+-------------------------------------------------------------
+Adds optional incremental delta sync to the three highest-volume list reads.
+When `since` is supplied only rows created/updated after that instant are
+returned; the client persists the server timestamp it last synced from.
+
+API layer (wbmf_api.py):
+  - `GET /api/transactions`           -> `since` (admin + member + passbook paths)
+  - `GET /api/notifications`          -> `since`
+  - `GET /api/members/{id}/payment-advices` -> `since`
+
+Store layer — Firestore (wbmf_firestore.py, wbmf_firestore_treasury.py):
+  - `get_recent_transactions(..., since=None)` filters on `updated_at`/`created_at`.
+  - `get_notifications(..., since=None)` filters on `created_at` before the 60-row cap.
+  - `get_member_payment_advices(member_id, since=None)` filters on
+    `updated_at`/`created_at`.
+
+Store layer — PostgreSQL parity (wbmf_db.py):
+  - The same three methods accept `since=None` and apply an equivalent
+    granularity-safe filter, so the API call signature is identical on both
+    engines (production runs Firestore; Postgres is the fallback engine).
+
+4. CHANGE C — FRONTEND WIRING
+-----------------------------
+Files: sync.js, app.js
+  - `sync.js pullIncrementalData()` now pulls transactions with
+    `?since=<last_tx_sync>` (read from the IndexedDB `sync_metadata`), merges the
+    delta into the local `transactions_cache`, and renders the merged cache so the
+    table stays complete while only changed rows cross the wire.
+  - `app.js loadNotifications()` now (i) caches notifications to IndexedDB
+    (`notification_cache`) via `LDB.upsertNotifications`, (ii) requests
+    `?since=<last_notif_sync>` when a prior sync timestamp exists and merges the
+    delta, and (iii) falls back to the locally cached notifications whenever the
+    network/API fails (so the bell list renders during an outage instead of
+    aborting early).
+
+5. CHANGE D — "PASSWORD CHANGE DETECTED" ON THE MOBILE APP
+----------------------------------------------------------
+Files: wbmf_api.py, lite.js
+Problem: a password change already revokes biometric device tokens server-side
+(so the device is logged out), but the reason was lost (the token was simply
+deleted), leaving the app to show a generic "sign-in expired" message.
+Fix:
+  - New short-lived revocation tombstones (`wbmf_device_revocations.json`,
+    TTL `DEVICE_REVOCATION_TTL_SECONDS`, default 30 days). `_revoke_device_tokens_
+    for(..., reason=...)` now records *why* each revoked token was revoked.
+  - Call sites pass a reason: self `change-password` -> `PASSWORD_CHANGED`;
+    admin `reset-password` / `resend-credentials` -> `PASSWORD_RESET`.
+  - `POST /api/auth/device-login` now returns HTTP 401 with a machine-readable
+    `{"detail": "...", "code": "PASSWORD_CHANGED" | "PASSWORD_RESET"}` when the
+    presented token is an unknown-but-revoked one (distinct from a merely expired
+    token).
+  - `lite.js` surfaces `err.code` from the API helper and, on
+    `PASSWORD_CHANGED`/`PASSWORD_RESET`, clears the stored device credentials and
+    shows: "Password change detected. Please sign in with your new password."
+    (or the reset wording), forcing a fresh password sign-in.
+  - `.gitignore` now excludes the runtime `wbmf_device_tokens.json` and
+    `wbmf_device_revocations.json` (token *hashes* + member ids; never raw tokens).
+
+6. FILES TOUCHED
+----------------
+- wbmf_api.py      : DB-free `/health`; `since` on 3 endpoints; device-token
+                     revocation tombstones + reason-coded device-login.
+- wbmf_firestore.py: `health_check(deep)`; `since` on transactions/notifications;
+                     REST transient retry (Section 42 §4b).
+- wbmf_firestore_treasury.py : `since` on get_member_payment_advices.
+- wbmf_db.py       : Postgres-parity `since` on the 3 methods.
+- sync.js, app.js  : delta pulls + offline notification cache.
+- lite.js          : err.code propagation + password-change signed-out UX.
+- .gitignore       : exclude device-token runtime files.
+
+7. VERIFICATION
+---------------
+- `python -m py_compile wbmf_api.py wbmf_firestore.py wbmf_firestore_treasury.py
+  wbmf_db.py` -> OK
+- `node --check app.js sync.js lite.js` -> OK
+- import check: WealthbridgeFirestoreDB exposes `since` on
+  get_recent_transactions / get_notifications -> True.
+
+8. KNOWN LIMITATION & NEXT STEP
+-------------------------------
+The `?since=` filters are applied in Python AFTER the collection is read, so they
+reduce *payload and client work* but NOT the server-side Firestore read count (the
+same is true of the existing marketplace-catalogue `since`). Genuine read
+reduction on the list endpoints requires either (a) indexed range queries
+(`created_at > X`, needs a composite index: `member_id ==` + `created_at >`), or
+(b) short-TTL server-side response caching. The single largest read sink — the
+30s heartbeat — is eliminated by Change A. Upgrading `wealthbridge-coop` to the
+Firebase Blaze plan remains the reliable way to stop free-tier quota lockouts.
+================================================================================
+
+
+================================================================================
+SECTION 44: GENERIC OFFLINE READ CACHE, EXTENDED WRITE QUEUE & LITE SYNC
+================================================================================
+Date Implemented: 2026-12-24
+
+Objective: complete the "offline-first for everything except sign-in" vision.
+Reads for every module (dues, loans, targets, admin, banks) now survive an
+outage from a single generic cache instead of relying on a bespoke cache per
+screen; sensitive member writes queue in the outbox and de-duplicate on
+reconnect; and the mobile (APK / Lite) app gains the same read cache plus an
+offline banner.
+
+0. PREREQUISITE BUG FIX — SYNC ENGINE WAS SILENTLY INERT
+--------------------------------------------------------
+Files: app.js
+app.js declares `API_BASE_URL` (top-level `const`) and `currentUser`
+(top-level `let`) in a *classic* script. Top-level const/let live in the global
+lexical scope and are NOT attached to `window`. sync.js reads
+`window.API_BASE_URL` and `window.currentUser`, so its heartbeat, incremental
+pull and offline reads were all no-ops (undefined guards silently returned).
+Fix: app.js installs live accessors right after `currentUser` is declared:
+  Object.defineProperty(window, "API_BASE_URL", { configurable: true,
+    get: () => API_BASE_URL });
+  Object.defineProperty(window, "currentUser", { configurable: true,
+    get: () => currentUser, set: (v) => { currentUser = v; } });
+The getters always reflect the live values (no stale copy), and the whole block
+is wrapped in try/catch so a hostile environment cannot break app start.
+
+1. CHANGE A — GENERIC MODULE CACHE (IndexedDB)
+----------------------------------------------
+Files: db_local.js
+  - `APP_CACHE_VERSION` bumped to `wealthbridge-v6` (forces a clean cache
+    rebuild so the new schema is created for every device).
+  - Dexie `version(2)` schema adds a single generic table:
+        module_cache: '[member_id+key], member_id, updated_at'
+    keyed by (member_id, request path) so any endpoint's JSON body can be
+    stored without a dedicated table per module.
+  - New API:
+      saveModuleCache(memberId, key, payload)  -> persists stripSensitiveFields(payload)
+      getModuleCache(memberId, key)            -> returns { key, data, updated_at } | null
+      clearModuleCache(memberId = null)        -> member-scoped delete, or full clear
+  - Privacy: `clearAllSensitiveData()` now also clears `module_cache`; and
+    `clearMemberData(id)` deletes that member's `module_cache` rows, so cached
+    data never survives a logout, account switch or "forget device".
+  - The three functions are exported on `global.WealthbridgeLocalDB`.
+
+2. CHANGE B — NETWORK-FIRST OFFLINE READ INTERCEPTOR
+----------------------------------------------------
+Files: sync.js
+  - `installOfflineReadCache()` monkey-patches `global.fetch` (installed first
+    thing in `init()`, and sync.js loads between db_local.js and app.js, so every
+    existing fetch call site benefits with no per-call-site edits).
+  - Behaviour per request: only `GET` requests whose URL contains `/api/` are
+    considered. A skip list `CACHE_SKIP_PREFIXES = ['/api/auth/', '/api/health',
+    '/api/squad/', '/api/upload']` keeps handshakes, the liveness probe, payment
+    SDK calls and uploads on the raw network path.
+  - On success: if the response is OK and `content-type` is `application/json`,
+    the body is cloned and stored via `LDB.saveModuleCache(memberId, key, body)`
+    where `key` is the request pathname + search. Failures to cache are swallowed.
+  - On network failure: the interceptor looks up
+    `LDB.getModuleCache(memberId, key)` and, if present, returns a synthetic
+    `Response(JSON.stringify(row.data), { status: 200,
+    headers: { 'Content-Type': 'application/json', 'X-WB-Offline': '1' }})`.
+    The `X-WB-Offline: 1` marker lets any caller detect it is reading stale data.
+    If there is no cached row, the original error is rethrown.
+  - Member scoping: the cache key is always bound to `window.currentUser.id`, so
+    one member's cached reads can never be served to another on the same device.
+
+3. CHANGE C — EXTENDED WRITE QUEUE (OUTBOX)
+-------------------------------------------
+Files: sync.js, app.js
+  - `dispatchSyncOperation` (sync.js) gains two operation types on top of the
+    existing LOAN_APPLICATION / MARKETPLACE_PURCHASE_REQUEST:
+      MEMBER_CONTRIBUTION -> POST `{API_BASE_URL}/contributions`
+        body = payload; `channel_reference` defaults to the idempotency key.
+      MANUAL_PAYMENT      -> POST `{API_BASE_URL}/members/{id}/manual-payments`
+        body = payload; `payment_reference` defaults to the idempotency key.
+    Both backends de-duplicate on that reference (Firestore `_unique_locks`
+    transaction; Postgres raises "already been submitted"), so offline retries
+    are idempotent.
+  - De-dupe tolerance: a `400` whose body matches
+    /duplicate|already been submitted|already exists/i is treated as success
+    (the item is cleared) alongside the existing `409 Conflict`-as-success rule.
+    This prevents an already-recorded remittance from retrying forever.
+  - app.js `handleContributionSubmit(e)` is now offline-aware:
+      * When offline (via `syncEngine.isOnline()` or `navigator.onLine`) the
+        remittance is enqueued as MEMBER_CONTRIBUTION with a generated
+        idempotency key and the member is told it will be submitted on reconnect.
+      * The online path now sends `getAuthHeaders()`.
+      * The `catch` (network error while assumed-online) path enqueues the
+        operation rather than losing the payment.
+  - Backend note: remittances land as PENDING_VERIFICATION and credit no ledger
+    balance until Treasury reconciles, so queuing them offline carries no
+    accounting risk.
+
+4. CHANGE D — LITE (APK) READ CACHE + CONNECTIVITY BANNER
+---------------------------------------------------------
+Files: lite.js, lite.html
+  - lite.js adds a small localStorage read cache keyed `wmc_lite_cache_<path>`
+    with `cacheRead(path)` / `cacheWrite(path, data)` / `clearReadCache()`.
+  - `api(path, opts)` now: computes method; marks a request cacheable when it is
+    a GET, `opts.auth !== false`, begins with `/api/`, and is not `/api/auth/*`.
+    On success it writes the response to the cache; on a network error it serves
+    the cached body if present, otherwise throws an Error flagged `offline`.
+  - `forgetDevice()` calls `clearReadCache()` first, so the cache is purged on
+    device sign-out / password change.
+  - Connectivity banner: `wire()` registers window `online` / `offline`
+    listeners and calls `setNetStatus()`. Online -> hide banner, toast
+    "Back online · refreshing…", reload dashboard + notifications. Offline ->
+    show banner, toast "You are offline · showing saved data".
+  - lite.html adds the `#offline-bar` element (fixed top bar, hidden by default).
+  - Because the APK is a WebView shell pointing at production `/lite`, these JS
+    changes ship WITHOUT an APK rebuild.
+
+5. CHANGE E — LIVENESS-PROBE URL CORRECTION
+-------------------------------------------
+Files: sync.js
+Once `window.API_BASE_URL` became real, the heartbeat called
+`${API_BASE_URL}/health` = `/api/health`, but the FastAPI route is a bare
+`@app.get("/health")` (no `/api` prefix), so the probe 404'd and falsely flipped
+the app to OFFLINE. Fixed to strip a trailing `/api`:
+  const healthUrl = String(global.API_BASE_URL).replace(/\/api\/?$/, '') + '/health';
+Note: the DB-free `/health` from Section 43 means this 30s probe consumes no
+Firestore reads.
+
+6. FILES TOUCHED
+----------------
+- app.js     : window.API_BASE_URL / window.currentUser accessors; offline-aware
+               contribution submit (+ auth headers, catch-path enqueue).
+- db_local.js: APP_CACHE_VERSION v6; Dexie v2 `module_cache`; save/get/clear
+               ModuleCache; cache purge on logout / member clear.
+- sync.js    : offline GET read interceptor; MEMBER_CONTRIBUTION & MANUAL_PAYMENT
+               dispatch; 400-duplicate-as-success; /health URL fix.
+- lite.js    : localStorage read cache + offline banner + online/offline wiring.
+- lite.html  : `#offline-bar` element.
+
+7. VERIFICATION
+---------------
+- `node --check app.js sync.js lite.js db_local.js` -> OK (EXIT 0).
+- Manual trace: offline GET -> nativeFetch rejects -> getModuleCache hit ->
+  synthetic 200 with X-WB-Offline:1; offline submit -> enqueued ->
+  processQueue -> POST with idempotency key -> duplicate 400/409 -> cleared.
+
+8. KNOWN LIMITATION & NEXT STEP
+-------------------------------
+The read cache is network-first and member-scoped but per-device; it does not
+yet do stale-while-revalidate background refreshes, and it caches JSON only
+(PDF/blob reads still need the network). The Firestore free-tier quota remains
+the structural risk — Section 43 Change A removed the largest read sink (the
+heartbeat); Genuine server-side read reduction still requires indexed range
+queries (composite index `member_id ==` + `created_at >`) or short-TTL server
+response caching, or upgrading `wealthbridge-coop` to the Blaze plan.
+
+STILL BLOCKED (unchanged): the one-off Hameed Badmus / member #6 remittance
+re-split (ref WMC-SQD-1798022789173 -> Welfare 400 / Admin Levy 600 / Savings
+500 / Shares 500) awaits the Firestore free-tier daily quota reset; the code fix
+also needs deployment to Render.
+================================================================================
+
+

@@ -3211,14 +3211,29 @@ class WealthbridgeDB:
             return f"BATCH|{mid}|{ttype}|{batch_ts}"
         return f"REF|{mid}|{ttype}|{cref}"
 
-    def get_recent_transactions(self, limit: int = 15, consolidated: bool = False, search: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_recent_transactions(self, limit: int = 15, consolidated: bool = False, search: Optional[str] = None, since: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         Retrieves ledger transactions audit trail.
         If consolidated=True: groups individual bucket entries sharing the same batch/channel reference
         into a single parent transaction row with itemized bucket distributions.
+        `since` (ISO-8601) enables offline-first PWA incremental delta sync.
         """
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
+
+        def _apply_since(rows):
+            if not (since and str(since).strip()):
+                return rows
+            s = str(since).strip()
+            out = []
+            for r in rows or []:
+                ts = str(r.get("transaction_date") or r.get("created_at") or "")
+                # Compare at the row's own granularity so a date-only timestamp is
+                # not dropped by a same-day comparison against a full ISO `since`.
+                if not ts or ts >= s[: len(ts)]:
+                    out.append(r)
+            return out
+
         try:
             if not consolidated:
                 query = """
@@ -3249,7 +3264,7 @@ class WealthbridgeDB:
                 query += " ORDER BY t.id DESC LIMIT %s;"
                 params.append(limit)
                 cursor.execute(query, tuple(params))
-                return cursor.fetchall()
+                return _apply_since(cursor.fetchall())
             else:
                 # Grouped Consolidated Transactions
                 query = """
@@ -3311,7 +3326,7 @@ class WealthbridgeDB:
                         "item_count": r["item_count"],
                         "distributions": r["distributions"]
                     })
-                return res
+                return _apply_since(res)
         finally:
             cursor.close()
             conn.close()
@@ -5730,8 +5745,9 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
-    def get_member_payment_advices(self, member_id: int) -> List[Dict[str, Any]]:
-        """Retrieves history of all payment advices for a cooperator."""
+    def get_member_payment_advices(self, member_id: int, since: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Retrieves history of all payment advices for a cooperator.
+        `since` (ISO-8601) enables offline-first PWA incremental delta sync."""
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
@@ -5740,7 +5756,15 @@ class WealthbridgeDB:
                 WHERE member_id = %s
                 ORDER BY billing_period DESC;
             """, (member_id,))
-            rows = cursor.fetchall()
+            rows = cursor.fetchall() or []
+            if since and str(since).strip():
+                s = str(since).strip()
+                rows = [
+                    r for r in rows
+                    if (lambda ts: not ts or ts >= s[: len(ts)])(
+                        str(r.get("updated_at") or r.get("created_at") or "")
+                    )
+                ]
             return [self._format_advice_record(r) for r in rows]
         finally:
             cursor.close()
@@ -13892,7 +13916,8 @@ class WealthbridgeDB:
 
     def get_notifications(self, user_id: int, is_admin: bool = False,
                           user_roles: Optional[List[str]] = None,
-                          is_admin_only: bool = False) -> List[Dict[str, Any]]:
+                          is_admin_only: bool = False,
+                          since: Optional[str] = None) -> List[Dict[str, Any]]:
         """Retrieves system notifications for member or administrative officer.
 
         `user_roles`/`is_admin_only` are accepted to match the Firestore connector's
@@ -13919,6 +13944,9 @@ class WealthbridgeDB:
             for n in notes:
                 if n.get("created_at"):
                     n["created_at"] = str(n["created_at"])
+            if since and str(since).strip():
+                s = str(since).strip()
+                notes = [n for n in notes if str(n.get("created_at") or "") > s]
             return notes
         finally:
             cursor.close()

@@ -113,15 +113,25 @@ def startup_event():
         logger.warning(f"[STARTUP] Super admin verification notice: {e}")
 
 @app.get("/health")
-def health_check():
+def health_check(deep: bool = False):
     """
     Diagnostic endpoint — returns DB connectivity status.
-    Safe to call without authentication. Used to verify Render deployment health.
+
+    Safe to call without authentication. Used by the client connectivity
+    heartbeat (every 30s per device) and by Render deployment health checks.
+
+    By default this is a *liveness* probe that performs NO database read, so the
+    frequent client polling cannot consume Firestore reads. Pass ?deep=true for a
+    real read-readiness probe (ops / monitoring only).
     """
     import os
     db_engine = os.getenv("DB_ENGINE", "(not set)")
     if hasattr(db, "health_check"):
-        return {**db.health_check(), "db_engine_env": "firestore", "is_postgres": False}
+        try:
+            probe = db.health_check(deep=deep)
+        except TypeError:
+            probe = db.health_check()
+        return {**probe, "db_engine_env": "firestore", "is_postgres": False}
     db_url_set = bool(os.getenv("DATABASE_URL") or os.getenv("LOCAL_DB_URL"))
     try:
         conn = db.get_connection()
@@ -640,6 +650,63 @@ def _save_device_tokens() -> None:
 _device_tokens: Dict[str, Dict[str, Any]] = _load_device_tokens()
 
 
+# ── Device-token revocation tombstones ────────────────────────────────────────
+# When a device token is revoked (password change / admin reset) the raw token
+# still sits inside the member's phone. Recording *why* it was revoked lets the
+# app show a precise message ("Password change detected…") instead of a generic
+# session-expiry prompt, and forces a fresh password sign-in.
+_DEVICE_REVOCATIONS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wbmf_device_revocations.json")
+_DEVICE_REVOCATION_TTL_SECONDS = int(os.getenv("DEVICE_REVOCATION_TTL_SECONDS", str(30 * 24 * 3600)))
+
+
+def _load_device_revocations() -> Dict[str, Dict[str, Any]]:
+    if os.path.exists(_DEVICE_REVOCATIONS_FILE):
+        try:
+            with open(_DEVICE_REVOCATIONS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            now = time.time()
+            return {k: v for k, v in data.items() if isinstance(k, str) and v.get("expires_at", 0) > now}
+        except Exception:
+            return {}
+    return {}
+
+
+def _save_device_revocations() -> None:
+    try:
+        with open(_DEVICE_REVOCATIONS_FILE, "w", encoding="utf-8") as f:
+            json.dump(_device_revocations, f)
+    except Exception:
+        pass
+
+
+_device_revocations: Dict[str, Dict[str, Any]] = _load_device_revocations()
+
+
+def _record_device_revocation(key: str, member_id: Any, reason: str) -> None:
+    now = time.time()
+    _device_revocations[key] = {
+        "member_id": member_id,
+        "reason": reason,
+        "revoked_at": now,
+        "expires_at": now + _DEVICE_REVOCATION_TTL_SECONDS,
+    }
+
+
+def _device_token_revocation_reason(token: str) -> Optional[str]:
+    """Returns why a previously-known device token was revoked, or None."""
+    if not token:
+        return None
+    key = _token_hash(token)
+    with _auth_lock:
+        rec = _device_revocations.get(key)
+        if not rec:
+            _device_revocations.update(_load_device_revocations())
+            rec = _device_revocations.get(key)
+    if rec and float(rec.get("expires_at") or 0) > time.time():
+        return rec.get("reason")
+    return None
+
+
 def _issue_device_token(member_id: Any, device_name: str = "") -> str:
     """Mints a device token for an identity and returns the RAW value (once).
 
@@ -699,14 +766,17 @@ def _verify_device_token(token: str) -> Optional[Dict[str, Any]]:
     return record
 
 
-def _revoke_device_tokens_for(target_id: Any, keep_token: Optional[str] = None) -> int:
+def _revoke_device_tokens_for(target_id: Any, keep_token: Optional[str] = None, reason: str = "REVOKED") -> int:
     """Deletes every device token for an identity (in-memory + Firestore).
 
     Called whenever a password is rotated/reset so an old or stolen device can no
-    longer mint sessions. ``keep_token`` may preserve the enrolling device.
+    longer mint sessions. ``keep_token`` may preserve the enrolling device. The
+    ``reason`` (e.g. ``PASSWORD_CHANGED``) is recorded as a short-lived tombstone
+    so the device can be told *why* its quick sign-in stopped working.
     """
     removed = 0
     keep_hash = _token_hash(keep_token) if keep_token else None
+    revoked_keys = []
     with _auth_lock:
         keys = [
             k for k, v in _device_tokens.items()
@@ -715,8 +785,13 @@ def _revoke_device_tokens_for(target_id: Any, keep_token: Optional[str] = None) 
         for k in keys:
             _device_tokens.pop(k, None)
             removed += 1
+            revoked_keys.append(k)
         if keys:
             _save_device_tokens()
+        for k in revoked_keys:
+            _record_device_revocation(k, target_id, reason)
+        if revoked_keys:
+            _save_device_revocations()
     if hasattr(db, "fs"):
         try:
             for doc in db.fs.query_eq("device_tokens", "member_id", target_id):
@@ -724,6 +799,8 @@ def _revoke_device_tokens_for(target_id: Any, keep_token: Optional[str] = None) 
                 if not doc_id or doc_id == keep_hash:
                     continue
                 db.fs.delete_doc("device_tokens", doc_id)
+                _record_device_revocation(doc_id, target_id, reason)
+            _save_device_revocations()
         except Exception:
             pass
     return removed
@@ -1462,6 +1539,17 @@ def device_login(payload: DeviceLoginRequest, request: Request):
         _enforce_login_rate_limit(request, "biometric")
         record = _verify_device_token((payload.device_token or "").strip())
         if not record:
+            rev = _device_token_revocation_reason((payload.device_token or "").strip())
+            if rev in ("PASSWORD_CHANGED", "PASSWORD_RESET"):
+                msg = (
+                    "Password change detected. Please sign in with your new password."
+                    if rev == "PASSWORD_CHANGED"
+                    else "Your password was reset. Please sign in with your new password."
+                )
+                return JSONResponse(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    content={"detail": msg, "code": rev},
+                )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Biometric sign-in is no longer valid on this device. Please sign in with your password and re-enable it.",
@@ -1685,7 +1773,7 @@ def change_password(
         _revoke_sessions_for(user["id"], keep_token=credentials.credentials if credentials else None)
         # A password rotation must also invalidate biometric device tokens, which
         # are effectively another credential for this account.
-        _revoke_device_tokens_for(user["id"])
+        _revoke_device_tokens_for(user["id"], reason="PASSWORD_CHANGED")
         return result
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
@@ -2132,7 +2220,7 @@ def admin_reset_member_password(member_id: int, request: Request, user: Dict[str
         _revoke_sessions_for(member_id, keep_token=caller_token if str(user.get("id")) == str(member_id) else None)
         # An admin-forced password reset must also invalidate any biometric device
         # tokens the member had enrolled, forcing a fresh password re-enrolment.
-        _revoke_device_tokens_for(member_id)
+        _revoke_device_tokens_for(member_id, reason="PASSWORD_RESET")
         return result
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -2145,7 +2233,7 @@ def admin_resend_member_credentials(member_id: int, user: Dict[str, Any] = Depen
     try:
         result = db.admin_reset_member_password(member_id, reset_by=user["id"])
         _revoke_sessions_for(member_id)
-        _revoke_device_tokens_for(member_id)
+        _revoke_device_tokens_for(member_id, reason="PASSWORD_RESET")
         return result
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -2233,12 +2321,14 @@ def get_transactions(
     limit: int = Query(default=50, ge=1, le=500),
     consolidated: bool = Query(default=False),
     search: Optional[str] = Query(default=None),
+    since: Optional[str] = Query(default=None, description="ISO-8601; return only rows changed after this instant (offline delta sync)"),
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """
     Retrieves double-entry ledger transactions.
     - Read-Only access for: Financial Secretary, Treasurer, General Secretary, Internal Auditor, President, Super Admin.
     - Consolidated=true: Groups multi-bucket lines from one remittance into a single row with itemized distribution.
+    - since=ISO_TIMESTAMP: offline-first incremental delta sync (only rows created/updated after the given instant).
     """
     user_roles = set(user.get("roles", []))
     if user.get("primary_role"):
@@ -2247,9 +2337,18 @@ def get_transactions(
     allowed_roles = {"PRESIDENT", "SUPER_ADMIN", "TREASURER", "FINANCIAL_SECRETARY", "GENERAL_SECRETARY", "INTERNAL_AUDITOR"}
     has_perm = "view_ledger_audit" in user.get("permissions", []) or bool(allowed_roles.intersection(user_roles)) or user.get("is_admin_only")
 
+    def _apply_since(rows):
+        if not (since and str(since).strip()):
+            return rows
+        s = str(since).strip()
+        return [
+            r for r in rows
+            if str(r.get("updated_at") or "") > s or str(r.get("created_at") or "") > s
+        ]
+
     try:
         if has_perm:
-            return db.get_recent_transactions(limit=limit, consolidated=consolidated, search=search)
+            return db.get_recent_transactions(limit=limit, consolidated=consolidated, search=search, since=since)
         # Standard member: return only their own recent transactions
         if hasattr(db, "fs"):
             rows = db.fs.query_eq("transactions", "member_id", int(user["id"]), limit=max(50, limit * 3))
@@ -2257,6 +2356,7 @@ def get_transactions(
             if search and search.strip():
                 q = search.strip().lower()
                 rows = [r for r in rows if q in str(r.get("transaction_ref", "")).lower() or q in str(r.get("narration", "")).lower()]
+            rows = _apply_since(rows)
             rows.sort(key=lambda x: (str(x.get("created_at", "")), int(x.get("id") or 0)), reverse=True)
             if consolidated:
                 rows = _consolidate_member_transactions(db, rows, int(user["id"]))
@@ -2264,12 +2364,36 @@ def get_transactions(
         pl = db.get_member_passbook_ledger(member_id=int(user["id"]))
         entries = list((pl or {}).get("entries") or [])
         entries.reverse()
+        entries = _apply_since(entries)
         if consolidated:
             entries = _consolidate_member_transactions(db, entries, int(user["id"]))
         return entries[:limit]
     except Exception as e:
         logger.error(f"[GET TRANSACTIONS ERROR] {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+
+_MUTATION_SUCCESS_STATES = {"SUCCESS", "PROCESSED", "ALREADY_PROCESSED"}
+
+
+def _assert_mutation_applied(result: Any, action: str) -> Dict[str, Any]:
+    """Guard against a silent no-op masquerading as success.
+
+    A treasury mutation must return an explicit success payload that reports at
+    least one changed record. Without this check a method that writes nothing can
+    still return HTTP 200 and the officer sees a green success toast while the
+    member ledger is unchanged.
+    """
+    if not isinstance(result, dict):
+        raise HTTPException(status_code=500, detail=f"{action} returned no result payload.")
+    if str(result.get("status", "")).upper() not in _MUTATION_SUCCESS_STATES:
+        raise HTTPException(
+            status_code=500,
+            detail=f"{action} did not complete: {result.get('message') or result.get('status') or 'unknown error'}.",
+        )
+    if int(result.get("mutated", 1)) <= 0:
+        raise HTTPException(status_code=500, detail=f"{action} made no changes.")
+    return result
 
 
 @app.put("/api/transactions/{transaction_id}")
@@ -2295,13 +2419,13 @@ def modify_transaction(
 
     try:
         officer_name = user.get("full_name") or user.get("first_name", "Chairman")
-        return db.update_transaction_details(
+        return _assert_mutation_applied(db.update_transaction_details(
             transaction_id=transaction_id,
             officer_id=user["id"],
             officer_name=officer_name,
             new_amount=payload.amount,
             new_narration=payload.narration
-        )
+        ), "Transaction modification")
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
@@ -2338,12 +2462,12 @@ def delete_or_reverse_transaction(
     try:
         officer_name = user.get("full_name") or user.get("first_name", "Chairman")
         officer_id_clean = db._clean_officer_id(user.get("id"))
-        return db.reverse_or_delete_transaction(
+        return _assert_mutation_applied(db.reverse_or_delete_transaction(
             transaction_id=transaction_id,
             officer_id=officer_id_clean,
             officer_name=officer_name,
             reason=payload.reason
-        )
+        ), "Transaction reversal")
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
@@ -3405,12 +3529,16 @@ def get_current_payment_advice_pdf(
 
 
 @app.get("/api/members/{member_id}/payment-advices")
-def get_member_payment_advices(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+def get_member_payment_advices(
+    member_id: int,
+    since: Optional[str] = Query(default=None, description="ISO-8601; return only advices changed after this instant (offline delta sync)"),
+    user: Dict[str, Any] = Depends(get_current_user)
+):
     """Retrieves billing statement history of all payment advices for a cooperator."""
     try:
         if member_id != user["id"] and "manage_finances" not in user.get("permissions", []) and not user.get("is_executive"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. You may only view your own payment advice history.")
-        advices = db.get_member_payment_advices(member_id=member_id)
+        advices = db.get_member_payment_advices(member_id=member_id, since=since)
         return {"status": "success", "count": len(advices), "data": advices}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -4890,7 +5018,10 @@ def send_admin_email_broadcast(payload: EmailBroadcastRequest, user: Dict[str, A
 
 
 @app.get("/api/notifications")
-def get_system_notifications(user: Dict[str, Any] = Depends(get_current_user)):
+def get_system_notifications(
+    since: Optional[str] = Query(default=None, description="ISO-8601; return only notifications created after this instant (offline delta sync)"),
+    user: Dict[str, Any] = Depends(get_current_user)
+):
     """Retrieves active system notifications strictly scoped to the authenticated user or their executive desk."""
     is_admin = bool(user.get("is_executive") or user.get("is_admin_only"))
     return db.get_notifications(
@@ -4898,6 +5029,7 @@ def get_system_notifications(user: Dict[str, Any] = Depends(get_current_user)):
         is_admin=is_admin,
         user_roles=user.get("roles", []),
         is_admin_only=bool(user.get("is_admin_only")),
+        since=since,
     )
 
 @app.post("/api/notifications/{notification_id}/read")
@@ -5201,7 +5333,7 @@ def modify_simplified_remittance_endpoint(payload: ModifyRemittanceRequest, user
             officer_name=officer_name,
             reason=(payload.reason or "Chairman modification (reverse & repost)")
         )
-        return res
+        return _assert_mutation_applied(res, "Remittance modification")
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
@@ -5550,13 +5682,13 @@ def redistribute_remittance(
     if not ({"verify_contributions", "manage_inward_remittances", "manage_finances"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Treasury executive clearance required.")
     try:
-        return db.redistribute_remittance(
+        return _assert_mutation_applied(db.redistribute_remittance(
             distribution_id=distribution_id,
             new_allocations=payload.new_allocations,
             officer_id=user["id"],
             officer_role=user.get("primary_role", "FINANCIAL_SECRETARY"),
             reason=payload.reason or ""
-        )
+        ), "Remittance redistribution")
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:

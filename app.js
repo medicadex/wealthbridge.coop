@@ -1014,6 +1014,24 @@ let cachedStatement = null;
 let cachedBanks = [];
 let banksLoaded = false;
 
+// ── Global exposure for the offline sync engine (sync.js) ──────────────────
+// app.js declares API_BASE_URL (const, line 86) and currentUser (let) at the
+// top level of a classic script, so they live in the global *lexical* scope and
+// are NOT attached to the window object. sync.js reads window.API_BASE_URL and
+// window.currentUser; without these accessors its heartbeat and incremental
+// pull would be silently inert. The getters always reflect the live values.
+try {
+  Object.defineProperty(window, "API_BASE_URL", {
+    configurable: true,
+    get: function () { return API_BASE_URL; },
+  });
+  Object.defineProperty(window, "currentUser", {
+    configurable: true,
+    get: function () { return currentUser; },
+    set: function (v) { currentUser = v; },
+  });
+} catch (_) { /* non-fatal: sync engine will fall back to its own guards */ }
+
 // =============================================================================
 // ADAPTIVE VIEW MODE ENGINE (Mobile-Lite vs Desktop Pro Mode)
 // =============================================================================
@@ -9073,16 +9091,43 @@ async function handleContributionSubmit(e) {
 
   const memberId = currentUser ? currentUser.id : 1;
 
+  const payload = {
+    member_id: memberId,
+    total_amount: amount,
+    payment_method: method,
+    channel_reference: ref,
+  };
+
+  const LDB = window.WealthbridgeLocalDB;
+  const syncEngine = window.WealthbridgeSync;
+  const isOffline = syncEngine ? !syncEngine.isOnline() : !navigator.onLine;
+
+  // ── Offline Queue Path ──────────────────────────────────────────────
+  // Remittances are logged as PENDING_VERIFICATION (no ledger credit until
+  // Treasury reconciles), and the backend de-duplicates on the channel
+  // reference, so queuing them offline is safe and idempotent.
+  if (isOffline && LDB && currentUser) {
+    try {
+      const idemKey = LDB.generateIdempotencyKey('remit');
+      await LDB.enqueueSyncOperation(
+        currentUser.id,
+        'MEMBER_CONTRIBUTION',
+        { ...payload, channel_reference: ref || idemKey },
+        idemKey
+      );
+      alert(`📋 Remittance Queued\n\nYou are currently offline. Your remittance of ₦${amount.toLocaleString()} has been saved locally and will be submitted to the Treasury for verification automatically when connectivity is restored.`);
+      closeContributionModal();
+    } catch (_) {
+      alert("Could not queue the remittance offline. Please try again when connected.");
+    }
+    return;
+  }
+
   try {
     const res = await fetch(`${API_BASE_URL}/contributions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        member_id: memberId,
-        total_amount: amount,
-        payment_method: method,
-        channel_reference: ref,
-      })
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify(payload)
     });
 
     const data = await res.json();
@@ -9099,6 +9144,21 @@ async function handleContributionSubmit(e) {
       alert(`Error: ${data.detail || "Payment processing failed."}`);
     }
   } catch (err) {
+    // Network error while thought to be online — queue it rather than lose it.
+    if (LDB && currentUser) {
+      try {
+        const idemKey = LDB.generateIdempotencyKey('remit');
+        await LDB.enqueueSyncOperation(
+          currentUser.id,
+          'MEMBER_CONTRIBUTION',
+          { ...payload, channel_reference: ref || idemKey },
+          idemKey
+        );
+        alert(`📋 Connection lost. Your remittance of ₦${amount.toLocaleString()} has been queued and will be submitted automatically when connectivity is restored.`);
+        closeContributionModal();
+        return;
+      } catch (_) {}
+    }
     alert("Connection error while recording contribution.");
   }
 }
@@ -9510,16 +9570,46 @@ window.setNotificationFilter = setNotificationFilter;
 
 async function loadNotifications(manual = false) {
   if (typeof currentUser === "undefined" || !currentUser) return;
+  const LDB = window.WealthbridgeLocalDB;
+  let fetchedOnline = false;
   try {
-    const res = await fetch(`${API_BASE_URL}/notifications`, {
+    // Delta sync — only pull notifications created after the last successful sync.
+    let since = null;
+    if (LDB && typeof LDB.getSyncMeta === "function") {
+      const meta = await LDB.getSyncMeta(currentUser.id);
+      since = meta && meta.last_notif_sync;
+    }
+    const url = since
+      ? `${API_BASE_URL}/notifications?since=${encodeURIComponent(since)}`
+      : `${API_BASE_URL}/notifications`;
+    const res = await fetch(url, {
       headers: { ...(typeof getAuthHeaders === "function" ? getAuthHeaders() : {}) }
     });
-    if (!res.ok) return;
-    const data = await res.json();
-    cachedNotifications = Array.isArray(data) ? data : (data.data || []);
-    renderNotificationsList();
+    if (res.ok) {
+      const data = await res.json();
+      const incoming = Array.isArray(data) ? data : (data.data || []);
+      if (LDB) {
+        await LDB.upsertNotifications(currentUser.id, incoming);
+        const merged = await LDB.getNotifications(currentUser.id);
+        cachedNotifications = merged.length ? merged : incoming;
+      } else {
+        cachedNotifications = incoming;
+      }
+      fetchedOnline = true;
+      renderNotificationsList();
+    }
   } catch (err) {
     if (manual) console.warn("Could not refresh notifications:", err);
+  }
+  // Offline fallback — serve the locally cached notifications.
+  if (!fetchedOnline && LDB) {
+    try {
+      const cached = await LDB.getNotifications(currentUser.id);
+      if (cached && cached.length) {
+        cachedNotifications = cached;
+        renderNotificationsList();
+      }
+    } catch (_) {}
   }
 }
 window.loadNotifications = loadNotifications;

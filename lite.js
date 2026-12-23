@@ -105,6 +105,33 @@
     }
   };
 
+  // ── Offline read cache ────────────────────────────────────────────────────
+  // Network-first cache for authenticated JSON GETs so the member app keeps
+  // working without a connection. Only non-sensitive read payloads are stored
+  // (auth/handshake routes are never cached); the cache is purged on sign-out.
+  var K_CACHE_PREFIX = "wmc_lite_cache_";
+  function cacheRead(path) {
+    try {
+      var raw = localStorage.getItem(K_CACHE_PREFIX + path);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) { return null; }
+  }
+  function cacheWrite(path, data) {
+    try { localStorage.setItem(K_CACHE_PREFIX + path, JSON.stringify(data)); } catch (_) {}
+  }
+  function clearReadCache() {
+    try {
+      Object.keys(localStorage).forEach(function (k) {
+        if (k.indexOf(K_CACHE_PREFIX) === 0) localStorage.removeItem(k);
+      });
+    } catch (_) {}
+  }
+
+  function setNetStatus() {
+    var bar = $("offline-bar");
+    if (bar) bar.classList.toggle("hidden", navigator.onLine);
+  }
+
   var Bio = {
     available: function () {
       var p = nativePlugin();
@@ -137,6 +164,7 @@
   // ── API helper ────────────────────────────────────────────────────────────
   async function api(path, opts) {
     opts = opts || {};
+    var method = String(opts.method || "GET").toUpperCase();
     var headers = {};
     if (opts.auth !== false && state.token) headers["Authorization"] = "Bearer " + state.token;
     var body = opts.body;
@@ -144,14 +172,30 @@
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(body);
     }
-    var res = await fetch(path, { method: opts.method || "GET", headers: headers, body: body });
+    // Authenticated JSON reads are cached; auth/handshake routes never are.
+    var cacheable = method === "GET" && opts.auth !== false &&
+      path.indexOf("/api/") === 0 && path.indexOf("/api/auth/") !== 0;
+
+    var res;
+    try {
+      res = await fetch(path, { method: method, headers: headers, body: body });
+    } catch (netErr) {
+      var cached = cacheable ? cacheRead(path) : null;
+      if (cached != null) return cached;
+      var offlineErr = new Error("You appear to be offline. Please reconnect and try again.");
+      offlineErr.offline = true;
+      throw offlineErr;
+    }
+
     var data = {};
     try { data = await res.json(); } catch (_) {}
     if (!res.ok) {
       var err = new Error(extractErr(data, "Request failed (" + res.status + ")."));
       err.status = res.status;
+      err.code = data && data.code;
       throw err;
     }
+    if (cacheable) cacheWrite(path, data);
     return data;
   }
 
@@ -351,7 +395,14 @@
       if (state.user && state.user.must_change_password) { openPasswordChange("device"); return; }
       openDashboard();
     } catch (e) {
-      if (e.status === 401 || e.status === 403) {
+      if (e.status === 401 && (e.code === "PASSWORD_CHANGED" || e.code === "PASSWORD_RESET")) {
+        // The member changed (or an admin reset) their password on another device.
+        // The server revoked this device's token, so force a fresh password sign-in.
+        await forgetDevice();
+        var pwMsg = e.message || "Password change detected. Please sign in with your new password.";
+        showLogin(pwMsg);
+        toast(pwMsg);
+      } else if (e.status === 401 || e.status === 403) {
         await forgetDevice();
         showLogin("Your saved sign-in has expired. Please sign in with your password.");
       } else {
@@ -371,6 +422,7 @@
 
   async function forgetDevice() {
     state.fpEnabled = false;
+    clearReadCache();
     await Store.del(K_DEVICE_TOKEN);
     await Store.del(K_PIN_HASH);
     await Store.del(K_PIN_SALT);
@@ -1205,6 +1257,18 @@
 
   // ══════════════════════ WIRING ══════════════════════
   function wire() {
+    // Connectivity awareness: reflect state in the banner and refresh live data
+    // the moment the connection returns.
+    window.addEventListener("online", function () {
+      setNetStatus();
+      if (state.token) { toast("Back online \u00B7 refreshing\u2026"); loadDashboard(); loadNotifications(); }
+    });
+    window.addEventListener("offline", function () {
+      setNetStatus();
+      toast("You are offline \u00B7 showing saved data");
+    });
+    setNetStatus();
+
     buildKeypad($("kpad-setup"), onPinDigit, onPinBack);
     buildKeypad($("kpad-unlock"), onPinDigit, onPinBack);
     buildKeypad($("kpad-chg"), onPinDigit, onPinBack);

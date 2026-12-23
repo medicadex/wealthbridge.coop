@@ -44,6 +44,8 @@ desktop.ini
 
 # Runtime data
 wbmf_sessions.json
+wbmf_device_tokens.json
+wbmf_device_revocations.json
 uploads/*
 !uploads/.gitkeep
 
