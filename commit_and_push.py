@@ -5,9 +5,10 @@ Wealthbridge Automated Git Commit & Push Utility
 Double-click or run this script to automatically:
 1. Sync files between the root workspace and WEALTHBRIDGE_WEB_APP.
 2. Untrack compiled Python bytecode (__pycache__).
-3. Check for any unstaged or untracked changes.
-4. Stage, commit with an optional custom or automatic timestamped message.
-5. Push cleanly to both 'master' and 'main' branches on GitHub.
+3. Ask which branch to commit & push to (defaults to 'new_master').
+4. Check for any unstaged or untracked changes.
+5. Stage, commit with an optional custom or automatic timestamped message.
+6. Push cleanly to the selected branch on GitHub.
 """
 
 import os
@@ -70,6 +71,53 @@ def clean_pycache():
     """Removes __pycache__ from git index if tracked."""
     run_cmd("git rm --cached -r __pycache__ -q -f")
 
+# Branch the operator commits & pushes to when they simply press Enter.
+DEFAULT_BRANCH = "new_master"
+
+def current_branch():
+    """Returns the currently checked-out local branch name ('' if unknown)."""
+    code, out, _ = run_cmd("git rev-parse --abbrev-ref HEAD")
+    return out.strip() if code == 0 else ""
+
+def ask_target_branch():
+    """Asks which branch to commit and push to; defaults to DEFAULT_BRANCH."""
+    print("\n[3/6] Selecting target branch...")
+    cur = current_branch()
+    if cur:
+        print(f"  Current branch: {cur}")
+    code, out, _ = run_cmd("git branch --format=%(refname:short)")
+    if code == 0 and out:
+        branches = [b.strip() for b in out.splitlines() if b.strip()]
+        if branches:
+            print(f"  Available local branches: {', '.join(branches)}")
+    print(f"  (Press Enter to use the default branch: '{DEFAULT_BRANCH}')")
+    choice = input(f"  Branch to commit & push to [{DEFAULT_BRANCH}]: ").strip()
+    return choice or DEFAULT_BRANCH
+
+def ensure_on_branch(branch):
+    """Checks out the target branch, creating or tracking it if necessary."""
+    cur = current_branch()
+    if cur == branch:
+        print(f"  ✓ Already on branch '{branch}'.")
+        return True
+    print(f"  → Switching from '{cur or '?'}' to '{branch}'...")
+    code, out, err = run_cmd(f"git checkout {branch}")
+    if code == 0:
+        print(f"  ✓ Switched to branch '{branch}'.")
+        return True
+    # The branch may only exist on the remote — track it.
+    code, out, err = run_cmd(f"git checkout -b {branch} origin/{branch}")
+    if code == 0:
+        print(f"  ✓ Created and tracked local branch '{branch}' from origin.")
+        return True
+    # Otherwise create a brand-new local branch.
+    code, out, err = run_cmd(f"git checkout -b {branch}")
+    if code == 0:
+        print(f"  ✓ Created new local branch '{branch}'.")
+        return True
+    print(f"  ❌ Could not switch to '{branch}': {err or out}")
+    return False
+
 def main():
     print_banner()
 
@@ -82,18 +130,24 @@ def main():
     sync_critical_files()
 
     # 2. Clean pycache
-    print("\n[2/5] Cleaning bytecode cache...")
+    print("\n[2/6] Cleaning bytecode cache...")
     clean_pycache()
     print("  ✓ Bytecode cache clean.")
 
-    # 3. Check Git Status
-    print("\n[3/5] Inspecting working tree for changes...")
+    # 3. Select the branch to commit & push to
+    target_branch = ask_target_branch()
+    if not ensure_on_branch(target_branch):
+        input("\nPress Enter to exit...")
+        sys.exit(1)
+
+    # 4. Check Git Status
+    print("\n[4/6] Inspecting working tree for changes...")
     code, status_out, _ = run_cmd("git status --porcelain")
     
     if not status_out:
         print("  ✓ Working tree is completely clean. Nothing new to commit!")
-        # Check if ahead of remote
-        code, ahead_out, _ = run_cmd("git log @{u}..HEAD --oneline")
+        # Check if ahead of the selected remote branch
+        code, ahead_out, _ = run_cmd(f"git log origin/{target_branch}..HEAD --oneline")
         if not ahead_out:
             print("  ✓ Local branch is fully up to date with GitHub.")
             print("\n🎉 Everything is up to date!")
@@ -101,9 +155,9 @@ def main():
             return
 
         print(f"  ℹ️ Found unpushed local commit(s):\n    {ahead_out}")
-        push_now = input("\nPush unpushed commits to GitHub now? [Y/n]: ").strip().lower()
+        push_now = input(f"\nPush unpushed commits to '{target_branch}' on GitHub now? [Y/n]: ").strip().lower()
         if push_now in ("", "y", "yes"):
-            push_to_remote()
+            push_to_remote(target_branch)
         input("\nPress Enter to exit...")
         return
 
@@ -111,8 +165,8 @@ def main():
     for line in status_out.splitlines():
         print(f"    • {line}")
 
-    # 4. Prompt for Commit Message
-    print("\n[4/5] Preparing commit...")
+    # 5. Prompt for Commit Message
+    print("\n[5/6] Preparing commit...")
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     default_msg = f"sync: updates and improvements ({now_str})"
     print(f"  (Press Enter to use default message: '{default_msg}')")
@@ -130,27 +184,18 @@ def main():
 
     print("  ✓ Changes successfully committed!")
 
-    # 5. Push to GitHub
-    push_to_remote()
+    # 6. Push to GitHub
+    push_to_remote(target_branch)
 
-def push_to_remote():
-    print("\n[5/5] Pushing to GitHub (origin)...")
-    
-    # Push to master
-    print("  → Pushing to 'master' branch...")
-    code1, out1, err1 = run_cmd("git push origin master")
-    if code1 == 0:
-        print("  ✓ Successfully pushed to 'master' branch!")
+def push_to_remote(branch=DEFAULT_BRANCH):
+    branch = branch or DEFAULT_BRANCH
+    print(f"\n[6/6] Pushing '{branch}' to GitHub (origin)...")
+    code, out, err = run_cmd(f"git push -u origin {branch}")
+    if code == 0:
+        print(f"  ✓ Successfully pushed to '{branch}' branch!")
     else:
-        print(f"  ⚠️ Push to master warning/error: {err1 or out1}")
-
-    # Push to main
-    print("  → Syncing with 'main' branch...")
-    code2, out2, err2 = run_cmd("git push origin master:main")
-    if code2 == 0:
-        print("  ✓ Successfully synchronized and pushed to 'main' branch!")
-    else:
-        print(f"  ⚠️ Push to main warning/error: {err2 or out2}")
+        print(f"  ⚠️ Push to '{branch}' failed: {err or out}")
+        print(f"     If the remote is ahead, run:  git pull --rebase origin {branch}")
 
     print("\n" + "=" * 65)
     print("🎉 DEPLOYMENT COMPLETE — Code is safely committed and pushed!")
