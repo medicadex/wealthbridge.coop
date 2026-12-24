@@ -5057,7 +5057,9 @@ class EmailBroadcastRequest(BaseModel):
     audience: str = Field(default="ALL_MEMBERS", description="ALL_MEMBERS, EXCO, or MEMBER")
     member_id: Optional[int] = Field(default=None, description="Target member ID when audience=MEMBER")
     subject: str = Field(..., min_length=3, max_length=180)
-    message: str = Field(..., min_length=3, max_length=5000)
+    message: str = Field("", max_length=60000, description="Plain-text body (fallback / source for the rich-text composer)")
+    html: Optional[str] = Field(default=None, max_length=200000, description="Rich-text HTML body from the composer; sanitized server-side")
+    member_statuses: Optional[List[str]] = Field(default=None, description="Audience status filter for ALL_MEMBERS: ACTIVE, INACTIVE, or ALL")
 
 
 @app.get("/api/admin/email/settings")
@@ -5107,13 +5109,19 @@ def send_admin_email_broadcast(payload: EmailBroadcastRequest, user: Dict[str, A
     if not (user.get("is_executive") or user.get("is_admin_only")):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive access required.")
     from email_service import dispatch_custom_broadcast_email
+    message_plain = (payload.message or "").strip()
+    message_html = (payload.html or "").strip() or None
+    if not message_plain and not message_html:
+        raise HTTPException(status_code=400, detail="Please write a message before sending.")
     try:
         res = dispatch_custom_broadcast_email(
             db=db,
             audience=payload.audience,
             subject=payload.subject.strip(),
-            message=payload.message.strip(),
+            message=message_plain,
             member_id=payload.member_id,
+            html=message_html,
+            member_statuses=payload.member_statuses,
         )
         return res
     except ValueError as ve:

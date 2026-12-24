@@ -20,10 +20,12 @@ Official Contact: wealthbridge.coopsociety@gmail.com
 import html
 import logging
 import os
+import re
 import smtplib
 import socket
 import threading
 from email.message import EmailMessage
+from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional, Sequence
 
 import requests
@@ -80,7 +82,114 @@ def _resolve_ipv4(host: str, port: int) -> str:
     return host
 
 
-def _build_html_body(title: str, message: str, category: str = "SYSTEM", severity: str = "INFO", action_route: Optional[str] = None) -> str:
+_ALLOWED_EMAIL_TAGS = {
+    "p", "br", "b", "strong", "i", "em", "u", "s", "strike", "del", "ins",
+    "a", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6",
+    "blockquote", "hr", "div", "span", "img", "small", "sub", "sup",
+    "table", "thead", "tbody", "tfoot", "tr", "td", "th", "pre", "code",
+    "figure", "figcaption", "center",
+}
+_VOID_EMAIL_TAGS = {"br", "hr", "img"}
+_DROP_EMAIL_TAGS = {"script", "style", "iframe", "object", "embed", "form", "input",
+                    "button", "select", "textarea", "link", "meta", "svg", "math"}
+_ALLOWED_EMAIL_ATTRS: Dict[str, set] = {
+    "a": {"href", "title", "target", "rel", "style"},
+    "img": {"src", "alt", "title", "width", "height", "style"},
+    "table": {"style", "width", "cellpadding", "cellspacing", "border", "align"},
+    "td": {"colspan", "rowspan", "style", "align", "width"},
+    "th": {"colspan", "rowspan", "style", "align", "width"},
+    "p": {"style", "align"},
+    "span": {"style"},
+    "div": {"style", "align"},
+    "li": {"style"},
+    "ul": {"style"},
+    "ol": {"style"},
+    "h1": {"style", "align"},
+    "h2": {"style", "align"},
+    "h3": {"style", "align"},
+    "h4": {"style", "align"},
+    "blockquote": {"style"},
+}
+
+
+class _EmailHTMLSanitizer(HTMLParser):
+    """Whitelist sanitizer for executive-authored broadcast bodies.
+
+    Keeps ordinary rich text (bold/italic/lists/headings/tables/links/images)
+    and drops anything executable or embeddable so a stray paste can never
+    inject script, iframes or form controls into the delivered email."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: List[str] = []
+        self._blocked_depth = 0
+
+    def _is_drop(self, tag: str) -> bool:
+        return tag in _DROP_EMAIL_TAGS
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        tag = tag.lower()
+        if self._is_drop(tag):
+            self._blocked_depth += 1
+            return
+        if self._blocked_depth or tag not in _ALLOWED_EMAIL_TAGS:
+            return
+        allowed = _ALLOWED_EMAIL_ATTRS.get(tag, set())
+        clean = []
+        for key, value in attrs:
+            key = str(key).lower()
+            if key not in allowed or value is None:
+                continue
+            val = str(value).strip()
+            probe = val.lower().replace("\t", "").replace("\n", "").replace(" ", "")
+            if probe.startswith(("javascript:", "vbscript:", "data:text/html")):
+                continue
+            clean.append(f'{key}="{html.escape(val, quote=True)}"')
+        if tag == "img" and not any(c.startswith("style=") for c in clean):
+            clean.append('style="max-width:100%;height:auto;"')
+        suffix = (" " + " ".join(clean)) if clean else ""
+        if tag in _VOID_EMAIL_TAGS:
+            self.parts.append(f"<{tag}{suffix} />")
+        else:
+            self.parts.append(f"<{tag}{suffix}>")
+
+    def handle_startendtag(self, tag: str, attrs) -> None:
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if self._is_drop(tag):
+            if self._blocked_depth:
+                self._blocked_depth -= 1
+            return
+        if self._blocked_depth or tag not in _ALLOWED_EMAIL_TAGS or tag in _VOID_EMAIL_TAGS:
+            return
+        self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        if self._blocked_depth:
+            return
+        self.parts.append(html.escape(data))
+
+    def result(self) -> str:
+        return "".join(self.parts)
+
+
+def sanitize_email_html(raw: str) -> str:
+    """Sanitizes an executive-authored HTML body down to a safe rich-text subset."""
+    if not raw or not str(raw).strip():
+        return ""
+    parser = _EmailHTMLSanitizer()
+    try:
+        parser.feed(str(raw))
+        parser.close()
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning(f"[EMAIL] HTML sanitization failed, falling back to escaped text: {exc}")
+        return html.escape(str(raw)).replace("\n", "<br>")
+    return parser.result()
+
+
+def _build_html_body(title: str, message: str, category: str = "SYSTEM", severity: str = "INFO", action_route: Optional[str] = None, body_html: Optional[str] = None) -> str:
     badge_bg = "#0B192C"
     if str(severity).upper() in ("CRITICAL", "DANGER", "ERROR"):
         badge_bg = "#991B1B"
@@ -93,7 +202,10 @@ def _build_html_body(title: str, message: str, category: str = "SYSTEM", severit
     cta_url = f"{PORTAL_URL.rstrip('/')}/{route_hash}"
 
     safe_title = html.escape(str(title or "Cooperative Notification"))
-    safe_msg = html.escape(str(message or "")).replace("\n", "<br>")
+    if body_html and str(body_html).strip():
+        safe_msg = sanitize_email_html(body_html)
+    else:
+        safe_msg = html.escape(str(message or "")).replace("\n", "<br>")
     safe_cat = html.escape(str(category or "SYSTEM").replace("_", " ").upper())
 
     return f"""<!DOCTYPE html>
@@ -106,7 +218,7 @@ def _build_html_body(title: str, message: str, category: str = "SYSTEM", severit
     </div>
     <div style="padding:24px;">
       <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:{badge_bg};color:#ffffff;font-size:10px;font-weight:700;letter-spacing:0.6px;margin-bottom:14px;">{safe_cat}</span>
-      <p style="font-size:14px;line-height:1.6;color:#334155;margin:0 0 20px 0;">{safe_msg}</p>
+      <div style="font-size:14px;line-height:1.6;color:#334155;margin:0 0 20px 0;">{safe_msg}</div>
       <a href="{html.escape(cta_url)}" style="display:inline-block;padding:11px 18px;border-radius:10px;background:#0B192C;color:#FBBF24;text-decoration:none;font-size:13px;font-weight:700;">Open Wealthbridge Portal &rarr;</a>
     </div>
     <div style="padding:14px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;">
@@ -268,6 +380,7 @@ def _resolve_recipient_emails(
     recipient_id: Any = None,
     target_roles: Optional[List[str]] = None,
     exclude_member_id: Any = None,
+    member_statuses: Optional[Sequence[str]] = None,
 ) -> tuple[List[str], bool]:
     """Resolves email addresses strictly scoped by recipient_type (never leaking personal alerts)."""
     rtype = str(recipient_type or "MEMBER").upper()
@@ -341,9 +454,29 @@ def _resolve_recipient_emails(
 
     if rtype == "ALL_MEMBERS":
         ex_id = str(exclude_member_id) if exclude_member_id is not None else None
+        # member_statuses lets the executive pick the audience: ACTIVE (default),
+        # INACTIVE (every non-active record), ALL, or an explicit status subset.
+        status_filter = {str(s).strip().upper() for s in (member_statuses or []) if str(s).strip()}
+        inactive_mode = "INACTIVE" in status_filter
+        status_filter.discard("INACTIVE")
+        want_all = "ALL" in status_filter
+        exact = status_filter - {"ALL"}
+        if not status_filter and not inactive_mode and not want_all:
+            exact = {"ACTIVE"}  # no explicit audience -> default to active members only
+
+        def _match_status(raw_status: Any) -> bool:
+            s = str(raw_status or "").strip().upper() or "ACTIVE"
+            if inactive_mode:
+                if s == "ACTIVE":
+                    return False
+                return want_all or not exact or s in exact
+            if want_all:
+                return True
+            return s in exact
+
         if is_fs:
             for m in db.fs.list_collection("members", page_size=500):
-                if str(m.get("status") or "").upper() != "ACTIVE":
+                if not _match_status(m.get("status")):
                     continue
                 if ex_id and str(m.get("id", m.get("_doc_id"))) == ex_id:
                     continue
@@ -353,8 +486,10 @@ def _resolve_recipient_emails(
             conn = db.get_connection()
             cur = conn.cursor(dictionary=True)
             try:
-                cur.execute("SELECT id, email FROM members WHERE status = 'ACTIVE' AND email IS NOT NULL;")
+                cur.execute("SELECT id, email, status FROM members WHERE email IS NOT NULL;")
                 for row in cur.fetchall():
+                    if not _match_status(row.get("status")):
+                        continue
                     if ex_id and str(row["id"]) == ex_id:
                         continue
                     if row.get("email"):
@@ -955,18 +1090,34 @@ def dispatch_custom_broadcast_email(
     subject: str,
     message: str,
     member_id: Optional[int] = None,
+    html: Optional[str] = None,
+    member_statuses: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Dispatches a custom executive email broadcast to ALL_MEMBERS (BCC), EXCO, or a single MEMBER."""
+    """Dispatches a custom executive email broadcast to a member audience (BCC), EXCO, or a single MEMBER.
+
+    `html` (when supplied) is the rich-text body authored in the executive composer; it is
+    sanitized server-side and used as the email body, with `message` retained as the plain-text
+    fallback. `member_statuses` narrows the ALL_MEMBERS audience (ACTIVE / INACTIVE / ALL)."""
     if not EmailService.is_configured():
         raise ValueError("Email provider is not configured on the server.")
     aud = str(audience or "ALL_MEMBERS").strip().upper()
     rtype = "MEMBER" if aud == "MEMBER" else ("EXCO" if aud in ("EXCO", "ALL_ADMIN", "OFFICER") else "ALL_MEMBERS")
-    recipients, use_bcc = _resolve_recipient_emails(db=db, recipient_type=rtype, recipient_id=member_id)
+    recipients, use_bcc = _resolve_recipient_emails(
+        db=db, recipient_type=rtype, recipient_id=member_id, member_statuses=member_statuses,
+    )
     if not recipients:
         raise ValueError("No valid recipient email addresses found for the selected audience.")
-    html_body = _build_html_body(title=subject, message=message, category="ANNOUNCEMENT", severity="INFO", action_route="dashboard")
+    html_body = _build_html_body(
+        title=subject, message=message, category="ANNOUNCEMENT", severity="INFO",
+        action_route="dashboard", body_html=html,
+    )
+    # Plain-text fallback: prefer the caller's text, else strip the rich body to readable text.
+    plain_message = str(message or "").strip()
+    if not plain_message and html:
+        plain_message = re.sub(r"<[^>]+>", " ", str(html))
+        plain_message = re.sub(r"\s+", " ", html.unescape(plain_message)).strip()
     clean_subj = subject if subject.startswith("[Wealthbridge]") else f"[Wealthbridge] {subject}"
-    text_body = f"{subject}\n\n{message}\n\nPortal: {PORTAL_URL}\nSupport: {OFFICIAL_EMAIL}"
+    text_body = f"{subject}\n\n{plain_message}\n\nPortal: {PORTAL_URL}\nSupport: {OFFICIAL_EMAIL}"
     batch_size = 45 if use_bcc else 10
     sent_batches = 0
     for i in range(0, len(recipients), batch_size):

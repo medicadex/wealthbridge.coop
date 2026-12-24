@@ -3482,20 +3482,189 @@ function toggleBroadcastMemberInput() {
 }
 window.toggleBroadcastMemberInput = toggleBroadcastMemberInput;
 
+// ---------------------------------------------------------------------------
+// Rich-text email broadcast composer (formatting, links, image attachments)
+// ---------------------------------------------------------------------------
+var _broadcastSavedRange = null;
+
+function _broadcastEditor() {
+  return document.getElementById("email-broadcast-editor");
+}
+
+function saveBroadcastSelection() {
+  const ed = _broadcastEditor();
+  if (!ed) return;
+  const sel = window.getSelection();
+  if (sel && sel.rangeCount > 0 && ed.contains(sel.anchorNode)) {
+    _broadcastSavedRange = sel.getRangeAt(0).cloneRange();
+  }
+}
+window.saveBroadcastSelection = saveBroadcastSelection;
+
+function restoreBroadcastSelection() {
+  const ed = _broadcastEditor();
+  if (!ed) return;
+  ed.focus();
+  const sel = window.getSelection();
+  if (sel && _broadcastSavedRange && ed.contains(_broadcastSavedRange.startContainer)) {
+    sel.removeAllRanges();
+    sel.addRange(_broadcastSavedRange);
+  } else if (sel) {
+    const range = document.createRange();
+    range.selectNodeContents(ed);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+}
+window.restoreBroadcastSelection = restoreBroadcastSelection;
+
+function execBroadcastCmd(cmd, value) {
+  const ed = _broadcastEditor();
+  if (!ed) return;
+  ed.focus();
+  restoreBroadcastSelection();
+  try { document.execCommand(cmd, false, value || null); } catch (_) {}
+  saveBroadcastSelection();
+}
+window.execBroadcastCmd = execBroadcastCmd;
+
+function execBroadcastBlock(value) {
+  if (!value) return;
+  execBroadcastCmd("formatBlock", value.startsWith("<") ? value : `<${value}>`);
+}
+window.execBroadcastBlock = execBroadcastBlock;
+
+function insertBroadcastLink() {
+  const ed = _broadcastEditor();
+  if (!ed) return;
+  const url = prompt("Enter the link URL (https://...):", "https://");
+  if (url === null) return;
+  const clean = url.trim();
+  if (!clean || clean === "https://" || clean === "http://") return;
+  ed.focus();
+  restoreBroadcastSelection();
+  const sel = window.getSelection();
+  const hasSelection = sel && sel.rangeCount > 0 && !sel.getRangeAt(0).collapsed && ed.contains(sel.anchorNode);
+  if (hasSelection) {
+    try { document.execCommand("createLink", false, clean); } catch (_) {}
+  } else {
+    const safe = escapeHTML(clean);
+    try { document.execCommand("insertHTML", false, `<a href="${safe}" target="_blank" rel="noopener noreferrer">${safe}</a>`); } catch (_) {}
+  }
+  saveBroadcastSelection();
+}
+window.insertBroadcastLink = insertBroadcastLink;
+
+function triggerBroadcastImageUpload() {
+  saveBroadcastSelection();
+  const input = document.getElementById("email-broadcast-image-input");
+  if (input) input.click();
+}
+window.triggerBroadcastImageUpload = triggerBroadcastImageUpload;
+
+function _insertBroadcastImage(src, alt) {
+  const ed = _broadcastEditor();
+  if (!ed) return;
+  const safeSrc = escapeHTML(src);
+  const safeAlt = escapeHTML(alt || "image");
+  ed.focus();
+  restoreBroadcastSelection();
+  try {
+    document.execCommand("insertHTML", false, `<img src="${safeSrc}" alt="${safeAlt}" style="max-width:100%;height:auto;border-radius:8px;" />`);
+  } catch (_) {}
+  saveBroadcastSelection();
+}
+
+async function handleBroadcastImageUpload(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  if (!file.type || !file.type.startsWith("image/")) {
+    alert("Please choose an image file (PNG, JPG or WEBP).");
+    input.value = "";
+    return;
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    alert("Image is too large. Please use an image under 8 MB.");
+    input.value = "";
+    return;
+  }
+  const ed = _broadcastEditor();
+  if (ed) {
+    ed.focus();
+    restoreBroadcastSelection();
+    try { document.execCommand("insertHTML", false, '<span id="broadcast-img-uploading" style="color:#94a3b8;">⏳ Uploading image…</span>'); } catch (_) {}
+  }
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch(`${API_BASE_URL}/upload`, { method: "POST", headers: { ...getAuthHeaders() }, body: fd });
+    const data = await res.json().catch(() => ({}));
+    const marker = document.getElementById("broadcast-img-uploading");
+    if (marker) marker.remove();
+    if (!res.ok || !data.file_url) {
+      alert(`⚠️ ${formatApiErrorMessage(data.detail, "Image upload failed.")}`);
+      input.value = "";
+      return;
+    }
+    const absolute = String(data.file_url).startsWith("http") ? data.file_url : (window.location.origin + data.file_url);
+    _insertBroadcastImage(absolute, file.name);
+  } catch (err) {
+    const marker = document.getElementById("broadcast-img-uploading");
+    if (marker) marker.remove();
+    alert("⚠️ Network error while uploading the image.");
+  } finally {
+    input.value = "";
+  }
+}
+window.handleBroadcastImageUpload = handleBroadcastImageUpload;
+
+function insertBroadcastImageUrl() {
+  const url = prompt("Paste the image URL (https://...):", "https://");
+  if (url === null) return;
+  const clean = url.trim();
+  if (!clean || clean === "https://" || clean === "http://") return;
+  _insertBroadcastImage(clean, "image");
+}
+window.insertBroadcastImageUrl = insertBroadcastImageUrl;
+
+function _broadcastEditorIsEmpty() {
+  const ed = _broadcastEditor();
+  if (!ed) return true;
+  if (ed.querySelector("img")) return false;
+  const text = (ed.innerText || "").replace(/\u00a0/g, " ").trim();
+  const html = (ed.innerHTML || "").replace(/<br\s*\/?>/gi, "").replace(/&nbsp;/gi, "").trim();
+  return !text && !html;
+}
+
 async function sendAdminEmailBroadcast() {
-  const aud = document.getElementById("email-broadcast-audience")?.value || "ALL_MEMBERS";
+  const aud = document.getElementById("email-broadcast-audience")?.value || "ACTIVE_MEMBERS";
   const midRaw = document.getElementById("email-broadcast-member-id")?.value;
   const subject = document.getElementById("email-broadcast-subject")?.value.trim() || "";
-  const message = document.getElementById("email-broadcast-message")?.value.trim() || "";
-  if (!subject || !message) {
-    alert("Please enter both a Subject and Message.");
+  const ed = _broadcastEditor();
+  const html = (ed?.innerHTML || "").trim();
+  const plain = (ed?.innerText || "").replace(/\u00a0/g, " ").trim();
+  if (!subject) {
+    alert("Please enter a Subject.");
+    return;
+  }
+  if (_broadcastEditorIsEmpty()) {
+    alert("Please write a Message.");
     return;
   }
   if (aud === "MEMBER" && !midRaw) {
     alert("Please enter the target Member ID.");
     return;
   }
-  if (!confirm(`Send this email announcement to ${aud === 'ALL_MEMBERS' ? 'ALL ACTIVE MEMBERS' : aud}?`)) return;
+  const audMap = {
+    ACTIVE_MEMBERS: { audience: "ALL_MEMBERS", member_statuses: ["ACTIVE"], label: "ACTIVE MEMBERS" },
+    INACTIVE_MEMBERS: { audience: "ALL_MEMBERS", member_statuses: ["INACTIVE"], label: "INACTIVE MEMBERS" },
+    ALL_MEMBERS: { audience: "ALL_MEMBERS", member_statuses: ["ALL"], label: "ALL MEMBERS" },
+    EXCO: { audience: "EXCO", member_statuses: null, label: "EXECUTIVE OFFICERS" },
+    MEMBER: { audience: "MEMBER", member_statuses: null, label: "the selected member" }
+  };
+  const sel = audMap[aud] || audMap.ACTIVE_MEMBERS;
+  if (!confirm(`Send this email announcement to ${sel.label}?`)) return;
   const btn = document.getElementById("btn-admin-email-broadcast");
   if (btn) { btn.disabled = true; btn.textContent = "⏳ Sending..."; }
   try {
@@ -3503,17 +3672,20 @@ async function sendAdminEmailBroadcast() {
       method: "POST",
       headers: { "Content-Type": "application/json", ...getAuthHeaders() },
       body: JSON.stringify({
-        audience: aud,
-        member_id: aud === "MEMBER" ? parseInt(midRaw, 10) : null,
+        audience: sel.audience,
+        member_id: sel.audience === "MEMBER" ? parseInt(midRaw, 10) : null,
         subject,
-        message
+        message: plain,
+        html,
+        member_statuses: sel.member_statuses
       })
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok) {
       alert(`✅ Announcement email sent to ${data.recipient_count || 1} recipient(s)!`);
       document.getElementById("email-broadcast-subject").value = "";
-      document.getElementById("email-broadcast-message").value = "";
+      if (ed) ed.innerHTML = "";
+      _broadcastSavedRange = null;
     } else {
       alert(`⚠️ ${formatApiErrorMessage(data.detail, "Broadcast failed.")}`);
     }

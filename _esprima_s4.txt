@@ -1,0 +1,4 @@
+block lines: start=5321 end=5815
+block chars: 26299
+SYNTAX OK
+function defs (approx): 14

@@ -1,0 +1,109 @@
+HOST=127.0.0.1 DB=wealthbridge_sandbox
+
+== marketplace_* tables present ==
+  marketplace_merchants
+  marketplace_product_categories
+  marketplace_product_reviews
+  marketplace_products
+  marketplace_store_categories
+  marketplace_store_status_history
+
+== columns of marketplace_merchants ==
+  id | integer(32,0) | null=NO | def=nextval('marketplace_merchants_id_seq'::regclass)
+  member_id | integer(32,0) | null=NO | def=None
+  business_trading_name | character varying(None,None) | null=NO | def=None
+  category | character varying(None,None) | null=NO | def=None
+  status | text(None,None) | null=YES | def='PENDING_APPROVAL'::text
+  registered_at | timestamp with time zone(None,None) | null=YES | def=CURRENT_TIMESTAMP
+  store_description | text(None,None) | null=YES | def=None
+  logo_url | text(None,None) | null=YES | def=None
+  contact_phone | character varying(None,None) | null=YES | def=None
+  contact_email | character varying(None,None) | null=YES | def=None
+  store_location | character varying(None,None) | null=YES | def=None
+  approved_by | integer(32,0) | null=YES | def=None
+  approved_at | timestamp with time zone(None,None) | null=YES | def=None
+  approval_note | text(None,None) | null=YES | def=None
+  updated_at | timestamp with time zone(None,None) | null=YES | def=CURRENT_TIMESTAMP
+
+== columns of marketplace_products ==
+  id | integer(32,0) | null=NO | def=nextval('marketplace_products_id_seq'::regclass)
+  merchant_id | integer(32,0) | null=NO | def=None
+  product_title | character varying(None,None) | null=NO | def=None
+  description | text(None,None) | null=YES | def=None
+  price | numeric(15,2) | null=NO | def=None
+  is_financing_eligible | boolean(None,None) | null=YES | def=true
+  stock_quantity | integer(32,0) | null=YES | def=0
+  is_active | boolean(None,None) | null=YES | def=true
+  created_at | timestamp with time zone(None,None) | null=YES | def=CURRENT_TIMESTAMP
+  category_id | integer(32,0) | null=YES | def=None
+  subcategory | character varying(None,None) | null=YES | def=None
+  listing_type | character varying(None,None) | null=YES | def=None
+  unit_of_measure | character varying(None,None) | null=YES | def=None
+  condition | character varying(None,None) | null=YES | def=None
+  image_urls | jsonb(None,None) | null=NO | def='[]'::jsonb
+  delivery_info | text(None,None) | null=YES | def=None
+  estimated_delivery_days | integer(32,0) | null=YES | def=None
+  variations | jsonb(None,None) | null=NO | def='[]'::jsonb
+  listing_status | text(None,None) | null=NO | def='DRAFT'::text
+  published_at | timestamp with time zone(None,None) | null=YES | def=None
+  updated_at | timestamp with time zone(None,None) | null=YES | def=CURRENT_TIMESTAMP
+
+== columns of members ==
+  id | integer(32,0) | null=NO | def=nextval('members_id_seq'::regclass)
+  member_code | character varying(None,None) | null=NO | def=None
+  first_name | character varying(None,None) | null=NO | def=None
+  last_name | character varying(None,None) | null=NO | def=None
+  other_names | character varying(None,None) | null=YES | def=None
+  email | character varying(None,None) | null=NO | def=None
+  password_hash | character varying(None,None) | null=YES | def=None
+  phone | character varying(None,None) | null=NO | def=None
+  gender | text(None,None) | null=NO | def=None
+  marital_status | text(None,None) | null=YES | def='SINGLE'::text
+  date_of_birth | date(None,None) | null=YES | def=None
+  residential_address | text(None,None) | null=NO | def=None
+  identification_type | text(None,None) | null=NO | def=None
+  identification_number | character varying(None,None) | null=NO | def=None
+  passport_photo | text(None,None) | null=YES | def=None
+  employment_status | text(None,None) | null=NO | def=None
+  employer_or_business_name | character varying(None,None) | null=YES | def=None
+  bank_name | character varying(None,None) | null=YES | def=None
+  bank_account_number | character varying(None,None) | null=YES | def=None
+  bank_account_name | character varying(None,None) | null=YES | def=None
+  bvn | character varying(None,None) | null=YES | def=None
+  monthly_income_verified | numeric(15,2) | null=YES | def=0.00
+  contribution_tier | text(None,None) | null=YES | def='STANDARD'::text
+  dividend_payout_preference | text(None,None) | null=YES | def='SAVINGS_CREDIT'::text
+  kyc_completion_percent | integer(32,0) | null=YES | def=20
+  pending_email | character varying(None,None) | null=YES | def=None
+  pending_phone | character varying(None,None) | null=YES | def=None
+  pending_address | text(None,None) | null=YES | def=None
+  contact_change_status | text(None,None) | null=YES | def='NONE'::text
+  contact_change_requested_at | timestamp with time zone(None,None) | null=YES | def=None
+  contact_change_reviewed_by | integer(32,0) | null=YES | def=None
+  contact_change_reviewed_at | timestamp with time zone(None,None) | null=YES | def=None
+  status | text(None,None) | null=NO | def='PENDING_KYC'::text
+  admission_date | date(None,None) | null=YES | def=None
+  exit_date | date(None,None) | null=YES | def=None
+  last_login | timestamp with time zone(None,None) | null=YES | def=None
+  created_at | timestamp with time zone(None,None) | null=YES | def=CURRENT_TIMESTAMP
+  updated_at | timestamp with time zone(None,None) | null=YES | def=CURRENT_TIMESTAMP
+  paystack_customer_code | character varying(None,None) | null=YES | def=None
+  paystack_dva_account_number | character varying(None,None) | null=YES | def=None
+  paystack_dva_bank_name | character varying(None,None) | null=YES | def=None
+  paystack_dva_account_name | character varying(None,None) | null=YES | def=None
+  paystack_auth_code | character varying(None,None) | null=YES | def=None
+  must_change_password | boolean(None,None) | null=YES | def=true
+  registration_fee_paid | boolean(None,None) | null=YES | def=false
+  registration_payment_method | character varying(None,None) | null=YES | def=None
+  registration_receipt_url | text(None,None) | null=YES | def=None
+  registration_receipt_filename | character varying(None,None) | null=YES | def=None
+  registration_payment_reference | character varying(None,None) | null=YES | def=None
+  registration_paid_at | timestamp without time zone(None,None) | null=YES | def=None
+  registration_verified_by | integer(32,0) | null=YES | def=None
+  registration_verification_status | character varying(None,None) | null=YES | def='UNPAID'::character varying
+  preferred_monthly_savings | numeric(15,2) | null=YES | def=NULL::numeric
+
+== sample product price type check ==
+
+== members sample columns ==
+  id, member_code, first_name, last_name, other_names, email, password_hash, phone, gender, marital_status, date_of_birth, residential_address, identification_type, identification_number, passport_photo, employment_status, employer_or_business_name, bank_name, bank_account_number, bank_account_name, bvn, monthly_income_verified, contribution_tier, dividend_payout_preference, kyc_completion_percent, pending_email, pending_phone, pending_address, contact_change_status, contact_change_requested_at, contact_change_reviewed_by, contact_change_reviewed_at, status, admission_date, exit_date, last_login, created_at, updated_at, paystack_customer_code, paystack_dva_account_number, paystack_dva_bank_name, paystack_dva_account_name, paystack_auth_code, must_change_password, registration_fee_paid, registration_payment_method, registration_receipt_url, registration_receipt_filename, registration_payment_reference, registration_paid_at, registration_verified_by, registration_verification_status, preferred_monthly_savings

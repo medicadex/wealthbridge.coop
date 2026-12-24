@@ -1,0 +1,14 @@
+HOST=127.0.0.1 DB=wealthbridge_sandbox
+== marketplace_* tables ==
+  marketplace_merchants
+  marketplace_order_items
+  marketplace_order_status_history
+  marketplace_orders
+  marketplace_payments
+  marketplace_product_categories
+  marketplace_product_reviews
+  marketplace_products
+  marketplace_purchase_financing
+  marketplace_store_categories
+  marketplace_store_status_history
+stage4 tables present: 5/5

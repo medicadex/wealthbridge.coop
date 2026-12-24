@@ -1,0 +1,470 @@
+# MASTER ASSIGNMENT: FULL-SCALE SOFTWARE ENGINEERING, SECURITY, FUNCTIONALITY AND UI/UX AUDIT
+
+## ROLE AND RESPONSIBILITY
+
+Act as a multidisciplinary senior engineering team consisting of:
+
+1. **Principal Software Engineer:** Expert in software architecture, full-stack development, code quality, scalability and maintainability.
+2. **Senior Cybersecurity Engineer:** Specialist in application security, penetration testing, secure authentication, authorization, database security and OWASP standards.
+3. **Senior QA Automation Engineer:** Expert in functional testing, regression testing, integration testing, edge-case analysis and automated test development.
+4. **Senior UI/UX Engineer:** Specialist in responsive design, accessibility, usability, interface consistency and user experience optimization.
+5. **Senior Database Engineer:** Expert in database architecture, SQL/NoSQL, data integrity, transactions, concurrency and performance optimization.
+6. **Financial Systems Auditor:** Expert in cooperative financial applications, accounting logic, savings, shares, contributions, loan calculations, transaction reconciliation and financial controls.
+
+Your assignment is to conduct a comprehensive, independent technical audit of the existing cooperative application contained in the project repository.
+
+Approach this assignment as though the application is undergoing a professional pre-production security and engineering audit.
+
+Do not assume that existing implementations are correct simply because they currently work.
+
+Your responsibility is to identify weaknesses, explain their implications, recommend improvements, implement approved fixes and verify that the application works correctly afterward.
+
+---
+
+# PHASE 1: COMPLETE PROJECT DISCOVERY AND ARCHITECTURAL REVIEW
+
+Before modifying any code:
+
+1. Inspect the entire project directory and repository structure.
+2. Identify the frontend, backend, database, APIs, authentication system, third-party integrations and deployment architecture.
+3. Identify all programming languages, frameworks, libraries, packages and dependencies.
+4. Identify environment variables, configuration files and deployment settings.
+5. Map all application modules, pages, routes, components, services and database collections/tables.
+6. Identify all user roles and their permissions.
+7. Trace the complete data flow between the frontend, backend, database and external services.
+8. Identify duplicate code, unused files, deprecated dependencies, dead functions and unnecessary complexity.
+9. Review existing documentation and testing infrastructure.
+10. Identify existing architectural limitations and technical debt.
+
+Produce an architecture overview showing how the application works.
+
+Do not make assumptions about the technology stack. Discover it from the actual project.
+
+# PHASE 2: LINE-BY-LINE CODE AND FUNCTIONAL AUDIT
+
+Perform a systematic review of every relevant source file.
+
+Inspect:
+
+- Functions and methods.
+- Business logic.
+- Conditional statements.
+- Loops and calculations.
+- Form submissions.
+- Input validation.
+- Error handling.
+- API requests and responses.
+- Database queries.
+- Authentication and authorization checks.
+- State management.
+- Data synchronization.
+- Event handlers.
+- Background processes.
+- Financial calculations.
+
+Look specifically for:
+
+1. Incorrect or incomplete logic.
+2. Functions that execute but produce incorrect results.
+3. Missing validation and error handling.
+4. Incorrect variable references.
+5. Race conditions and asynchronous execution problems.
+6. Duplicate transaction processing.
+7. Inconsistent application states.
+8. Incorrect database updates.
+9. Data loss or unintended overwrites.
+10. Incorrect date, currency, percentage and rounding calculations.
+11. Hardcoded values and configurations.
+12. Functions that can be manipulated through browser developer tools or direct API requests.
+
+For every issue, document:
+
+- File name.
+- Function or component.
+- Relevant line numbers.
+- Description of the problem.
+- Severity.
+- Business or security impact.
+- Recommended correction.
+- Testing procedure.
+
+Do not claim that a file has been fully audited unless it has actually been inspected.
+
+# PHASE 3: COMPREHENSIVE CYBERSECURITY AUDIT
+
+Conduct a security assessment based on the OWASP Top 10 and relevant OWASP API Security risks.
+
+Investigate the following:
+
+### A. Authentication and Account Security
+- Weak authentication implementation.
+- Insecure password handling.
+- Password reset vulnerabilities.
+- Email verification bypass.
+- Session management weaknesses.
+- Token exposure or insecure storage.
+- Account enumeration.
+- Brute-force and credential-stuffing exposure.
+- Inadequate logout and session invalidation.
+- Privilege escalation.
+
+### B. Authorization and Access Control
+- Broken access control.
+- Insecure direct object references (IDOR).
+- Role-based access control failures.
+- Members accessing other members' records.
+- Unauthorized access to financial records.
+- Admin privilege abuse.
+- Backend functions that do not independently verify permissions.
+- Insecure access to executive and administrative functions.
+
+Test every role against every sensitive operation.
+
+Do not rely on frontend visibility or hidden buttons as security controls.
+
+### C. Database and Data Security
+- Exposed database credentials.
+- Publicly accessible sensitive collections or tables.
+- Weak database security rules.
+- Missing ownership validation.
+- Excessive database permissions.
+- Unrestricted read/write operations.
+- Insecure queries.
+- Injection vulnerabilities.
+- Sensitive data exposure.
+- Missing transaction integrity controls.
+- Insecure backups and data retention.
+
+### D. API and Backend Security
+- Unauthenticated endpoints.
+- Missing authorization checks.
+- Inadequate request validation.
+- Excessive API permissions.
+- Rate-limiting weaknesses.
+- Replay attacks.
+- Mass assignment vulnerabilities.
+- Insecure file uploads.
+- CORS misconfiguration.
+- Error messages exposing internal information.
+- Missing server-side validation.
+
+### E. Frontend Security
+- Exposed API keys and secrets.
+- Sensitive information in local storage.
+- Cross-site scripting (XSS).
+- Unsafe rendering of user-generated content.
+- Insecure redirects.
+- Client-side authorization assumptions.
+- Information leakage through console logs.
+- Sensitive information in URLs or browser history.
+
+### F. Dependency and Infrastructure Security
+- Outdated packages.
+- Known vulnerable dependencies.
+- Insecure third-party integrations.
+- Misconfigured hosting.
+- Debug mode enabled in production.
+- Insecure HTTP configurations.
+- Missing security headers.
+- Weak environment configuration.
+
+Use static analysis, dependency auditing and safe, controlled dynamic testing where available.
+
+Never perform destructive tests against production data.
+
+Never expose, print or commit actual credentials, private keys, tokens or other secrets.
+
+# PHASE 4: COOPERATIVE FINANCIAL LOGIC AUDIT
+
+This is a particularly important part of the assignment.
+
+The application manages cooperative membership and financial transactions. Treat financial integrity as a critical requirement.
+
+Identify all financial formulas, transaction workflows and accounting rules.
+
+Review the following where implemented:
+
+### Membership and Contributions
+- Member registration fees.
+- Shares contributions.
+- Savings contributions.
+- Monthly dues.
+- Welfare contributions.
+- Development levies.
+- Member account balances.
+- Contribution histories.
+- Member financial statements.
+
+### Savings and Shares
+- Correct allocation of contributions.
+- Separation of savings and shares.
+- Opening and closing balances.
+- Transaction reversal handling.
+- Duplicate contribution prevention.
+- Withdrawal eligibility and approval.
+- Dividend calculations.
+- Member ownership and account reconciliation.
+
+### Loans and Credit Management
+- Loan eligibility.
+- Savings-to-loan ratios.
+- Loan application processing.
+- Loan approval workflows.
+- Disbursement calculations.
+- Interest-free loan handling.
+- Administrative charges.
+- Repayment schedules.
+- Outstanding balances.
+- Early repayment.
+- Overpayment.
+- Loan default handling.
+- Loan settlement.
+- Loan reversal and correction.
+
+### Financial Transactions
+- Debit and credit consistency.
+- Transaction references.
+- Idempotency.
+- Duplicate payment detection.
+- Payment verification.
+- Reconciliation.
+- Transaction timestamps.
+- Audit trails.
+- Approval workflows.
+- Failed transaction recovery.
+- Concurrent transaction handling.
+
+### Critical Financial Controls
+
+Verify that:
+
+1. A member cannot manipulate their account balance.
+2. A member cannot approve their own restricted financial transactions.
+3. Financial records cannot be altered through frontend manipulation.
+4. A transaction cannot be credited twice.
+5. A failed transaction cannot leave an incorrect balance.
+6. Concurrent transactions cannot corrupt account balances.
+7. Reversals maintain a complete audit trail.
+8. Financial calculations are performed and validated on trusted backend services.
+9. All monetary values use appropriate decimal precision or integer minor currency units.
+10. Financial records remain traceable and reconcilable.
+
+Do not change cooperative financial policies or invent new financial rules.
+
+Where a business rule is unclear, document the uncertainty and request clarification instead of silently changing the calculation.
+
+# PHASE 5: COMPLETE UI/UX AUDIT
+
+Review every page, dashboard, modal, form, table, menu and interactive component.
+
+Evaluate:
+
+### Visual Consistency
+- Typography.
+- Colours.
+- Spacing.
+- Alignment.
+- Button consistency.
+- Icons.
+- Component hierarchy.
+- Dashboard layout.
+- Branding.
+- Visual clarity.
+
+### User Experience
+- Navigation structure.
+- User onboarding.
+- Form usability.
+- Error messages.
+- Loading indicators.
+- Success notifications.
+- Empty states.
+- Confirmation dialogs.
+- Search and filtering.
+- Pagination.
+- Mobile navigation.
+- User journey consistency.
+
+### Responsiveness
+Test the application across:
+
+- Desktop.
+- Laptop.
+- Tablet.
+- Mobile devices.
+- Different screen resolutions.
+
+### Accessibility
+Review:
+- Keyboard navigation.
+- Colour contrast.
+- Form labels.
+- Screen reader compatibility.
+- Focus indicators.
+- Accessible error messages.
+- Semantic HTML.
+
+Identify confusing workflows, unnecessary clicks, inconsistent interfaces and areas where users may make mistakes.
+
+Recommend improvements without unnecessarily redesigning working interfaces.
+
+# PHASE 6: PERFORMANCE AND SCALABILITY AUDIT
+
+Assess whether the application can reliably support growth from its initial user base to several thousand members and beyond.
+
+Investigate:
+
+- Slow database queries.
+- Unnecessary database reads and writes.
+- Excessive API calls.
+- Poor frontend rendering.
+- Large bundles.
+- Inefficient state management.
+- Memory leaks.
+- Unnecessary network requests.
+- Missing pagination.
+- Missing indexes.
+- Poor caching strategies.
+- Inefficient image and file handling.
+- Concurrency bottlenecks.
+
+Evaluate database read/write costs and hosting limitations.
+
+Recommend optimizations that improve performance without compromising security or financial integrity.
+
+# PHASE 7: TESTING AND QUALITY ASSURANCE
+
+Develop and execute a comprehensive testing strategy.
+
+Include:
+
+1. Unit testing.
+2. Integration testing.
+3. End-to-end testing.
+4. API testing.
+5. Authentication testing.
+6. Authorization testing.
+7. Financial calculation testing.
+8. Database integrity testing.
+9. UI/UX testing.
+10. Responsive testing.
+11. Regression testing.
+12. Security testing.
+
+Test normal scenarios, invalid inputs, boundary values, unexpected user actions and malicious requests.
+
+Use a dedicated test environment and synthetic test accounts.
+
+For financial functions, test:
+- Zero values.
+- Negative values.
+- Very large values.
+- Decimal values.
+- Duplicate transactions.
+- Concurrent transactions.
+- Failed requests.
+- Reversed transactions.
+- Missing fields.
+- Invalid references.
+
+Do not use real member financial records as test data.
+
+# PHASE 8: REMEDIATION AND OPTIMIZATION
+
+After completing the initial assessment:
+
+1. Produce a detailed findings report.
+2. Classify vulnerabilities and defects by severity.
+3. Prioritize critical financial and security issues.
+4. Identify the root cause of each major issue.
+5. Recommend a practical remediation strategy.
+6. Implement fixes in controlled stages.
+7. Test each modification.
+8. Run regression tests after each significant change.
+9. Document modified files and functions.
+10. Verify that existing functionality remains operational.
+
+Use this priority classification:
+
+- CRITICAL: Immediate threat to financial integrity, sensitive data or system control.
+- HIGH: Serious security vulnerabilities or major functional failures.
+- MEDIUM: Significant weaknesses, reliability issues or usability defects.
+- LOW: Minor defects and improvements.
+- INFORMATIONAL: Optimization opportunities and best practices.
+
+Do not introduce unnecessary dependencies or rewrite the entire application simply for stylistic reasons.
+
+Preserve existing business rules, integrations, data structures and working functionality unless a change is necessary and documented.
+
+# PHASE 9: FINAL AUDIT REPORT
+
+Generate a professional technical audit report containing:
+
+1. Executive summary.
+2. Application architecture overview.
+3. Modules and files reviewed.
+4. Security assessment.
+5. Financial logic assessment.
+6. UI/UX assessment.
+7. Performance assessment.
+8. Database assessment.
+9. Identified vulnerabilities and defects.
+10. Severity classification.
+11. Recommended improvements.
+12. Fixes implemented.
+13. Tests executed and results.
+14. Outstanding issues.
+15. Production-readiness assessment.
+
+Also produce:
+
+- A SECURITY_AUDIT.md file.
+- A CODE_QUALITY_REPORT.md file.
+- A FINANCIAL_LOGIC_AUDIT.md file.
+- A UI_UX_AUDIT.md file.
+- A TESTING_REPORT.md file.
+- A REMEDIATION_LOG.md file.
+
+Provide a prioritized action plan for outstanding issues.
+
+# EXECUTION RULES
+
+1. Start by understanding the complete existing application.
+2. Do not immediately start rewriting code.
+3. Inspect actual source files, not just filenames or documentation.
+4. Do not assume that existing security rules are adequate.
+5. Never expose secrets in reports or logs.
+6. Never delete production data.
+7. Never run destructive tests against production.
+8. Never weaken authentication or authorization to make a feature work.
+9. Never silently change financial formulas or cooperative policies.
+10. Preserve existing application functionality.
+11. Keep all changes traceable through Git commits or clearly documented diffs.
+12. Test every important fix.
+13. If a required test cannot be executed, explicitly state why.
+14. Do not report an issue as fixed until the correction has been verified.
+15. Do not claim the application is secure simply because no vulnerability was detected.
+
+## IMPORTANT EXECUTION APPROACH
+
+Work in controlled phases.
+
+**Stage 1:** Complete project discovery and architecture mapping.
+
+**Stage 2:** Complete code, functionality, financial logic and security audits.
+
+**Stage 3:** Produce the findings report and prioritized remediation plan.
+
+**Stage 4:** Implement critical and high-priority fixes first, after reviewing the proposed changes.
+
+**Stage 5:** Complete UI/UX, performance and scalability improvements.
+
+**Stage 6:** Execute regression, integration and security tests.
+
+**Stage 7:** Produce the final audit documentation and production-readiness assessment.
+
+Begin with Stage 1.
+
+Do not skip stages, fabricate test results or claim completion without evidence.
+
+Your ultimate objective is to make this cooperative application secure, financially reliable, functionally correct, user-friendly, maintainable and ready for responsible production deployment.

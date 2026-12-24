@@ -1,0 +1,1019 @@
+# PROJECT: WEALTHBRIDGE MARKETPLACE
+## Development Specification for Antigravity / Trae
+
+### 1. PROJECT OVERVIEW
+
+Develop a comprehensive Marketplace module for the existing WEALTHBRIDGE cooperative application.
+
+The Marketplace will operate as a separate application window/interface within the existing Wealthbridge ecosystem. It must have its own dashboard, navigation, product catalogue, shopping experience, store management, purchase management and external voucher purchase functionality.
+
+However, it must remain integrated with the existing Wealthbridge platform, particularly:
+
+- Member authentication and profiles.
+- Member account and savings records.
+- Loan application and approval platform.
+- Cooperative financial ledger.
+- Member notifications.
+- Administrative dashboard.
+- SureGift API for external marketplace voucher generation.
+
+Do not build an isolated application with a separate member registration system.
+
+Existing members must be able to access the Marketplace using their existing Wealthbridge credentials.
+
+### 2. MARKETPLACE ACCESS AND NAVIGATION
+
+Provide two access methods:
+
+**A. Marketplace shortcut**
+
+- Add a Marketplace shortcut to the existing Wealthbridge dashboard.
+- Provide a configurable keyboard shortcut to open the Marketplace.
+- Display a clear Marketplace icon and navigation option.
+- The Marketplace should open in a separate browser tab/window or a distinct full-screen application view.
+- Preserve the user's authenticated session where technically supported.
+
+**B. Access through financial requests**
+
+Members should also be able to enter the Marketplace through:
+
+1. Apply for Loan.
+2. General Purchase.
+
+When a member selects General Purchase, redirect them to the Marketplace to select the goods or services they intend to purchase.
+
+When a member enters through Apply for Loan, preserve the existing loan functionality. Do not automatically convert ordinary loan applications into marketplace purchases.
+
+For purchases requiring cooperative financing, create a purchase-financing request that is routed into the existing loan/approval platform.
+
+### 3. MARKETPLACE STRUCTURE
+
+The Marketplace must contain two primary sections:
+
+1. INTERNAL MARKET
+2. EXTERNAL MARKET
+
+Display these as clearly distinguishable sections on the Marketplace landing page.
+
+---
+
+# PART A: INTERNAL MARKET
+
+### 4. INTERNAL MARKET OVERVIEW
+
+The Internal Market is a member-to-member marketplace where registered Wealthbridge members can list goods, products, foodstuff, assets and services for sale to other members.
+
+The cooperative provides the marketplace infrastructure, purchase-financing workflow, transaction monitoring and settlement controls.
+
+The Internal Market must support multiple sellers, multiple product categories and different types of goods and services.
+
+### 5. STORE CREATION AND MANAGEMENT
+
+Every eligible member should be able to create one store.
+
+Requirements:
+
+1. A member can create only one store.
+2. A member cannot create another store if one already exists under their member account.
+3. Each store must be associated with the member's unique Member ID.
+4. Store creation should capture:
+   - Store name.
+   - Store description.
+   - Store logo/profile image.
+   - Contact details derived from the member's existing profile where appropriate.
+   - Store category or primary business type.
+   - Store location.
+   - Store status.
+5. A store owner can edit their store information, subject to appropriate controls.
+6. A store can accommodate unlimited or appropriately configurable numbers of product listings.
+7. A seller can sell different categories of products and services through the same store.
+
+A store should not be restricted to one product category.
+
+Example:
+
+A member who opens a store called "Qazeem Ventures" should be able to list:
+
+- Rice.
+- Vegetable oil.
+- Electronics.
+- Household appliances.
+- Furniture.
+- Clothing.
+- Foodstuff.
+- Professional services.
+
+Do not create separate stores for each product category.
+
+Store statuses should include:
+
+- Pending Approval.
+- Active.
+- Suspended.
+- Closed.
+
+The cooperative must be able to approve, suspend or reactivate stores.
+
+### 6. PRODUCT AND SERVICE LISTING
+
+A store owner must be able to upload and manage goods or services.
+
+Each listing should support:
+
+- Product/service name.
+- Product category.
+- Subcategory.
+- Product images.
+- Detailed description.
+- Unit of measurement, where applicable.
+- Price.
+- Available quantity or stock.
+- Product condition (new, fairly used, refurbished, where relevant).
+- Delivery information.
+- Estimated delivery period.
+- Product variations, where applicable.
+- Listing status.
+- Date created.
+- Date published.
+- Last updated.
+
+The system must support different listing types, including:
+
+- Physical goods.
+- Foodstuff.
+- Household essentials.
+- Productive assets.
+- Electronics.
+- Services.
+
+The seller must have the following listing actions:
+
+1. Save as Draft.
+2. Preview Listing.
+3. Publish.
+4. Edit.
+5. Unpublish.
+6. Archive.
+
+Draft listings must not appear in the public Marketplace catalogue.
+
+Published listings must appear in the catalogue only after satisfying the cooperative's configured listing approval rules.
+
+Do not hard-code unnecessary restrictions on product categories.
+
+### 7. INTERNAL MARKET PRODUCT CATALOGUE
+
+Any authenticated member should be able to browse published listings across all active stores.
+
+Important distinction:
+
+**The primary browsing experience must display individual products and services, not a directory of stores.**
+
+The member should see a product catalogue containing:
+
+- Product image.
+- Product name.
+- Price.
+- Seller/store name.
+- Availability.
+- Average rating, if available.
+- Product category.
+
+Provide search and filtering functionality.
+
+Filters should include:
+
+- Product category.
+- Subcategory.
+- Price range.
+- Store/seller.
+- Product availability.
+- Product rating.
+- Product condition.
+- Location, where applicable.
+
+Members must be able to search for goods by name, category or description.
+
+Provide a separate optional Store Directory where members can browse stores and their products.
+
+### 8. PRODUCT DETAILS AND RATINGS
+
+When a member selects a product, display a detailed product page.
+
+Include:
+
+- Product images and image gallery.
+- Product title.
+- Full description.
+- Price.
+- Stock availability.
+- Seller/store information.
+- Seller rating.
+- Product rating.
+- Previous verified buyer reviews, if any.
+- Delivery information.
+- Purchase button.
+
+Ratings and reviews must be based on completed transactions only.
+
+A member must not be able to rate a product or seller without a verified completed purchase.
+
+Support a five-star rating system and written reviews.
+
+Display the number of verified reviews alongside the average rating.
+
+### 9. INTERNAL MARKET PURCHASE PROCESS
+
+Any authenticated member should be able to purchase any published product or service, subject to the cooperative's eventual eligibility rules.
+
+Do not invent or hard-code member qualification metrics at this stage.
+
+Build the qualification mechanism to be configurable by the cooperative administrator and leave it disabled or in a non-restrictive state until the cooperative defines the actual requirements.
+
+When a member selects a product, the system should:
+
+1. Confirm product availability.
+2. Allow the member to specify quantity.
+3. Calculate the total purchase amount.
+4. Display the seller's delivery information.
+5. Ask the member to select a payment/financing option.
+
+### 10. PAYMENT AND FINANCING OPTIONS
+
+Provide three purchase options:
+
+**OPTION A: PAY UPFRONT**
+
+The member chooses to pay the full purchase amount personally.
+
+The system should:
+
+- Record the member's selected payment method.
+- Generate a purchase reference.
+- Initiate the applicable payment process.
+- Confirm payment before the order proceeds to fulfilment.
+- Notify the seller of the confirmed purchase.
+
+**OPTION B: PAY DEPOSIT + REQUEST COOPERATIVE BALANCE**
+
+The member pays an initial deposit and requests the cooperative to finance the outstanding balance.
+
+The system should capture:
+
+- Total purchase price.
+- Member deposit amount.
+- Outstanding balance requested from the cooperative.
+- Deposit payment reference.
+- Member's financing request.
+- Supporting information where required.
+
+Calculation:
+
+Outstanding Cooperative Financing = Total Purchase Price - Member Deposit.
+
+The deposit must be verified before the cooperative financing request is submitted for approval.
+
+**OPTION C: REQUEST FULL COOPERATIVE FINANCING**
+
+The member requests the cooperative to finance the entire purchase amount.
+
+The system should:
+
+- Capture the total purchase amount.
+- Generate a purchase-financing request.
+- Route the request to the existing loan/approval platform.
+- Record the application reference.
+- Allow the member to monitor its progress.
+
+Do not automatically approve any financing request.
+
+All cooperative financing must pass through the existing approval process.
+
+### 11. INTEGRATION WITH THE EXISTING LOAN PLATFORM
+
+This is a critical requirement.
+
+Marketplace financing must integrate with the existing Wealthbridge loan platform.
+
+Do not build an independent approval engine or duplicate the cooperative's loan approval records.
+
+When a member chooses either:
+
+- Deposit + Cooperative Balance, or
+- Full Cooperative Financing,
+
+the Marketplace should create a linked purchase-financing application in the existing loan platform.
+
+The request must contain:
+
+- Member ID.
+- Member name.
+- Purchase reference.
+- Product/service details.
+- Seller/store details.
+- Total purchase value.
+- Member deposit.
+- Cooperative financing amount.
+- Purchase quantity.
+- Supporting documents, if required.
+- Application date.
+- Financing option selected.
+
+The loan platform must identify these requests as:
+
+**Loan/Purchase Type: MARKETPLACE PURCHASE**
+
+The cooperative's authorized officers should review and approve or reject these requests through the existing loan approval interface.
+
+Use the existing approval hierarchy and authorization rules.
+
+Where the existing loan platform supports different loan categories, add Marketplace Purchase as a distinct category without affecting existing loan products.
+
+The Marketplace must receive approval status updates from the loan platform.
+
+Supported statuses should include:
+
+- Submitted.
+- Under Review.
+- Pending Additional Information.
+- Approved.
+- Rejected.
+- Cancelled.
+- Disbursed.
+- Completed.
+
+If the existing loan platform uses different status names, map them appropriately rather than duplicating conflicting statuses.
+
+### 12. MEMBER PURCHASE MANAGEMENT
+
+Create a dedicated My Purchases page.
+
+Members should be able to view all their purchase transactions.
+
+Organize purchases into:
+
+- All Purchases.
+- Awaiting Payment.
+- Financing Pending.
+- Approved.
+- Processing.
+- Awaiting Delivery.
+- Delivered.
+- Completed.
+- Cancelled.
+- Disputed.
+
+Each purchase should display:
+
+- Purchase reference.
+- Product/service.
+- Seller.
+- Quantity.
+- Total amount.
+- Deposit paid.
+- Cooperative financing requested.
+- Financing approval status.
+- Payment status.
+- Delivery status.
+- Purchase date.
+- Expected delivery date.
+
+Members must be able to open an individual purchase and view its complete transaction history.
+
+### 13. SELLER ORDER MANAGEMENT
+
+Each store owner must have a Seller Dashboard.
+
+The dashboard should contain:
+
+- Total listings.
+- Published products.
+- Draft listings.
+- Pending orders.
+- Approved orders.
+- Orders awaiting delivery.
+- Completed sales.
+- Cancelled orders.
+- Sales revenue.
+- Pending settlements.
+- Product performance.
+
+The seller must be able to:
+
+1. View orders received.
+2. Accept or reject orders, subject to the cooperative's order rules.
+3. Confirm product availability.
+4. Update fulfilment status.
+5. Provide delivery details.
+6. Upload delivery evidence where appropriate.
+7. Track completed sales.
+8. View settlement information.
+
+A seller must not see another seller's confidential order information.
+
+### 14. DELIVERY AND BUYER CONFIRMATION
+
+Once a purchase has been approved and the required payment/financing conditions have been satisfied:
+
+1. Notify the seller.
+2. Seller prepares the product or service.
+3. Seller delivers the product to the buyer or fulfils the service.
+4. Seller updates the order to Delivered.
+5. Seller may upload delivery evidence.
+6. Buyer receives a delivery notification.
+7. Buyer logs into the Marketplace.
+8. Buyer confirms receipt of the goods or satisfactory completion of the service.
+
+The buyer's confirmation must be recorded with:
+
+- Confirmation date and time.
+- Member ID.
+- Purchase reference.
+- Confirmation status.
+- Optional comments.
+- Delivery evidence where applicable.
+
+### 15. SELLER SETTLEMENT
+
+After the buyer confirms receipt, the system should initiate the seller settlement process.
+
+**The seller, not the buyer, receives the sale proceeds.**
+
+Settlement rules:
+
+- Calculate the seller's payable amount.
+- Deduct any approved cooperative charges or commissions, if applicable.
+- Record the settlement reference.
+- Update the seller's settlement status.
+- Notify the seller.
+- Record the transaction in the cooperative financial ledger.
+
+Settlement should be subject to the cooperative's configured settlement and reconciliation controls.
+
+Do not automatically transfer funds merely because a purchase is marked Delivered.
+
+The buyer must be given a configurable confirmation window. Include a dispute process where the buyer does not confirm receipt, claims an incomplete delivery or reports defective goods.
+
+The cooperative must be able to investigate and resolve disputed transactions before settlement.
+
+Provide settlement statuses:
+
+- Awaiting Buyer Confirmation.
+- Pending Settlement.
+- Settlement Processing.
+- Settled.
+- Settlement Failed.
+- Disputed.
+- Reversed, where applicable.
+
+### 16. INTERNAL MARKET ADMINISTRATION
+
+Provide an administrative Marketplace dashboard.
+
+Authorized administrators should be able to:
+
+- View all stores.
+- Approve or reject store applications.
+- Suspend or reactivate stores.
+- View all product listings.
+- Approve or reject listings where required.
+- Remove prohibited listings.
+- Manage product categories and subcategories.
+- Monitor all purchases.
+- Monitor financing requests.
+- View approved and rejected purchase applications.
+- Monitor delivery and fulfilment.
+- Monitor seller settlements.
+- Resolve complaints and disputes.
+- Configure Marketplace fees and commissions.
+- View transaction reports.
+- View seller and product performance.
+- Configure purchase eligibility rules when adopted by the cooperative.
+
+All administrative actions must be permission-controlled and auditable.
+
+---
+
+# PART B: EXTERNAL MARKET
+
+### 17. EXTERNAL MARKET OVERVIEW
+
+The External Market provides members with access to goods and products outside the Internal Market through the SureGift API.
+
+Unlike the Internal Market, the External Market does not require Wealthbridge members to create stores or upload product listings.
+
+The cooperative will facilitate external purchases using SureGift's supported voucher/gift-card services.
+
+Do not assume that SureGift provides a general-purpose catalogue of all Nigerian retail products. First inspect its official API documentation and identify the actual supported products, merchants, denominations, countries, currencies and voucher types.
+
+### 18. EXTERNAL PURCHASE REQUEST
+
+A member should be able to enter the External Market and create a purchase request.
+
+The request form should capture:
+
+- Requested amount.
+- Preferred goods or products.
+- Preferred merchant or brand, where supported.
+- Product description.
+- Quantity, where applicable.
+- Member's purpose for the purchase.
+- Any additional information required.
+
+The interface should make it clear that the member is requesting an external purchase voucher and not buying directly from an Internal Market seller.
+
+### 19. SUREGIFT API INTEGRATION
+
+Integrate the External Market with the official SureGift API.
+
+Before implementation:
+
+1. Review the official SureGift API documentation.
+2. Identify the authentication mechanism.
+3. Identify supported endpoints.
+4. Confirm available voucher products.
+5. Confirm supported merchants.
+6. Confirm supported currencies and denominations.
+7. Identify voucher generation and delivery procedures.
+8. Identify transaction verification and status-checking endpoints.
+9. Identify cancellation, refund and reversal capabilities.
+10. Identify API rate limits and error responses.
+
+Never invent API endpoints, authentication credentials or request parameters.
+
+Use the actual documentation and credentials supplied by Wealthbridge.
+
+Store API credentials securely in backend environment variables or an approved secrets manager.
+
+Never expose API keys in frontend code.
+
+### 20. EXTERNAL MARKET VOUCHER PROCESS
+
+Expected workflow:
+
+1. Member enters the External Market.
+2. Member submits a purchase request.
+3. System validates the requested amount and preferred product.
+4. System creates a unique external purchase reference.
+5. Request is routed to the cooperative's authorized approval platform.
+6. Cooperative reviews and approves or rejects the request.
+7. Where financing is involved, use the existing loan approval workflow.
+8. Once approved and the applicable payment conditions are satisfied, initiate the SureGift API request.
+9. SureGift returns the voucher information or transaction reference.
+10. Store the returned information securely.
+11. Display the voucher to the member through their External Market purchase page.
+12. Notify the member.
+13. Update the purchase status.
+
+The system must distinguish between:
+
+- Request Submitted.
+- Under Review.
+- Approved.
+- Rejected.
+- Awaiting Payment.
+- Processing with SureGift.
+- Voucher Generated.
+- Voucher Delivered.
+- Failed.
+- Cancelled.
+- Refunded, where supported.
+
+Never display a voucher as successfully generated until SureGift confirms the transaction.
+
+Implement API timeout handling, retries where safe, idempotency controls and transaction reconciliation.
+
+Never generate duplicate vouchers because a request was retried.
+
+### 21. EXTERNAL MARKET MEMBER DASHBOARD
+
+Provide a My External Purchases page containing:
+
+- Purchase reference.
+- Requested amount.
+- Preferred product/merchant.
+- Approval status.
+- Payment status.
+- SureGift transaction reference.
+- Voucher generation status.
+- Voucher details, where generated.
+- Purchase date.
+- Transaction history.
+
+Sensitive voucher codes must only be accessible to the intended member and authorized administrators.
+
+---
+
+# PART C: COMMON SYSTEM REQUIREMENTS
+
+### 22. USER ROLES AND ACCESS CONTROL
+
+Implement role-based access control.
+
+Suggested roles:
+
+1. Member/Buyer.
+2. Store Owner/Seller.
+3. Marketplace Administrator.
+4. Purchase Approval Officer.
+5. Finance/Settlement Officer.
+6. System Administrator.
+
+A member may simultaneously be a buyer and store owner.
+
+Permissions must be separated appropriately.
+
+Examples:
+
+- A buyer can view and manage their own purchases.
+- A seller can manage their own store and orders.
+- An approval officer can review purchase-financing requests.
+- A finance officer can manage settlement and reconciliation.
+- A Marketplace Administrator can manage listings, stores and disputes.
+- A System Administrator can manage technical configuration.
+
+Do not allow a member to approve their own financing application or settlement.
+
+### 23. NOTIFICATIONS
+
+Integrate Marketplace notifications with the existing Wealthbridge notification system.
+
+Notify the relevant parties when:
+
+- A store is submitted for approval.
+- A store is approved or rejected.
+- A product is published or rejected.
+- An order is received.
+- A purchase application is submitted.
+- Financing is approved or rejected.
+- Additional information is requested.
+- A deposit is verified.
+- Delivery is initiated.
+- Delivery is confirmed.
+- A dispute is opened or resolved.
+- A seller settlement is completed.
+- A SureGift voucher is generated or fails.
+
+Notifications should appear in the application.
+
+Email and other channels may be used where already configured.
+
+### 24. FINANCIAL ACCOUNTING AND LEDGER INTEGRATION
+
+This module must integrate with the existing Wealthbridge financial accounting structure.
+
+Do not treat Marketplace purchases as ordinary loan records without preserving their purchase identity.
+
+Each financial event must have a unique reference and be traceable to the associated purchase.
+
+Potential financial events include:
+
+- Buyer upfront payment.
+- Buyer deposit.
+- Cooperative purchase financing.
+- Seller payable recognition.
+- Seller settlement.
+- Cooperative marketplace commission.
+- Refund.
+- Reversal.
+- External voucher purchase.
+
+Use appropriate double-entry accounting and existing account classifications.
+
+Examples of accounting treatment must be mapped to the existing chart of accounts before implementation.
+
+Do not create duplicate financial records when a loan-platform approval is synchronized with the Marketplace.
+
+Do not allow silent alteration or deletion of completed financial transactions.
+
+Every reversal must create an auditable reversing transaction.
+
+The system must distinguish between:
+
+- Financing approval.
+- Financing disbursement.
+- Seller payable.
+- Seller settlement.
+- Marketplace revenue.
+- Member payment.
+
+Approval alone must not be treated as a completed payment.
+
+### 25. DATABASE DESIGN
+
+Inspect the existing database before creating tables or modifying schemas.
+
+Reuse existing member IDs, authentication records, financial references and loan application relationships.
+
+Create appropriate relational structures for the Marketplace.
+
+Suggested entities include:
+
+- marketplace_stores
+- marketplace_store_categories
+- marketplace_products
+- marketplace_product_images
+- marketplace_categories
+- marketplace_orders
+- marketplace_order_items
+- marketplace_purchase_financing
+- marketplace_payments
+- marketplace_deliveries
+- marketplace_settlements
+- marketplace_reviews
+- marketplace_disputes
+- external_purchase_requests
+- external_voucher_transactions
+- marketplace_notifications
+- marketplace_audit_logs
+
+These are suggested logical entities, not mandatory table names. Adapt them to the existing database conventions.
+
+Requirements:
+
+- Proper primary and foreign keys.
+- Unique store ownership constraint: one store per member.
+- Appropriate indexes.
+- Referential integrity.
+- Transactional consistency.
+- Timestamps.
+- Status history.
+- Audit records.
+- Appropriate decimal precision for financial values.
+
+Never use floating-point types for monetary amounts.
+
+Use the existing PostgreSQL database unless there is a documented architectural reason to change it.
+
+### 26. SECURITY AND DATA PROTECTION
+
+Implement:
+
+- Server-side authorization.
+- Input validation.
+- File upload validation.
+- Image size and type restrictions.
+- Protection against unauthorized data access.
+- Secure handling of payment and voucher references.
+- Protection against duplicate purchase submissions.
+- CSRF protection where applicable.
+- Rate limiting on sensitive endpoints.
+- Audit logging.
+- Secure session management.
+
+A member must never be able to access another member's private purchase records, voucher codes, financial information or settlement details.
+
+### 27. USER INTERFACE AND EXPERIENCE
+
+Build a modern, professional and responsive Marketplace interface.
+
+The Marketplace must have its own visual identity while maintaining the Wealthbridge brand.
+
+The interface should include:
+
+**Marketplace Landing Page**
+- Internal Market.
+- External Market.
+- Search bar.
+- Featured products.
+- Recently added products.
+- Product categories.
+- Marketplace announcements.
+
+**Internal Market Navigation**
+- Browse Products.
+- Browse Stores.
+- My Store.
+- My Purchases.
+- Seller Dashboard.
+- Orders.
+
+**External Market Navigation**
+- Browse/Request External Products.
+- New Purchase Request.
+- My External Purchases.
+
+**Administrative Navigation**
+- Stores.
+- Product Listings.
+- Orders.
+- Purchase Financing.
+- Deliveries.
+- Settlements.
+- Disputes.
+- Categories.
+- Reports.
+- Settings.
+
+The UI must work on desktop, tablets and mobile devices.
+
+Use appropriate loading states, empty states, validation messages and confirmation dialogs.
+
+Do not use placeholder buttons that do nothing.
+
+---
+
+# PART D: DEVELOPMENT AND IMPLEMENTATION RULES
+
+### 28. FIRST: INSPECT THE EXISTING APPLICATION
+
+Before writing code, inspect the existing Wealthbridge application.
+
+Identify:
+
+- Frontend framework.
+- Backend framework.
+- Existing routes.
+- Authentication implementation.
+- Member data model.
+- PostgreSQL schema.
+- Existing loan platform.
+- Existing approval workflow.
+- Existing financial ledger.
+- Notification system.
+- Existing file/image storage.
+- Existing deployment environment.
+
+Prepare a concise technical assessment describing how the Marketplace will integrate with the existing application.
+
+Do not assume the technology stack.
+
+Do not replace existing components unnecessarily.
+
+### 29. IMPLEMENTATION SEQUENCE
+
+Build the Marketplace in the following stages:
+
+**Stage 1 – Marketplace Foundation**
+- Separate Marketplace interface.
+- Marketplace navigation.
+- Authentication integration.
+- Internal and External Market landing pages.
+- Member access and permissions.
+
+**Stage 2 – Internal Market Stores**
+- Store creation.
+- One-store-per-member validation.
+- Store management.
+- Administrative store approval.
+
+**Stage 3 – Product Listings**
+- Product uploads.
+- Categories.
+- Product descriptions.
+- Draft and publish.
+- Product catalogue.
+- Search and filtering.
+
+**Stage 4 – Internal Purchase Workflow**
+- Product selection.
+- Quantity and price calculation.
+- Three payment options.
+- Purchase references.
+- Member purchase dashboard.
+
+**Stage 5 – Loan Platform Integration**
+- Marketplace purchase-financing requests.
+- Approval workflow integration.
+- Status synchronization.
+- Member application tracking.
+
+**Stage 6 – Seller Fulfilment and Settlement**
+- Seller dashboard.
+- Order management.
+- Delivery confirmation.
+- Buyer confirmation.
+- Disputes.
+- Seller settlement.
+- Financial ledger integration.
+
+**Stage 7 – External Market**
+- SureGift API integration.
+- External purchase requests.
+- Cooperative approval.
+- Voucher generation.
+- Voucher delivery.
+- Reconciliation.
+
+**Stage 8 – Administration, Testing and Reporting**
+- Marketplace administration.
+- Analytics and reports.
+- Security testing.
+- Performance testing.
+- Financial reconciliation testing.
+
+### 30. STRICT DEVELOPMENT SAFEGUARDS
+
+These instructions are mandatory:
+
+1. Do not delete, truncate or overwrite existing production data.
+2. Do not upload or insert test records into the live production database.
+3. Do not modify existing member balances or financial transactions during Marketplace development.
+4. Do not alter the existing loan approval workflow in a way that disrupts existing loan products.
+5. Use development or staging environments for testing.
+6. Use synthetic test members, products, stores and purchases.
+7. Use SureGift sandbox credentials where available.
+8. Do not expose API credentials.
+9. Use database migrations that are reversible wherever practical.
+10. Back up the database before production schema changes.
+11. Test database restoration.
+12. Ensure all financial operations are transactional and auditable.
+13. Do not deploy unfinished payment, financing or settlement workflows to production.
+14. Do not fabricate successful payment, voucher generation or settlement responses.
+
+### 31. REQUIRED DELIVERABLES
+
+At completion, provide:
+
+1. Technical assessment of the existing application.
+2. Marketplace architecture.
+3. Database schema and migration files.
+4. Complete frontend implementation.
+5. Complete backend implementation.
+6. Internal Market functionality.
+7. External Market functionality.
+8. Loan platform integration.
+9. SureGift API integration.
+10. Financial ledger integration.
+11. Administrative dashboard.
+12. Automated tests.
+13. Security and authorization tests.
+14. Deployment instructions.
+15. Environment variable documentation.
+16. Database backup and recovery procedures.
+17. User guide for buyers and sellers.
+18. Administrative operating guide.
+
+### 32. ACCEPTANCE CRITERIA
+
+The Marketplace will not be considered complete until the following scenarios work end-to-end:
+
+**Scenario 1: Store creation**
+- Member creates one store.
+- Member cannot create a second store.
+- Administrator approves the store.
+
+**Scenario 2: Product listing**
+- Seller uploads multiple products.
+- Seller saves one as draft.
+- Seller publishes another.
+- Published product appears in the catalogue.
+- Draft product remains invisible to other members.
+
+**Scenario 3: Internal browsing**
+- Member searches for products.
+- Member filters by category and store.
+- Member views product details and previous verified reviews.
+
+**Scenario 4: Upfront purchase**
+- Buyer selects a product.
+- Buyer chooses upfront payment.
+- Payment is verified.
+- Seller receives the order.
+- Seller delivers the product.
+- Buyer confirms receipt.
+- Seller settlement is recorded.
+
+**Scenario 5: Deposit plus financing**
+- Buyer selects a product.
+- Buyer pays a deposit.
+- Deposit is verified.
+- Outstanding balance is submitted to the existing loan platform.
+- Authorized officer approves or rejects.
+- Marketplace reflects the decision.
+- Seller fulfils the order after the required conditions are satisfied.
+- Buyer confirms delivery.
+- Seller is settled.
+
+**Scenario 6: Full cooperative financing**
+- Buyer requests full financing.
+- Application enters the existing loan platform.
+- Authorized officer reviews the request.
+- Marketplace reflects the application status.
+- Approved financing proceeds through the appropriate disbursement and fulfilment process.
+
+**Scenario 7: External purchase**
+- Member submits an external purchase request.
+- Cooperative approves it.
+- SureGift API is called.
+- Voucher is generated and verified.
+- Member receives the voucher.
+- Transaction is recorded.
+
+**Scenario 8: Security**
+- Members cannot access other members' private purchases.
+- Sellers cannot access other stores' private order information.
+- Unauthorized users cannot approve financing or settlements.
+- Duplicate submissions cannot create duplicate financial transactions or vouchers.
+
+### FINAL INSTRUCTION
+
+Build this as a proper commercial-grade cooperative marketplace, not merely a product listing page.
+
+The Marketplace must connect product discovery, purchasing, cooperative financing, fulfilment, member confirmation, seller settlement and financial reconciliation into one traceable workflow.
+
+Preserve the existing Wealthbridge application, authentication, loan platform and PostgreSQL database.
+
+Begin with application inspection and the technical integration assessment. Present the proposed architecture and implementation plan before making major schema changes or modifying existing workflows.
+
+Implement incrementally, verify each stage, and never use live production data for testing.
