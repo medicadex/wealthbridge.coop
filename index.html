@@ -596,21 +596,7 @@
           <!-- Alert Box for Error / Success -->
           <div id="login-alert" class="hidden p-3.5 rounded-xl text-xs mb-4"></div>
 
-          <!-- Firebase Email Verification Prompt -->
-          <div id="login-verify-email-box" class="hidden p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs mb-4 space-y-2.5">
-            <div class="font-bold">📧 Email Verification Required</div>
-            <p id="login-verify-email-text" class="text-[11px] leading-relaxed text-amber-900">
-              Please click the verification link sent to your email address, then click <strong>I've Verified — Continue</strong>.
-            </p>
-            <div class="flex flex-wrap gap-2">
-              <button type="button" id="btn-resend-fb-verify" onclick="resendFirebaseVerificationEmail()" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] transition">
-                Resend Verification Email
-              </button>
-              <button type="button" onclick="retryFirebaseVerifiedLogin()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition">
-                I've Verified — Continue
-              </button>
-            </div>
-          </div>
+          <!-- Log-in is never gated on email verification — see the dashboard nudge. -->
 
           <!-- Login Form -->
           <form id="form-login" onsubmit="handleLoginSubmit(event)" class="space-y-4 text-xs">
@@ -2398,7 +2384,31 @@
                PAGE 1: MEMBER DASHBOARD
                ================================================================= -->
           <div id="page-dashboard" class="workspace-page hidden space-y-8" hidden>
-            
+
+            <!-- Email Verification Nudge (non-blocking onboarding step) -->
+            <div id="email-verify-banner" class="hidden p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="flex items-start gap-3">
+                  <span class="text-lg">📧</span>
+                  <div>
+                    <p class="font-bold text-sm">Verify your email address</p>
+                    <p class="text-[11px] text-amber-900 leading-relaxed">
+                      Confirm <strong id="email-verify-address">your email</strong> to secure your account and receive cooperative notices.
+                      A verification link was emailed to you — open it, then come back and refresh.
+                    </p>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <button type="button" id="btn-email-verify-refresh" onclick="refreshEmailVerificationStatus()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition">
+                    I've Verified — Refresh
+                  </button>
+                  <button type="button" id="btn-email-verify-resend" onclick="resendEmailVerification()" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] transition">
+                    Resend Link
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <!-- Top Member Status Bar -->
             <div class="glass-panel p-6 rounded-2xl border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div class="flex items-center gap-4">
@@ -10369,6 +10379,30 @@
         <span class="px-2.5 py-1 rounded-full text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-400/30">
           PROVISIONAL
         </span>
+      </div>
+
+      <!-- Temporary Credentials (shown once, on-screen, for first sign-in) -->
+      <div id="prompt-credentials-block" class="hidden p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs space-y-2">
+        <div class="flex items-center justify-between">
+          <h4 class="font-bold uppercase tracking-wider text-[10px] flex items-center gap-1.5">
+            <span>🔐 Your Sign-In Credentials</span>
+          </h4>
+          <span class="px-2 py-0.5 rounded bg-emerald-600/10 text-emerald-700 font-black text-[9px]">SAVE THIS NOW</span>
+        </div>
+        <div class="grid grid-cols-1 gap-2 pt-1">
+          <div class="flex items-center justify-between p-2 rounded-xl bg-white border border-emerald-200">
+            <span class="text-emerald-700 text-[10px] font-bold">Member Code</span>
+            <strong id="prompt-cred-code" class="font-mono text-slate-900">WMC-2026-000</strong>
+          </div>
+          <div class="flex items-center justify-between p-2 rounded-xl bg-white border border-emerald-200 gap-2">
+            <span class="text-emerald-700 text-[10px] font-bold shrink-0">Temporary Password</span>
+            <span class="flex items-center gap-2 min-w-0">
+              <strong id="prompt-cred-password" class="font-mono text-slate-900 truncate">••••••••</strong>
+              <button type="button" onclick="copyRegistrationCredentials()" class="px-2 py-1 rounded-lg bg-slate-900 text-amber-300 font-bold text-[10px] hover:bg-slate-800 transition">Copy</button>
+            </span>
+          </div>
+        </div>
+        <p class="text-[10px] text-emerald-800 leading-relaxed">Sign in with these credentials, then change your password immediately. This password is also included in the welcome email sent to your inbox.</p>
       </div>
 
       <!-- Statutory Fee Breakdown -->

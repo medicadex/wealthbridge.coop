@@ -202,6 +202,59 @@ def is_configured() -> bool:
 
 
 # -----------------------------------------------------------------------------
+# EMAIL VERIFICATION (server-owned, via Firebase Admin)
+# -----------------------------------------------------------------------------
+# Verification is an ONBOARDING step, never a login gate. The server creates the
+# Firebase Auth user (if absent) and mints the verification link itself so the
+# link can be embedded in the single welcome email — no browser dependency.
+def ensure_user_and_generate_verification_link(
+    email: str,
+    password: Optional[str] = None,
+    continue_url: Optional[str] = None,
+) -> Optional[str]:
+    """Ensures a Firebase Auth user exists for `email` and returns a fresh
+    email-verification link, or None when Firebase Admin is unavailable/fails."""
+    app = _get_app()
+    addr = str(email or "").strip().lower()
+    if app is None or not addr:
+        return None
+    try:
+        from firebase_admin import auth as fb_auth
+        try:
+            fb_auth.get_user_by_email(addr)
+        except fb_auth.UserNotFoundError:
+            create_kwargs: Dict[str, Any] = {"email": addr, "email_verified": False}
+            if password:
+                create_kwargs["password"] = str(password)
+            fb_auth.create_user(**create_kwargs)
+        settings = None
+        if continue_url:
+            settings = fb_auth.ActionCodeSettings(url=str(continue_url), handle_code_in_app=True)
+        return fb_auth.generate_email_verification_link(addr, action_code_settings=settings)
+    except Exception as e:
+        logger.warning(f"[FIREBASE] Could not generate verification link for {addr}: {e}")
+        return None
+
+
+def is_email_verified(email: str) -> Optional[bool]:
+    """Returns the Firebase verification state for `email` (False if no such
+    user), or None when Firebase Admin is unavailable/fails."""
+    app = _get_app()
+    addr = str(email or "").strip().lower()
+    if app is None or not addr:
+        return None
+    try:
+        from firebase_admin import auth as fb_auth
+        try:
+            return bool(fb_auth.get_user_by_email(addr).email_verified)
+        except fb_auth.UserNotFoundError:
+            return False
+    except Exception as e:
+        logger.warning(f"[FIREBASE] Could not read verification state for {addr}: {e}")
+        return None
+
+
+# -----------------------------------------------------------------------------
 # RECIPIENT RESOLUTION (member IDs, mirroring email_service rules)
 # -----------------------------------------------------------------------------
 def _resolve_recipient_member_ids(

@@ -15,6 +15,7 @@ import json
 import secrets
 import hashlib
 import logging
+import threading
 
 logging.basicConfig(
     level=logging.INFO,
@@ -1690,6 +1691,58 @@ def verify_firebase_email(payload: FirebaseVerifyRequest, user: Dict[str, Any] =
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@app.get("/api/auth/email-verification-status")
+def email_verification_status(user: Dict[str, Any] = Depends(get_current_user)):
+    """Reports the member's email-verification state and records it once verified.
+
+    Email verification is an ONBOARDING step, never a login gate — the member can
+    use the portal immediately. This endpoint lets the dashboard check (and clear)
+    the nudge for BOTH new applicants and existing members whose email is still
+    unconfirmed, without any password re-entry or browser Firebase dance.
+    """
+    already = bool(user.get("email_verified"))
+    email = str(user.get("email") or "").strip()
+    if already or not email:
+        return {"status": "success", "email_verified": already}
+    verified: Optional[bool] = None
+    try:
+        import push_service
+        verified = push_service.is_email_verified(email)
+    except Exception as exc:
+        logger.warning(f"[EMAIL VERIFY STATUS] lookup skipped: {exc}")
+    if verified is True:
+        try:
+            if hasattr(db, "mark_firebase_email_verified"):
+                db.mark_firebase_email_verified(user["id"], "", email)
+        except Exception as exc:
+            logger.warning(f"[EMAIL VERIFY STATUS] persistence skipped: {exc}")
+    return {"status": "success", "email_verified": bool(verified)}
+
+
+@app.post("/api/auth/resend-email-verification")
+def resend_email_verification(user: Dict[str, Any] = Depends(get_current_user)):
+    """Regenerates and emails a fresh verification link (dashboard resend action)."""
+    email = str(user.get("email") or "").strip()
+    if not email or "@" not in email:
+        raise HTTPException(status_code=400, detail="No email address is on file for this member.")
+    if user.get("email_verified"):
+        return {"status": "success", "email_verified": True, "message": "Your email address is already verified."}
+    try:
+        import push_service
+        from email_service import dispatch_verification_email, PORTAL_URL
+        link = push_service.ensure_user_and_generate_verification_link(email, continue_url=PORTAL_URL)
+    except Exception as exc:
+        logger.warning(f"[RESEND VERIFY] link generation failed: {exc}")
+        link = None
+    if not link:
+        raise HTTPException(status_code=503, detail="A verification email could not be sent right now. Please try again shortly.")
+    try:
+        dispatch_verification_email(db=db, email=email, full_name=user.get("full_name") or "", verify_link=link)
+    except Exception as exc:
+        logger.warning(f"[RESEND VERIFY EMAIL] skipped: {exc}")
+    return {"status": "success", "email_verified": False, "message": f"A verification link has been sent to {email}."}
+
+
 @app.post("/api/auth/logout")
 def logout(
     payload: LogoutRequest = LogoutRequest(),
@@ -1889,59 +1942,102 @@ def register_member(payload: RegistrationRequest):
     try:
         data = payload.dict()
         result = db.register_new_member(data)
-        _emit_notification(
-            "EXCO",
-            "New Member Registration / Pending KYC",
-            f"{result.get('full_name') or 'New applicant'} ({result.get('member_code', '')}) registered and is awaiting KYC review.",
-            category="KYC",
-            severity="INFO",
-            target_roles=["GENERAL_SECRETARY", "PRESIDENT"],
-            reference_type="MEMBER",
-            reference_id=str(result.get("member_id") or ""),
-            action_route="executive",
+
+        # The member row is now committed. Everything below is best-effort
+        # side-effects and MUST NOT run on the request's critical path: a slow
+        # SMTP handshake or a throttled/quotas Firestore read previously pushed
+        # the response past the client/proxy timeout, so the applicant saw an
+        # error even though the account had already been created (and then got
+        # "email already exists" when retrying).
+        #
+        # NOTE: the Firestore engine returns {status, member_id, member_code,
+        # default_password, data} — there is NO top-level "full_name" — so derive
+        # it defensively instead of indexing the key (a KeyError here after the
+        # write is exactly what produced the phantom registration failure).
+        full_name = (
+            result.get("full_name")
+            or f"{data.get('first_name', '')} {data.get('last_name', '')}".strip()
         )
-        try:
-            from email_service import dispatch_welcome_email
-            dispatch_welcome_email(
-                db=db,
-                email=data.get("email") or "",
-                full_name=result.get("full_name") or f"{data.get('first_name', '')} {data.get('last_name', '')}".strip(),
-                member_code=result.get("member_code") or "",
-                bank_details=result.get("bank_details"),
-            )
-        except Exception:
-            pass
+        member_code = result.get("member_code") or ""
+        email_addr = data.get("email") or ""
+        bank_details = result.get("bank_details")
         pwd = result.get("default_password")
-        is_custom_pw = bool(data.get("password") and str(data.get("password")).strip() and data["password"] not in ("Pass123*", DEFAULT_INITIAL_PASSWORD))
-        creds_emailed = False
-        if not is_custom_pw and pwd:
+        is_custom_pw = bool(
+            data.get("password")
+            and str(data.get("password")).strip()
+            and data["password"] not in ("Pass123*", DEFAULT_INITIAL_PASSWORD)
+        )
+
+        def _post_registration_side_effects() -> None:
+            """Exco notification + single welcome email (carrying the temporary
+            password). Runs off the request path so neither a slow email send nor
+            a slow settings read can delay or fail the API response."""
             try:
-                from email_service import dispatch_credentials_email
-                creds_emailed = bool(dispatch_credentials_email(
+                _emit_notification(
+                    "EXCO",
+                    "New Member Registration / Pending KYC",
+                    f"{full_name or 'New applicant'} ({member_code}) registered and is awaiting KYC review.",
+                    category="KYC",
+                    severity="INFO",
+                    target_roles=["GENERAL_SECRETARY", "PRESIDENT"],
+                    reference_type="MEMBER",
+                    reference_id=str(result.get("member_id") or ""),
+                    action_route="executive",
+                )
+            except Exception as exc:
+                logger.warning(f"[REGISTRATION NOTIFY] skipped: {exc}")
+            try:
+                from email_service import dispatch_welcome_email, PORTAL_URL
+                try:
+                    import push_service
+                    verify_link = push_service.ensure_user_and_generate_verification_link(
+                        email_addr,
+                        password=pwd or None,
+                        continue_url=PORTAL_URL,
+                    )
+                except Exception as exc:
+                    logger.warning(f"[REGISTRATION VERIFY LINK] skipped: {exc}")
+                    verify_link = None
+                dispatch_welcome_email(
                     db=db,
-                    email=data.get("email") or "",
-                    full_name=result.get("full_name") or f"{data.get('first_name', '')} {data.get('last_name', '')}".strip(),
-                    member_code=result.get("member_code") or "",
-                    password=pwd,
-                    reason="registered",
-                ))
-            except Exception:
-                creds_emailed = False
+                    email=email_addr,
+                    full_name=full_name,
+                    member_code=member_code,
+                    bank_details=bank_details,
+                    password=(None if is_custom_pw else pwd),
+                    verify_link=verify_link,
+                )
+            except Exception as exc:
+                logger.warning(f"[REGISTRATION WELCOME EMAIL] skipped: {exc}")
+
+        try:
+            threading.Thread(target=_post_registration_side_effects, daemon=True).start()
+        except Exception:
+            _post_registration_side_effects()
+
+        # Word the response using env-only email config (no DB read on the hot path).
+        email_configured = False
+        try:
+            from email_service import EmailService
+            email_configured = EmailService.is_configured()
+        except Exception:
+            email_configured = False
+
         if is_custom_pw:
-            resp_msg = f"Registration successful! Member Code {result['member_code']} assigned. You may now sign in with your chosen password."
-        elif creds_emailed:
-            resp_msg = f"Registration successful! Member Code {result['member_code']} assigned. A temporary password was emailed to you."
+            resp_msg = f"Registration successful! Member Code {member_code} assigned. You may now sign in with your chosen password."
+        elif email_configured:
+            resp_msg = f"Registration successful! Member Code {member_code} assigned. Your temporary password is shown below and has also been emailed to {email_addr}."
         else:
-            resp_msg = f"Registration successful! Member Code {result['member_code']} assigned. Temporary password: {pwd}. Please save it now (email delivery is not enabled)."
+            resp_msg = f"Registration successful! Member Code {member_code} assigned. Temporary password: {pwd}. Please save it now (email delivery is not currently enabled)."
         return {
             "status": "SUCCESS",
             "member_id": result["member_id"],
-            "member_code": result["member_code"],
-            "full_name": result["full_name"],
+            "member_code": member_code,
+            "full_name": full_name,
             "default_password": pwd,
-            "email_sent": creds_emailed,
+            "email_sent": bool(email_configured and not is_custom_pw and pwd),
             "is_custom_password": is_custom_pw,
-            "bank_details": result.get("bank_details"),
+            "bank_details": bank_details,
             "message": resp_msg
         }
     except ValueError as ve:

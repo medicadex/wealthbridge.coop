@@ -1187,6 +1187,8 @@ function restoreSavedSession() {
       }
       updateAuthNavUI();
       loadAuthenticatedMember();
+      renderEmailVerificationBanner();
+      autoCheckEmailVerification();
       setTimeout(updateSwitcherButton, 300);
       if (currentUser.is_executive) {
         loadExecutiveData();
@@ -1495,62 +1497,9 @@ async function handleLoginSubmit(e) {
       return;
     }
 
-    // Firebase Email Verification Gate (when Firestore user has email_verified === false)
-    const verifyBox = document.getElementById("login-verify-email-box");
-    const verifyText = document.getElementById("login-verify-email-text");
-    if (verifyBox) verifyBox.classList.add("hidden");
-
-    const needsFirebaseVerify = (
-      data.user
-      && !data.user.is_admin_only
-      && data.user.email
-      && data.user.email_verified === false
-      && typeof window.firebase !== "undefined"
-      && firebase.apps && firebase.apps.length > 0
-    );
-
-    if (needsFirebaseVerify) {
-      try {
-        let fbCred = null;
-        try {
-          fbCred = await firebase.auth().signInWithEmailAndPassword(data.user.email, password);
-        } catch (fbErr) {
-          if (fbErr && (fbErr.code === "auth/user-not-found" || fbErr.code === "auth/invalid-credential")) {
-            try {
-              fbCred = await firebase.auth().createUserWithEmailAndPassword(data.user.email, password);
-            } catch (_) {
-              fbCred = null;
-            }
-          }
-        }
-        if (fbCred && fbCred.user) {
-          await fbCred.user.reload();
-          if (!fbCred.user.emailVerified) {
-            try { await fbCred.user.sendEmailVerification(); } catch (_) {}
-            window._pendingFirebaseLogin = { data, password };
-            if (verifyText) {
-              verifyText.innerHTML = `A verification link has been sent to <strong>${escapeHTML(data.user.email)}</strong>. Please open your inbox (or spam folder), click the link, then click <strong>I've Verified — Continue</strong>.`;
-            }
-            if (verifyBox) verifyBox.classList.remove("hidden");
-            showLoginAlert("📧 Please verify your email address to activate your portal session.", "info");
-            if (submitBtn) {
-              submitBtn.disabled = false;
-              submitBtn.textContent = "Sign In to Portal →";
-            }
-            return;
-          }
-          const idToken = await fbCred.user.getIdToken(true);
-          await fetch(`${API_BASE_URL}/auth/firebase-verify`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${data.token}` },
-            body: JSON.stringify({ id_token: idToken })
-          });
-          data.user.email_verified = true;
-        }
-      } catch (fbGateErr) {
-        console.warn("Firebase verification gate notice:", fbGateErr);
-      }
-    }
+    // Email verification is a non-blocking ONBOARDING step (surfaced as a
+    // dashboard nudge banner), so login is never gated on it. The member can
+    // sign in immediately and confirm their email at their own pace.
 
     // Optionally enrol this device for biometric sign-in (native app only).
     try {
@@ -1604,6 +1553,8 @@ function applyAuthenticatedSession(data, submitBtn) {
       window.location.hash = "#/dashboard";
       showMemberPortal();
       loadAuthenticatedMember();
+      renderEmailVerificationBanner();
+      autoCheckEmailVerification();
     }
 
     if (data.login_prompts && data.login_prompts.length > 0) {
@@ -1817,55 +1768,90 @@ function quickLoginAs(memberCode, password) {
   handleLoginSubmit(new Event("submit"));
 }
 
-async function resendFirebaseVerificationEmail() {
-  const btn = document.getElementById("btn-resend-fb-verify");
-  if (btn) { btn.disabled = true; btn.textContent = "Sending..."; }
-  try {
-    const user = (typeof window.firebase !== "undefined" && firebase.apps && firebase.apps.length) ? firebase.auth().currentUser : null;
-    if (!user) {
-      alert("Please click Sign In first so we can locate your account and resend the verification email.");
-      return;
-    }
-    await user.sendEmailVerification();
-    showLoginAlert(`✅ Verification email resent to ${user.email}. Check your inbox and spam folder.`, "success");
-  } catch (err) {
-    showLoginAlert(`⚠️ Could not resend email: ${err && err.message ? err.message : "Please try again in a minute."}`, "error");
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Resend Verification Email"; }
+// -----------------------------------------------------------------------------
+// EMAIL VERIFICATION NUDGE (non-blocking onboarding step)
+// -----------------------------------------------------------------------------
+// Email verification is never a login gate. The dashboard shows a nudge until
+// Firebase reports the address as verified (checked server-side), which works
+// for both brand-new applicants and existing members.
+function renderEmailVerificationBanner() {
+  const banner = document.getElementById("email-verify-banner");
+  if (!banner) return;
+  const unverified = Boolean(
+    currentUser && !currentUser.is_admin_only && currentUser.email && currentUser.email_verified === false
+  );
+  if (!unverified) {
+    banner.classList.add("hidden");
+    return;
   }
+  const addrEl = document.getElementById("email-verify-address");
+  if (addrEl) addrEl.textContent = currentUser.email;
+  banner.classList.remove("hidden");
 }
-window.resendFirebaseVerificationEmail = resendFirebaseVerificationEmail;
+window.renderEmailVerificationBanner = renderEmailVerificationBanner;
 
-async function retryFirebaseVerifiedLogin() {
-  const pending = window._pendingFirebaseLogin;
-  if (!pending || !pending.data) {
-    handleLoginSubmit(new Event("submit"));
+// Silently flips the nudge off once the member has clicked the emailed link.
+async function autoCheckEmailVerification() {
+  if (!currentUser || currentUser.is_admin_only || currentUser.email_verified) {
+    renderEmailVerificationBanner();
     return;
   }
   try {
-    const fbUser = (typeof window.firebase !== "undefined" && firebase.apps && firebase.apps.length) ? firebase.auth().currentUser : null;
-    if (fbUser) {
-      await fbUser.reload();
-      if (!fbUser.emailVerified) {
-        showLoginAlert("⚠️ Your email is still not verified. Please click the link in your email first.", "error");
-        return;
-      }
-      const idToken = await fbUser.getIdToken(true);
-      await fetch(`${API_BASE_URL}/auth/firebase-verify`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${pending.data.token}` },
-        body: JSON.stringify({ id_token: idToken })
-      });
+    const res = await fetch(`${API_BASE_URL}/auth/email-verification-status`);
+    const data = await res.json().catch(() => ({}));
+    if (data && data.email_verified) {
+      currentUser.email_verified = true;
+      localStorage.setItem("wmc_user", JSON.stringify(currentUser));
     }
-    window._pendingFirebaseLogin = null;
-    const verifyBox = document.getElementById("login-verify-email-box");
-    if (verifyBox) verifyBox.classList.add("hidden");
-    handleLoginSubmit(new Event("submit"));
+  } catch (_) {}
+  renderEmailVerificationBanner();
+}
+window.autoCheckEmailVerification = autoCheckEmailVerification;
+
+async function refreshEmailVerificationStatus() {
+  const btn = document.getElementById("btn-email-verify-refresh");
+  if (btn) { btn.disabled = true; btn.textContent = "Checking..."; }
+  try {
+    const res = await fetch(`${API_BASE_URL}/auth/email-verification-status`);
+    const data = await res.json().catch(() => ({}));
+    if (data && data.email_verified) {
+      if (currentUser) {
+        currentUser.email_verified = true;
+        localStorage.setItem("wmc_user", JSON.stringify(currentUser));
+      }
+      renderEmailVerificationBanner();
+      alert("✅ Thank you — your email address is now verified.");
+    } else {
+      alert("⚠️ Not verified yet. Please open the link in your email inbox (check spam/junk too), then try again.");
+    }
   } catch (err) {
-    showLoginAlert("⚠️ Could not confirm verification yet. Please try Sign In again.", "error");
+    console.warn("Email verification refresh failed:", err);
+    alert("⚠️ Could not check the verification status right now. Please try again.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "I've Verified — Refresh"; }
   }
 }
-window.retryFirebaseVerifiedLogin = retryFirebaseVerifiedLogin;
+window.refreshEmailVerificationStatus = refreshEmailVerificationStatus;
+
+async function resendEmailVerification() {
+  const btn = document.getElementById("btn-email-verify-resend");
+  if (btn) { btn.disabled = true; btn.textContent = "Sending..."; }
+  try {
+    const res = await fetch(`${API_BASE_URL}/auth/resend-email-verification`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      alert(`✅ ${data.message || "Verification link sent — please check your inbox."}`);
+    } else {
+      alert(`⚠️ ${formatApiErrorMessage(data.detail, "Could not send the verification email right now.")}`);
+    }
+  } catch (err) {
+    console.warn("Resend verification failed:", err);
+    alert("⚠️ Could not reach the server. Please try again.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Resend Link"; }
+  }
+}
+window.resendEmailVerification = resendEmailVerification;
 
 async function handleLogout(isManual = true, reason = "MANUAL") {
   if (window.wmcInactivityManager) {
@@ -2146,6 +2132,7 @@ function showMemberPortal() {
     navigateTo("executive");
   } else {
     navigateTo("dashboard");
+    renderEmailVerificationBanner();
   }
 }
 window.showMemberPortal = showMemberPortal;
@@ -2343,6 +2330,8 @@ window.switchExecutiveTab = switchExecutiveTab;
 // -----------------------------------------------------------------------------
 async function loadAuthenticatedMember() {
   if (!currentUser) return;
+
+  renderEmailVerificationBanner();
 
   if (currentUser.is_admin_only) {
     document.getElementById("portal-member-name").textContent = currentUser.full_name;
@@ -8991,30 +8980,13 @@ async function handleRegistrationSubmit(e) {
     const memberName = data.full_name || `${firstName} ${lastName}`;
     const initialPwd = data.default_password || rawPass || "";
 
-    // Enroll in Firebase Auth and send email verification link
-    let fbVerifyNote = "";
-    if (typeof window.firebase !== "undefined" && firebase.apps && firebase.apps.length > 0 && email && initialPwd) {
-      try {
-        let fbUser = null;
-        try {
-          const cred = await firebase.auth().createUserWithEmailAndPassword(email, initialPwd);
-          fbUser = cred.user;
-        } catch (fbRegErr) {
-          if (fbRegErr && fbRegErr.code === "auth/email-already-in-use") {
-            const cred = await firebase.auth().signInWithEmailAndPassword(email, initialPwd).catch(() => null);
-            fbUser = cred ? cred.user : null;
-          }
-        }
-        if (fbUser && !fbUser.emailVerified) {
-          await fbUser.sendEmailVerification();
-          fbVerifyNote = ` A verification link was also sent to ${email} — please verify your email before signing in.`;
-        }
-      } catch (fbErr) {
-        console.warn("Firebase registration verification notice:", fbErr);
-      }
-    }
+    // Email verification is handled server-side: the single welcome email now
+    // carries the verification link (minted with firebase-admin), so no browser
+    // Firebase call is needed here. The member confirms it from the dashboard.
+    const fbVerifyNote = " A verification link is included in your welcome email — confirm it anytime from your dashboard.";
 
-    showRegAlert(`✅ ${data.message || 'Registration successful!'} Assigned Member Code: ${assignedCode}. Initial Password: ${initialPwd}.${fbVerifyNote}`, "success");
+    const credLine = initialPwd ? ` Member Code: ${assignedCode} · Temporary Password: ${initialPwd}.` : ` Member Code: ${assignedCode}.`;
+    showRegAlert(`✅ ${data.message || 'Registration successful!'}${credLine}${fbVerifyNote}`, "success");
     submitBtn.textContent = "Registered Successfully!";
 
     setTimeout(() => {
@@ -9024,9 +8996,12 @@ async function handleRegistrationSubmit(e) {
       document.getElementById("registration-form").reset();
       hideRegAlert();
       
-      // Store credentials for login step
+      // Store credentials for login step. Only flag the password as a
+      // system-generated temporary one (which must be changed on first sign-in)
+      // when the applicant did not choose their own.
       window._pendingRegisteredMemberCode = assignedCode;
       window._pendingRegisteredPassword = initialPwd;
+      window._pendingRegisteredPwdIsTemp = Boolean(initialPwd && !data.is_custom_password);
 
       // Pop up Statutory Cooperative Bank Details Prompt
       openRegistrationBankPromptModal(assignedCode, data.bank_details);
@@ -20271,9 +20246,59 @@ function openRegistrationBankPromptModal(memberCode, bankDetails) {
     }
   }
 
+  // Temporary credentials (registration only) — surface them ON SCREEN so the
+  // member can copy the password before the transient success alert disappears.
+  const credBlock = document.getElementById("prompt-credentials-block");
+  const credCodeEl = document.getElementById("prompt-cred-code");
+  const credPwdEl = document.getElementById("prompt-cred-password");
+  const tempPwd = window._pendingRegisteredPassword || "";
+  if (credBlock && credPwdEl) {
+    if (tempPwd) {
+      if (credCodeEl) credCodeEl.textContent = code;
+      credPwdEl.textContent = tempPwd;
+      credBlock.classList.remove("hidden");
+    } else {
+      credBlock.classList.add("hidden");
+    }
+  }
+
   modal.classList.remove("hidden");
 }
 window.openRegistrationBankPromptModal = openRegistrationBankPromptModal;
+
+function copyRegistrationCredentials() {
+  const code = (window._pendingRegisteredMemberCode || "").trim();
+  const pwd = (window._pendingRegisteredPassword || "").trim();
+  const line = `Member Code: ${code}\nTemporary Password: ${pwd}`;
+  const flash = () => {
+    const btn = document.querySelector("#prompt-credentials-block button");
+    if (!btn) return;
+    const prev = btn.textContent;
+    btn.textContent = "Copied ✓";
+    setTimeout(() => { btn.textContent = prev; }, 1500);
+  };
+  const legacyCopy = () => {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = line;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      flash();
+    } catch (_) {}
+  };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(line).then(flash).catch(legacyCopy);
+      return;
+    }
+  } catch (_) {}
+  legacyCopy();
+}
+window.copyRegistrationCredentials = copyRegistrationCredentials;
 
 function closeRegistrationBankPromptModal() {
   const modal = document.getElementById("modal-registration-bank-prompt");

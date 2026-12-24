@@ -791,8 +791,16 @@ def dispatch_welcome_email(
     full_name: str,
     member_code: str,
     bank_details: Optional[Dict[str, Any]] = None,
+    password: Optional[str] = None,
+    verify_link: Optional[str] = None,
 ) -> None:
-    """Sends a Welcome / Onboarding email to a newly registered member with Member Code, fee instructions & KYC checklist."""
+    """Sends a Welcome / Onboarding email to a newly registered member with Member Code, fee instructions & KYC checklist.
+
+    When a temporary `password` is supplied it is embedded in this SINGLE welcome
+    email (there is no separate credentials mail on registration) together with a
+    prompt to change it on first sign-in. When `verify_link` is supplied the email
+    verification link is embedded here too — again a single email, no separate mail.
+    """
     if not is_email_category_enabled(db, "welcome"):
         return
     addr = str(email or "").strip().lower()
@@ -803,22 +811,65 @@ def dispatch_welcome_email(
     acct_num = bd.get("account_number") or "1140591312"
     acct_name = bd.get("account_name") or SOCIETY_NAME
     total_fee = float(bd.get("total_amount") or 3000.0)
+    pwd = str(password or "").strip()
+    link = str(verify_link or "").strip()
     title = f"Welcome to Wealthbridge Cooperative ({member_code})"
+    creds_block = ""
+    if pwd:
+        creds_block = (
+            f"Your Portal Sign-In Credentials:\n"
+            f"   Member Code: {member_code}\n"
+            f"   Temporary Password: {pwd}\n"
+            f"   For your security, please change this password immediately after your first sign-in.\n\n"
+        )
+    verify_step = (
+        f"2. Verify your email address — open this link:\n   {link}\n"
+        if link
+        else "2. Verify your email address (a verification link will be sent to your inbox).\n"
+    )
     msg = (
         f"Dear {full_name},\n\n"
         f"Welcome to {SOCIETY_NAME}! Your membership application has been registered.\n\n"
         f"Assigned Member Code: {member_code}\n\n"
+        f"{creds_block}"
         f"Next Steps to Activate Full Membership:\n"
-        f"1. Verify your email address using the Firebase verification link sent to your inbox.\n"
-        f"2. Remit your Statutory Entrance & Passbook Onboarding Fee (NGN {total_fee:,.2f}) via Pay Online (Squad) inside the portal or transfer to:\n"
+        f"1. Sign in at {PORTAL_URL} with the credentials above and change your password.\n"
+        f"{verify_step}"
+        f"3. Remit your Statutory Entrance & Passbook Onboarding Fee (NGN {total_fee:,.2f}) via Pay Online (Squad) inside the portal or transfer to:\n"
         f"   Bank: {bank_name}\n"
         f"   Account Number: {acct_num}\n"
         f"   Account Name: {acct_name}\n"
         f"   Narration: {member_code} Registration\n"
-        f"3. Complete your 6 compulsory KYC fields (Legal Name, Verified Phone, Email, Residential Address, NIN, Passport Photo) on your Profile page.\n\n"
+        f"4. Complete your 6 compulsory KYC fields (Legal Name, Verified Phone, Email, Residential Address, NIN, Passport Photo) on your Profile page.\n\n"
         f"Once confirmed by the Secretariat, full cooperative savings, loans, and marketplace access will be unlocked."
     )
-    html_body = _build_html_body(title=title, message=msg, category="WELCOME", severity="SUCCESS", action_route="profile")
+    html_body = _build_html_body(title=title, message=msg, category="WELCOME", severity="SUCCESS", action_route="login")
+    EmailService.send_async([addr], subject=f"[Wealthbridge] {title}", text_body=msg, html_body=html_body, bcc=False)
+
+
+def dispatch_verification_email(db: Any, email: str, full_name: str, verify_link: str) -> None:
+    """Sends a standalone 'verify your email' reminder carrying the link.
+
+    Used only by the dashboard "Resend link" action (a user-initiated reminder),
+    never by registration — registration embeds the link in the single welcome email.
+    """
+    if not is_email_category_enabled(db, "welcome"):
+        return
+    addr = str(email or "").strip().lower()
+    link = str(verify_link or "").strip()
+    if not addr or "@" not in addr or not link:
+        return
+    title = "Verify your Wealthbridge email address"
+    msg = (
+        f"Dear {full_name or 'Cooperator'},\n\n"
+        f"Please confirm your email address to complete your Wealthbridge Cooperative "
+        f"account assurance. Open the link below in your browser:\n\n"
+        f"   {link}\n\n"
+        f"Once verified, return to the portal and click \"I've Verified — Refresh\" "
+        f"to clear the notice. If you did not request this, you can ignore this email.\n\n"
+        f"Portal: {PORTAL_URL}\nSupport: {OFFICIAL_EMAIL}"
+    )
+    html_body = _build_html_body(title=title, message=msg, category="WELCOME", severity="INFO", action_route="login")
     EmailService.send_async([addr], subject=f"[Wealthbridge] {title}", text_body=msg, html_body=html_body, bcc=False)
 
 
