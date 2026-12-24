@@ -761,6 +761,8 @@ class WealthbridgeFirestoreDB(
             "last_name": m.get("last_name"),
             "full_name": f"{m.get('first_name', '')} {m.get('last_name', '')}".strip(),
             "membership_status": m.get("status"),
+            "admission_date": m.get("admission_date") or (str(m.get("created_at") or "")[:10] or None),
+            "created_at": m.get("created_at"),
             "registration_fee_paid": reg_paid,
             "kyc_completion_percent": kyc_pct,
             "email_verified": bool(m.get("email_verified", False)),

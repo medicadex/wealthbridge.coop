@@ -4739,6 +4739,67 @@
               </div>
             </div>
 
+            <!-- Compulsory Dues Audit — dues accrue monthly from the member's join month -->
+            <div class="mt-6 pt-4 border-t border-slate-200">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
+                <div>
+                  <div class="flex items-center gap-2 mb-1">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-200">Audit</span>
+                    <span class="text-xs text-slate-400 font-mono">Dues start from join month</span>
+                  </div>
+                  <h4 class="text-base font-bold text-wmcNavy-950">Compulsory Dues Audit</h4>
+                  <p class="text-xs text-slate-500">Reconciles every member's Welfare Fund and Development (Admin) Levy against the month they joined. Flags missing dues, overpayments, and any charge dated before the member joined.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <input type="month" id="dues-audit-period" class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono" />
+                  <button type="button" onclick="runDuesAudit()" class="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition shadow-sm flex items-center gap-1.5 active:scale-95">
+                    <span>▶ Run Audit</span>
+                  </button>
+                  <button type="button" onclick="exportDuesAuditCsv()" class="px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold transition active:scale-95">
+                    <span>⬇ CSV</span>
+                  </button>
+                </div>
+              </div>
+
+              <div id="dues-audit-summary" class="grid grid-cols-2 lg:grid-cols-4 gap-3"></div>
+              <div id="dues-audit-meta" class="text-[11px] text-slate-500 mt-2 mb-3"></div>
+
+              <div class="flex items-center justify-end mb-2">
+                <select id="dues-audit-filter" onchange="renderDuesAuditTable()" class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700">
+                  <option value="all">All members</option>
+                  <option value="arrears">Only members in arrears</option>
+                  <option value="overpaid">Only overpayments</option>
+                  <option value="prejoin">Only pre-join anomalies</option>
+                </select>
+              </div>
+
+              <div class="overflow-x-auto rounded-xl border border-slate-200">
+                <table class="w-full text-left text-xs">
+                  <thead class="bg-slate-50 text-slate-500 uppercase font-semibold">
+                    <tr>
+                      <th class="p-3">Member</th>
+                      <th class="p-3">Joined</th>
+                      <th class="p-3 text-right">Months</th>
+                      <th class="p-3 text-right">Welfare Due</th>
+                      <th class="p-3 text-right">Welfare Paid</th>
+                      <th class="p-3 text-right">Welfare Missing</th>
+                      <th class="p-3 text-right">Dev Levy Due</th>
+                      <th class="p-3 text-right">Dev Levy Paid</th>
+                      <th class="p-3 text-right">Dev Levy Missing</th>
+                      <th class="p-3 text-right">Overpaid</th>
+                      <th class="p-3 text-center">Flags</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dues-audit-tbody" class="divide-y divide-slate-100">
+                    <tr>
+                      <td colspan="11" class="p-4 text-center text-slate-400">Click "Run Audit" to reconcile all members.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div id="dues-audit-total" class="text-right text-xs font-bold text-slate-700 mt-2"></div>
+            </div>
+
           </div>
 
           <!-- DESK 2.5: TARGET SAVINGS DESK (EXECUTIVE OVERSIGHT) -->

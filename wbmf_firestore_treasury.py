@@ -225,6 +225,247 @@ class FirestoreTreasuryMixin:
             "target_savings": max(0.0, round(exp_tgt - paid_tgt, 2)),
         }
 
+    # Ledger categories mapped to the advice's paid_* counters.
+    _LEDGER_PAID_KEYS = {
+        "WELFARE_FUND": "paid_welfare",
+        "ADMINISTRATIVE_LEVY": "paid_admin_levy",
+        "TARGET_SAVINGS": "paid_targets",
+        "SHARE_CAPITAL": "paid_shares",
+        "SAVINGS": "paid_savings",
+        "REGISTRATION_FEE": "paid_registration",
+        "LOAN_REPAYMENT": "paid_loan",
+        "DISCIPLINARY_FINE": "paid_fines",
+    }
+
+    @staticmethod
+    def _advice_doc_id(adv: Dict[str, Any], member_id: Any) -> str:
+        """Returns an advice's real Firestore document path. Advice documents are keyed
+        ``{member_id}__{period}``; the stored ``id`` field is a legacy numeric sequence
+        and must never be used as a document path (writing to it updates the wrong doc)."""
+        return str(adv.get("_doc_id") or f"{member_id}__{adv.get('billing_period')}")
+
+    def _reconcile_advice_paid_from_ledger(self, advice: Dict[str, Any], member_id: int) -> bool:
+        """Keeps an advice's paid counters truthful when a payment reaches the ledger
+        through a channel that did not also update the advice document (Squad webhook,
+        manual verification, direct credit). Re-derives each paid_* bucket from the
+        member's non-reversed CREDIT transactions dated in the billing month and adopts
+        the larger figure, so a genuine recorded payment is never lost."""
+        period = str(advice.get("billing_period") or "")
+        if len(period) != 7:
+            return False
+        txns = [
+            t for t in self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
+            if str(t.get("transaction_type") or "").upper() == "CREDIT"
+            and str(t.get("status") or "").upper() != "REVERSED"
+            and str(t.get("transaction_date") or t.get("created_at") or "")[:7] == period
+        ]
+        if not txns:
+            return False
+        changed = False
+        bucket_total = 0.0
+        for cat, key in self._LEDGER_PAID_KEYS.items():
+            tx_sum = round(sum(float(t.get("amount") or 0.0) for t in txns
+                               if str(t.get("ledger_category") or "").upper() == cat), 2)
+            current = float(advice.get(key) or 0.0)
+            bucket_total += tx_sum if tx_sum > current else current
+            if tx_sum > current + 0.01:
+                advice[key] = tx_sum
+                changed = True
+        bucket_total = round(bucket_total, 2)
+        if bucket_total > float(advice.get("total_amount_paid") or 0.0) + 0.01:
+            advice["total_amount_paid"] = bucket_total
+            changed = True
+        if not changed:
+            return False
+        tot_exp = float(advice.get("total_expected_amount") or advice.get("total_amount") or 0.0)
+        tot_paid = float(advice["total_amount_paid"])
+        out_bal = max(0.0, round(tot_exp - tot_paid, 2))
+        advice["outstanding_balance"] = out_bal
+        advice["status"] = "FULLY_SETTLED" if out_bal <= 0.01 else ("PARTIALLY_PAID" if tot_paid > 0 else "DUE")
+        advice["updated_at"] = self._now_iso()
+        docid = self._advice_doc_id(advice, member_id)
+        # ``_doc_id`` is injected on read, not a real field — never persist it, and
+        # keep the stored ``id`` aligned with the canonical document path.
+        advice.pop("_doc_id", None)
+        advice["id"] = docid
+        self.fs.set_doc("payment_advices", docid, advice)
+        return True
+
+    # ── Compulsory Dues Audit (Secretariat reconciliation desk) ───────────
+    @staticmethod
+    def _dues_audit_months(reg_ym: str, period_ym: str) -> List[str]:
+        """Inclusive list of YYYY-MM strings from reg_ym through period_ym (no 36-month cap)."""
+        try:
+            y, m = int(reg_ym[:4]), int(reg_ym[5:7])
+            ey, em = int(period_ym[:4]), int(period_ym[5:7])
+        except Exception:
+            return []
+        months: List[str] = []
+        while (y, m) <= (ey, em):
+            months.append(f"{y:04d}-{m:02d}")
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+        return months
+
+    @staticmethod
+    def _sum_dues_credits(txns: List[Dict[str, Any]], category: str, before_ym: Optional[str] = None) -> float:
+        """Sums non-reversed CREDIT transactions whose ledger_category matches `category`.
+        When `before_ym` is given, only transactions dated strictly before that month count."""
+        total = 0.0
+        for t in txns:
+            if str(t.get("transaction_type") or "").upper() != "CREDIT":
+                continue
+            if str(t.get("status") or "").upper() == "REVERSED":
+                continue
+            if str(t.get("ledger_category") or "").upper() != category:
+                continue
+            if before_ym:
+                tdate = str(t.get("transaction_date") or t.get("created_at") or "")
+                if not (len(tdate) >= 7 and tdate[:7] < before_ym):
+                    continue
+            total += float(t.get("amount") or 0.0)
+        return round(total, 2)
+
+    def _audit_member_dues_row(
+        self,
+        m: Dict[str, Any],
+        period: str,
+        welfare_rate: float,
+        admin_rate: float,
+        member_txns: List[Dict[str, Any]],
+        member_adv: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        mid = m.get("id")
+        first = str(m.get("first_name") or "").strip()
+        last = str(m.get("last_name") or "").strip()
+        name = str(m.get("full_name") or "").strip() or f"{first} {last}".strip() or f"Member #{mid}"
+        status_val = str(m.get("status") or m.get("membership_status") or "").upper()
+        raw_reg = str(m.get("admission_date") or m.get("created_at") or "").strip()
+        reg_ym = raw_reg[:7] if (len(raw_reg) >= 7 and raw_reg[4] == "-") else ""
+        # Dues only accrue for members actually on the register (active/suspended).
+        applicable = status_val in ("ACTIVE", "SUSPENDED")
+
+        paid_w = self._sum_dues_credits(member_txns, "WELFARE_FUND")
+        paid_a = self._sum_dues_credits(member_txns, "ADMINISTRATIVE_LEVY")
+        # Some payments were posted on advice rows without a matching ledger-category
+        # transaction; take the larger of the two so nothing is double-counted.
+        paid_w = max(paid_w, round(sum(float(a.get("paid_welfare") or 0.0) for a in member_adv), 2))
+        paid_a = max(paid_a, round(sum(float(a.get("paid_admin_levy") or 0.0) for a in member_adv), 2))
+
+        months = self._dues_audit_months(reg_ym, period) if (reg_ym and applicable) else []
+        month_count = len(months)
+        exp_w = round(welfare_rate * month_count, 2)
+        exp_a = round(admin_rate * month_count, 2)
+
+        missing_w = round(max(0.0, exp_w - paid_w), 2) if applicable else 0.0
+        missing_a = round(max(0.0, exp_a - paid_a), 2) if applicable else 0.0
+        over_w = round(max(0.0, paid_w - exp_w), 2) if applicable else 0.0
+        over_a = round(max(0.0, paid_a - exp_a), 2) if applicable else 0.0
+
+        # Anomaly: an advice was issued (and billed) for a month before the member joined.
+        pre_join_advice_months: List[str] = []
+        if reg_ym:
+            for a in member_adv:
+                bp = str(a.get("billing_period") or "")
+                if bp and bp < reg_ym:
+                    billed = float(a.get("amount_welfare") or 0.0) + float(a.get("amount_admin_levy") or 0.0)
+                    if billed > 0.01:
+                        pre_join_advice_months.append(bp)
+        # Anomaly: dues actually paid for a month before the member joined.
+        pre_join_paid = 0.0
+        if reg_ym:
+            pre_join_paid = round(
+                self._sum_dues_credits(member_txns, "WELFARE_FUND", before_ym=reg_ym)
+                + self._sum_dues_credits(member_txns, "ADMINISTRATIVE_LEVY", before_ym=reg_ym),
+                2,
+            )
+
+        return {
+            "member_id": mid,
+            "member_code": m.get("member_code") or "",
+            "member_name": name,
+            "membership_status": status_val or "UNKNOWN",
+            "contribution_tier": m.get("contribution_tier") or "STANDARD",
+            "dues_applicable": applicable,
+            "registration_date": raw_reg[:10],
+            "registration_month": reg_ym,
+            "months_accrued": month_count,
+            "welfare": {"rate": welfare_rate, "expected": exp_w, "paid": paid_w, "missing": missing_w, "overpaid": over_w},
+            "admin_levy": {"rate": admin_rate, "expected": exp_a, "paid": paid_a, "missing": missing_a, "overpaid": over_a},
+            "total_missing": round(missing_w + missing_a, 2),
+            "total_overpaid": round(over_w + over_a, 2),
+            "pre_join_advice_months": sorted(pre_join_advice_months),
+            "pre_join_paid": pre_join_paid,
+        }
+
+    def run_member_dues_audit(
+        self,
+        as_of_period: Optional[str] = None,
+        member_id: Optional[int] = None,
+        **kwargs,
+    ) -> Dict[str, Any]:
+        """Audits every member's compulsory dues against the bylaw rule that dues
+        accrue monthly from the member's admission (join) month.
+
+        Establishes, per member: the registration/dues-start month, the expected
+        vs collected Welfare Fund and Development/Administrative Levy ("dev due"),
+        arrears (missing), overpayments, and any pre-join billing/payment anomalies.
+        """
+        period = str(as_of_period or "").strip() or datetime.now(timezone.utc).strftime("%Y-%m")
+        try:
+            int(period[:4]); int(period[5:7])
+        except Exception:
+            period = datetime.now(timezone.utc).strftime("%Y-%m")
+
+        rates = self._monthly_compulsory_dues_rates()
+        welfare_rate = float(rates.get("welfare") or 0.0)
+        admin_rate = float(rates.get("admin_levy") or 0.0)
+
+        if member_id:
+            one = self.fs.get_doc("members", str(member_id))
+            members = [one] if one else []
+        else:
+            members = self.fs.list_collection("members", page_size=10000)
+
+        # Index advices and transactions by member in one full read each
+        # (quota-friendly: 2 collection scans instead of per-member queries).
+        adv_by_member: Dict[str, List[Dict[str, Any]]] = {}
+        for a in self.fs.list_collection("payment_advices", page_size=10000):
+            adv_by_member.setdefault(str(a.get("member_id")), []).append(a)
+        txn_by_member: Dict[str, List[Dict[str, Any]]] = {}
+        for t in self.fs.list_collection("transactions", page_size=10000):
+            txn_by_member.setdefault(str(t.get("member_id")), []).append(t)
+
+        rows = [
+            self._audit_member_dues_row(
+                m, period, welfare_rate, admin_rate,
+                txn_by_member.get(str(m.get("id")), []),
+                adv_by_member.get(str(m.get("id")), []),
+            )
+            for m in members
+        ]
+        rows.sort(key=lambda r: (r["total_missing"] + r["total_overpaid"], r["pre_join_paid"]), reverse=True)
+
+        summary = {
+            "as_of_period": period,
+            "welfare_monthly_rate": welfare_rate,
+            "admin_levy_monthly_rate": admin_rate,
+            "total_members": len(rows),
+            "members_with_arrears": sum(1 for r in rows if r["total_missing"] > 0.01),
+            "members_with_overpayment": sum(1 for r in rows if r["total_overpaid"] > 0.01),
+            "members_with_prejoin_billing": sum(1 for r in rows if r["pre_join_advice_months"]),
+            "members_with_prejoin_payment": sum(1 for r in rows if r["pre_join_paid"] > 0.01),
+            "total_welfare_missing": round(sum(r["welfare"]["missing"] for r in rows), 2),
+            "total_admin_missing": round(sum(r["admin_levy"]["missing"] for r in rows), 2),
+            "total_welfare_overpaid": round(sum(r["welfare"]["overpaid"] for r in rows), 2),
+            "total_admin_overpaid": round(sum(r["admin_levy"]["overpaid"] for r in rows), 2),
+            "total_missing": round(sum(r["total_missing"] for r in rows), 2),
+            "total_overpaid": round(sum(r["total_overpaid"] for r in rows), 2),
+        }
+        return {"status": "success", "summary": summary, "members": rows}
+
     def generate_or_get_monthly_advice(self, member_id: int, billing_period: Optional[str] = None, **kwargs) -> Dict[str, Any]:
         period = billing_period or datetime.now(timezone.utc).strftime("%Y-%m")
         m = self.fs.get_doc("members", str(member_id))
@@ -238,9 +479,22 @@ class FirestoreTreasuryMixin:
 
         doc_id = f"{member_id}__{period}"
         adv_rows = self.fs.query_eq("payment_advices", "member_id", int(member_id), limit=100)
-        advice_by_period = {str(a.get("billing_period") or ""): a for a in adv_rows if a.get("billing_period")}
-        existing = advice_by_period.get(period) or self.fs.get_doc("payment_advices", doc_id)
+        # Advice documents are canonically keyed ``{member_id}__{period}``. Legacy
+        # duplicates named by the old numeric sequence id may still exist; always
+        # prefer the canonical document so reads and writes stay on one record.
+        advice_by_period: Dict[str, Dict[str, Any]] = {}
+        for a in adv_rows:
+            per = str(a.get("billing_period") or "")
+            if not per:
+                continue
+            if per not in advice_by_period or str(a.get("_doc_id") or "") == f"{member_id}__{per}":
+                advice_by_period[per] = a
+        existing = self.fs.get_doc("payment_advices", doc_id) or advice_by_period.get(period)
         if existing:
+            # Re-derive paid counters from the ledger first: a payment posted through a
+            # channel that bypassed the advice document would otherwise make this advice
+            # (and the rolling arrears it feeds) understate what the member has paid.
+            self._reconcile_advice_paid_from_ledger(existing, member_id)
             if not is_before_reg and existing.get("status") != "FULLY_SETTLED":
                 prior = self._compute_prior_unpaid_dues_and_targets(member_id, reg_ym, period, rates, target_rate, advice_by_period=advice_by_period)
                 base_w = float(existing.get("base_welfare") if existing.get("base_welfare") is not None else rates["welfare"])
@@ -337,6 +591,9 @@ class FirestoreTreasuryMixin:
             "created_at": self._now_iso(),
         }
         self.fs.set_doc("payment_advices", doc_id, doc)
+        # A member may have already paid this month before the advice was first issued;
+        # fold those ledger payments into the fresh advice so it is not shown as unpaid.
+        self._reconcile_advice_paid_from_ledger(doc, member_id)
         return doc
 
     def get_member_remittance_advice(self, member_id: int, exclude_reference: Optional[str] = None) -> Dict[str, Any]:
@@ -437,7 +694,7 @@ class FirestoreTreasuryMixin:
         prog = round(min(100.0, (tot_paid / tot_exp) * 100.0), 1) if tot_exp > 0 else 100.0
         full_name = f"{m.get('first_name', '')} {m.get('last_name', '')}".strip() or a.get("member_name") or f"Member #{mid}"
         return {
-            "id": a.get("id"),
+            "id": str(a.get("_doc_id") or a.get("id") or ""),
             "advice_reference": a.get("advice_reference"),
             "member_id": a.get("member_id"),
             "member_code": m.get("member_code") or a.get("member_code") or "",
@@ -586,7 +843,7 @@ class FirestoreTreasuryMixin:
         )
 
         # Update advice paid counters so subsequent payments in the same month never re-bill compulsory dues
-        doc_id = str(adv.get("id") or f"{member_id}__{adv.get('billing_period')}")
+        doc_id = self._advice_doc_id(adv, member_id)
         tot_paid = round(float(adv.get("total_amount_paid") or 0.0) + float(total_amount), 2)
         tot_exp = float(adv.get("total_expected_amount") or adv.get("total_amount") or 0.0)
         out_bal = max(0.0, round(tot_exp - tot_paid, 2))
@@ -1293,7 +1550,7 @@ class FirestoreTreasuryMixin:
         patch["outstanding_balance"] = new_out
         patch["status"] = "FULLY_SETTLED" if new_out <= 0.01 else "PARTIALLY_PAID"
         patch["updated_at"] = now_iso
-        adv_doc_id = str(adv.get("id") or f"{member_id}__{adv.get('billing_period')}")
+        adv_doc_id = self._advice_doc_id(adv, member_id)
         return {"doc_id": adv_doc_id, "patch": patch}
 
     def _reverse_and_repost_remittance(self, group_reference: str, member_id: int, source: str, transaction_type: str,

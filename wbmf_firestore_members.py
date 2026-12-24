@@ -212,6 +212,47 @@ class FirestoreMembersMixin:
         m.update(patch)
         return {"status": "success", "data": self._safe_member(m)}
 
+    def correct_member_admission_date(self, member_id: int, new_admission_date: str,
+                                      officer_id: Any = None, officer_name: str = "",
+                                      officer_role: str = "", reason: str = "", **kwargs) -> Dict[str, Any]:
+        """Secretariat correction: sets a member's admission (join) date so that
+        compulsory dues accrue from the correct month (bylaw: dues start the month a
+        member joined). The before/after values are written to the audit trail."""
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        nd = str(new_admission_date or "").strip()
+        if len(nd) < 10 or nd[4] != "-" or nd[7] != "-":
+            raise ValueError("admission_date must be in YYYY-MM-DD format.")
+        try:
+            datetime(int(nd[:4]), int(nd[5:7]), int(nd[8:10]))
+        except Exception:
+            raise ValueError("admission_date is not a valid calendar date.")
+        old = str(m.get("admission_date") or m.get("created_at") or "")[:10]
+        patch = {"admission_date": nd, "updated_at": self._now_iso()}
+        self.fs.set_doc("members", str(member_id), patch)
+        m.update(patch)
+        try:
+            self.log_audit_event(
+                user_id=officer_id,
+                actor_name=officer_name or str(officer_id or "Secretariat"),
+                actor_role=officer_role or "SECRETARIAT",
+                action="CORRECT_ADMISSION_DATE",
+                resource_type="members",
+                resource_id=str(member_id),
+                details_before={"admission_date": old},
+                details_after={"admission_date": nd, "reason": reason},
+            )
+        except Exception:
+            pass
+        return {
+            "status": "success",
+            "member_id": member_id,
+            "previous_admission_date": old,
+            "admission_date": nd,
+            "data": self._safe_member(m),
+        }
+
     def admin_reset_member_password(self, member_id: int, reset_by: Any = None, new_password: Optional[str] = None, **kwargs) -> Dict[str, Any]:
         m = self.fs.get_doc("members", str(member_id))
         if not m:

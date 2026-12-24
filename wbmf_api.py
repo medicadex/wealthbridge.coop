@@ -94,15 +94,24 @@ else:
 async def _sanitized_http_exception_handler(request: Request, exc: StarletteHTTPException):
     """Prevents 5xx responses from leaking internal exception details (stack traces,
     SQL, file paths) to clients. The full detail is logged server-side; 4xx details
-    (user-facing validation messages) are preserved unchanged."""
+    (user-facing validation messages) and 5xx exceptions explicitly marked as public
+    (see `public_error`) are preserved unchanged."""
     detail = exc.detail
-    if exc.status_code >= 500:
+    if exc.status_code >= 500 and not getattr(exc, "_public_detail", False):
         logger.error("[API 5xx] %s %s -> %s", request.method, request.url.path, detail)
         detail = (
             "An internal error occurred while processing your request. "
             "Please try again or contact the Secretariat (wealthbridge.coopsociety@gmail.com)."
         )
     return JSONResponse(status_code=exc.status_code, content={"detail": detail}, headers=getattr(exc, "headers", None))
+
+
+def public_error(status_code: int, detail: str) -> HTTPException:
+    """Builds an HTTPException whose message is safe (and intended) to show the user.
+    Unlike ordinary 5xx errors, it is NOT replaced by the generic sanitized message."""
+    exc = HTTPException(status_code=status_code, detail=detail)
+    exc._public_detail = True
+    return exc
 
 
 @app.on_event("startup")
@@ -1735,7 +1744,7 @@ def resend_email_verification(user: Dict[str, Any] = Depends(get_current_user)):
         logger.warning(f"[RESEND VERIFY] link generation failed: {exc}")
         link = None
     if not link:
-        raise HTTPException(status_code=503, detail="A verification email could not be sent right now. Please try again shortly.")
+        raise public_error(status_code=503, detail="We could not create a verification link right now. Please try again in a few minutes, or contact the Secretariat.")
     try:
         dispatch_verification_email(db=db, email=email, full_name=user.get("full_name") or "", verify_link=link)
     except Exception as exc:
@@ -4287,7 +4296,7 @@ def get_member_id_card_data(member_id: int, user: Dict[str, Any] = Depends(get_c
             "membership_status": member.get("status", "ACTIVE"),
             "contribution_tier": member.get("contribution_tier", "STANDARD"),
             "monthly_commitment": member.get("monthly_commitment", 10000.0),
-            "date_of_admission": str(member.get("admission_date") or "2026-09-26"),
+            "date_of_admission": str(member.get("admission_date") or str(member.get("created_at") or "")[:10] or "—"),
             "masked_nin": f"******{str(member.get('identification_number', '0000'))[-4:]}" if member.get("identification_number") else "******0000",
             "passport_photo": member.get("passport_photo"),
             "kyc_completion_percent": kyc_pct,
@@ -5614,7 +5623,7 @@ def review_executive_adjustment(
 # --- F. PAYMENT ADVICE REVISION ---
 @app.post("/api/admin/payment-advices/{advice_id}/modify")
 def modify_payment_advice(
-    advice_id: int,
+    advice_id: str,
     payload: ModifyAdviceRequest,
     user: Dict[str, Any] = Depends(get_current_user)
 ):
@@ -5758,6 +5767,59 @@ def update_compulsory_due(due_id: int, payload: UpdateCompulsoryDueRequest, user
             target_amount=payload.target_amount,
             status=payload.status
         )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/admin/dues-audit")
+def run_dues_audit(
+    period: Optional[str] = Query(None, description="As-of billing period YYYY-MM (defaults to current month)"),
+    member_id: Optional[int] = Query(None, description="Limit the audit to a single member"),
+    user: Dict[str, Any] = Depends(get_current_user)
+):
+    """EXECUTIVE / AUDIT: Reconciles every member's compulsory dues (Welfare Fund and
+    Development/Administrative Levies) against the bylaw rule that dues accrue monthly
+    from the member's admission (join) month. Reports registration/dues-start month,
+    arrears (missing dues), overpayments, and any pre-join billing/payment anomalies."""
+    if not ({"view_financial_reports", "manage_finances", "view_ledger_audit", "verify_contributions"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    try:
+        if not hasattr(db, "run_member_dues_audit"):
+            raise HTTPException(status_code=501, detail="The dues audit runs on the Firestore production engine only.")
+        return db.run_member_dues_audit(as_of_period=period, member_id=member_id)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class FixAdmissionDateRequest(BaseModel):
+    member_id: int = Field(..., description="Member whose admission (join) date is being corrected")
+    admission_date: str = Field(..., description="Corrected join date (YYYY-MM-DD); compulsory dues accrue from this month")
+    reason: Optional[str] = Field(None, description="Justification for the correction (recorded in the audit trail)")
+
+
+@app.post("/api/admin/dues-audit/fix-admission-date")
+def fix_member_admission_date(payload: FixAdmissionDateRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """SECRETARIAT / EXECUTIVE: Corrects a member's admission (join) date so that compulsory
+    dues accrue from the correct month. The before/after values are recorded in the audit trail."""
+    if not ({"manage_members", "manage_finances", "view_ledger_audit"}.intersection(user.get("permissions", [])) or user.get("is_executive")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    try:
+        if not hasattr(db, "correct_member_admission_date"):
+            raise HTTPException(status_code=501, detail="Admission-date correction runs on the Firestore production engine only.")
+        return db.correct_member_admission_date(
+            member_id=payload.member_id,
+            new_admission_date=payload.admission_date,
+            officer_id=user.get("id"),
+            officer_name=user.get("full_name") or user.get("name") or "",
+            officer_role=user.get("primary_role") or "",
+            reason=payload.reason or "",
+        )
+    except HTTPException:
+        raise
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:

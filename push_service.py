@@ -230,7 +230,20 @@ def ensure_user_and_generate_verification_link(
         settings = None
         if continue_url:
             settings = fb_auth.ActionCodeSettings(url=str(continue_url), handle_code_in_app=True)
-        return fb_auth.generate_email_verification_link(addr, action_code_settings=settings)
+        try:
+            return fb_auth.generate_email_verification_link(addr, action_code_settings=settings)
+        except Exception as inner:
+            # The continue URL's domain must be allowlisted in Firebase Auth
+            # (Authentication > Settings > Authorized domains). Only that specific
+            # rejection warrants a retry — transient errors (e.g. rate limits) must
+            # NOT trigger a second call, which would only worsen the throttle.
+            if settings is None or "UNAUTHORIZED_DOMAIN" not in str(inner):
+                raise
+            logger.warning(
+                f"[FIREBASE] Continue URL {continue_url} not allowlisted ({inner}); "
+                f"falling back to the project's default verification link for {addr}."
+            )
+            return fb_auth.generate_email_verification_link(addr)
     except Exception as e:
         logger.warning(f"[FIREBASE] Could not generate verification link for {addr}: {e}")
         return None

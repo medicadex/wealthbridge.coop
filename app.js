@@ -2355,7 +2355,7 @@ async function loadAuthenticatedMember() {
   document.getElementById("portal-member-name").textContent = currentUser.full_name;
   document.getElementById("portal-member-code").textContent = currentUser.member_code;
   document.getElementById("portal-member-tier").textContent = `${currentUser.contribution_tier} Tier`;
-  document.getElementById("portal-member-date").textContent = currentUser.admission_date || "2026-09-26";
+  document.getElementById("portal-member-date").textContent = currentUser.admission_date || (currentUser.created_at ? String(currentUser.created_at).slice(0, 10) : "—");
 
   const roleBadge = document.getElementById("portal-member-role-badge");
   if (roleBadge) {
@@ -12395,7 +12395,7 @@ async function initMemberReportsCenter() {
     dvaEl.textContent = `${cachedDvaInfo.account_number} (${cachedDvaInfo.bank_name || 'Squad / GTBank'})`;
   }
   if (statusEl && currentUser.membership_status) statusEl.textContent = `${currentUser.membership_status} • BENEFITS QUALIFIED`;
-  if (admEl && currentUser.admission_date) admEl.textContent = currentUser.admission_date;
+  if (admEl) admEl.textContent = currentUser.admission_date || (currentUser.created_at ? String(currentUser.created_at).slice(0, 10) : "—");
 
   try {
     const res = await fetch(`${API_BASE_URL}/members/${memberId}/reports/years`);
@@ -15658,7 +15658,7 @@ async function loadFinancialDeskAdvices() {
           <td class="p-3 font-mono font-bold text-emerald-700">${formatNaira(total)}</td>
           <td class="p-3">${statusBadge}</td>
           <td class="p-3 text-right">
-            <button onclick="openModifyAdviceModal(${a.id}, '${escapedMemberName}', ${savings}, ${shares}, ${welfare}, ${loans}, ${reg})" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] transition shadow-sm">
+            <button onclick="openModifyAdviceModal('${a.id}', '${escapedMemberName}', ${savings}, ${shares}, ${welfare}, ${loans}, ${reg})" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] transition shadow-sm">
               ✏️ Modify
             </button>
           </td>
@@ -15672,6 +15672,173 @@ async function loadFinancialDeskAdvices() {
   }
 }
 window.loadFinancialDeskAdvices = loadFinancialDeskAdvices;
+
+// -----------------------------------------------------------------------------
+// COMPULSORY DUES AUDIT (bylaw: dues accrue monthly from the member's join month)
+// -----------------------------------------------------------------------------
+let _duesAuditData = null;
+
+async function runDuesAudit() {
+  const tbody = document.getElementById("dues-audit-tbody");
+  if (!tbody) return;
+  const periodInput = document.getElementById("dues-audit-period");
+  const period = periodInput && periodInput.value ? periodInput.value : "";
+  tbody.innerHTML = `<tr><td colspan="11" class="p-4 text-center text-slate-400">Reconciling member dues... this may take a moment.</td></tr>`;
+  try {
+    const url = `${API_BASE_URL}/admin/dues-audit` + (period ? `?period=${encodeURIComponent(period)}` : "");
+    const res = await authenticatedFetch(url);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Audit failed");
+    _duesAuditData = data;
+    renderDuesAuditSummary(data.summary || {});
+    renderDuesAuditTable();
+  } catch (err) {
+    console.error("Dues audit failed:", err);
+    tbody.innerHTML = `<tr><td colspan="11" class="p-4 text-center text-rose-500">Error: ${escapeHTML(err.message)}</td></tr>`;
+  }
+}
+window.runDuesAudit = runDuesAudit;
+
+function renderDuesAuditSummary(s) {
+  const el = document.getElementById("dues-audit-summary");
+  const meta = document.getElementById("dues-audit-meta");
+  if (!el) return;
+  const card = (label, value, tone) => `
+    <div class="p-3 rounded-xl border ${tone}">
+      <span class="text-[10px] font-bold uppercase tracking-wide block opacity-70">${label}</span>
+      <span class="text-lg font-black font-mono block">${value}</span>
+    </div>`;
+  el.innerHTML =
+    card("Total Missing Dues", formatNaira(s.total_missing || 0), "border-amber-200 bg-amber-50 text-amber-900") +
+    card("Total Overpaid", formatNaira(s.total_overpaid || 0), "border-blue-200 bg-blue-50 text-blue-900") +
+    card("Members in Arrears", s.members_with_arrears || 0, "border-rose-200 bg-rose-50 text-rose-900") +
+    card("Members Overpaid", s.members_with_overpayment || 0, "border-slate-200 bg-slate-50 text-slate-700");
+  if (meta) {
+    meta.innerHTML =
+      `As of <b>${escapeHTML(s.as_of_period || "")}</b> &bull; ` +
+      `Welfare ${formatNaira(s.welfare_monthly_rate || 0)}/month &bull; ` +
+      `Dev (Admin) Levy ${formatNaira(s.admin_levy_monthly_rate || 0)}/month &bull; ` +
+      `${s.total_members || 0} members &bull; ` +
+      `<b class="text-amber-700">${s.members_with_prejoin_billing || 0}</b> billed before joining &bull; ` +
+      `<b class="text-amber-700">${s.members_with_prejoin_payment || 0}</b> paid before joining`;
+  }
+}
+window.renderDuesAuditSummary = renderDuesAuditSummary;
+
+function renderDuesAuditTable() {
+  const tbody = document.getElementById("dues-audit-tbody");
+  if (!tbody || !_duesAuditData) return;
+  const filter = (document.getElementById("dues-audit-filter") || {}).value || "all";
+  let rows = _duesAuditData.members || [];
+  if (filter === "arrears") rows = rows.filter(r => r.total_missing > 0.01);
+  else if (filter === "overpaid") rows = rows.filter(r => r.total_overpaid > 0.01);
+  else if (filter === "prejoin") rows = rows.filter(r => (r.pre_join_advice_months && r.pre_join_advice_months.length) || r.pre_join_paid > 0.01);
+
+  const totalEl = document.getElementById("dues-audit-total");
+  if (totalEl) {
+    const tot = rows.reduce((acc, r) => { acc.miss += r.total_missing || 0; acc.over += r.total_overpaid || 0; return acc; }, { miss: 0, over: 0 });
+    totalEl.innerHTML = `${rows.length} member(s) shown &bull; Missing <span class="text-amber-700">${formatNaira(tot.miss)}</span> &bull; Overpaid <span class="text-blue-700">${formatNaira(tot.over)}</span>`;
+  }
+
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="11" class="p-4 text-center text-slate-400">No members match this filter.</td></tr>`;
+    return;
+  }
+
+  const money = (v, cls) => `<td class="p-3 text-right font-mono ${cls}">${formatNaira(v || 0)}</td>`;
+
+  tbody.innerHTML = rows.map(r => {
+    const w = r.welfare || {}, a = r.admin_levy || {};
+    const flags = [];
+    if (r.pre_join_advice_months && r.pre_join_advice_months.length) {
+      flags.push(`<span class="inline-block px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold mr-1">Billed pre-join: ${escapeHTML(r.pre_join_advice_months.join(", "))}</span>`);
+    }
+    if (r.pre_join_paid > 0.01) {
+      flags.push(`<span class="inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold mr-1">Paid pre-join ${formatNaira(r.pre_join_paid)}</span>`);
+    }
+    if (!r.dues_applicable) {
+      flags.push(`<span class="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">${escapeHTML(r.membership_status)} — not billed</span>`);
+    }
+    return `
+      <tr class="hover:bg-slate-50 transition border-b border-slate-100 align-top">
+        <td class="p-3">
+          <div class="font-bold text-slate-900">${escapeHTML(r.member_name)}</div>
+          <span class="text-[10px] font-mono text-slate-400">${escapeHTML(r.member_code)} &bull; ${escapeHTML(r.contribution_tier || "STANDARD")}</span>
+          ${r.dues_applicable ? `<div class="mt-1"><button onclick="fixAdmissionDate(${r.member_id}, '${escapeAttr(r.member_name)}', '${escapeAttr(r.registration_date || "")}')" class="text-[10px] font-bold text-indigo-600 hover:underline" title="Correct the member's join date (dues accrue from this month)">✎ Fix join date</button></div>` : ""}
+        </td>
+        <td class="p-3 font-mono text-slate-600">
+          <div>${escapeHTML(r.registration_date || "—")}</div>
+          <span class="text-[10px] text-slate-400">${escapeHTML(r.registration_month || "unknown month")}</span>
+        </td>
+        <td class="p-3 text-right font-mono font-bold text-slate-700">${r.months_accrued || 0}</td>
+        ${money(w.expected, "text-slate-600")}
+        ${money(w.paid, "text-emerald-700")}
+        ${money(w.missing, "text-amber-700 font-bold")}
+        ${money(a.expected, "text-slate-600")}
+        ${money(a.paid, "text-emerald-700")}
+        ${money(a.missing, "text-amber-700 font-bold")}
+        ${money(r.total_overpaid, r.total_overpaid > 0.01 ? "text-blue-700 font-bold" : "text-slate-400")}
+        <td class="p-3 text-center">${flags.join("") || '<span class="text-slate-300 text-[10px]">—</span>'}</td>
+      </tr>`;
+  }).join("");
+}
+window.renderDuesAuditTable = renderDuesAuditTable;
+
+function exportDuesAuditCsv() {
+  if (!_duesAuditData || !_duesAuditData.members) { alert("Run the audit first."); return; }
+  const s = _duesAuditData.summary || {};
+  const header = ["Member ID", "Member Code", "Member Name", "Status", "Registration Date", "Registration Month", "Months Accrued",
+    "Welfare Expected", "Welfare Paid", "Welfare Missing", "Welfare Overpaid",
+    "Dev Levy Expected", "Dev Levy Paid", "Dev Levy Missing", "Dev Levy Overpaid",
+    "Total Missing", "Total Overpaid", "Pre-Join Billed Months", "Pre-Join Paid"];
+  const lines = [header.join(",")];
+  _duesAuditData.members.forEach(r => {
+    const w = r.welfare || {}, a = r.admin_levy || {};
+    lines.push([
+      r.member_id, r.member_code, `"${String(r.member_name || "").replace(/"/g, '""')}"`, r.membership_status,
+      r.registration_date, r.registration_month, r.months_accrued,
+      w.expected, w.paid, w.missing, w.overpaid,
+      a.expected, a.paid, a.missing, a.overpaid,
+      r.total_missing, r.total_overpaid,
+      `"${(r.pre_join_advice_months || []).join(" ")}"`, r.pre_join_paid
+    ].join(","));
+  });
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `dues_audit_${s.as_of_period || "current"}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+window.exportDuesAuditCsv = exportDuesAuditCsv;
+
+// Secretariat correction: fix a member's admission (join) date so dues accrue from
+// the correct month. Recorded in the audit trail, then the audit is re-run.
+async function fixAdmissionDate(memberId, memberName, currentDate) {
+  const input = prompt(
+    `Correct the admission (join) date for ${memberName}.\nCompulsory dues will accrue from this month.\n\nEnter date (YYYY-MM-DD):`,
+    currentDate || ""
+  );
+  if (input === null) return;
+  const val = String(input).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) { alert("Please enter a valid date in YYYY-MM-DD format."); return; }
+  const reason = prompt("Reason for this correction (recorded in the audit trail):", "Correct dues-start month to the member's join month") || "";
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/dues-audit/fix-admission-date`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ member_id: memberId, admission_date: val, reason })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Correction failed");
+    await runDuesAudit();
+  } catch (err) {
+    alert("Could not correct admission date: " + err.message);
+  }
+}
+window.fixAdmissionDate = fixAdmissionDate;
+
 
 function openModifyAdviceModal(adviceId, memberName, currSavings, currShares, currWelfare, currLoan, currReg) {
   const modal = document.getElementById("modal-modify-advice");
