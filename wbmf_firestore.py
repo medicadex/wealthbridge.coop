@@ -45,6 +45,29 @@ DEFAULT_SALT = os.getenv("AUTH_SALT", "wealthbridge_coop_pbkdf2_salt_2026")
 
 
 # ---------------------------------------------------------------------------
+# System-notification collection snapshot (read-amplification guard)
+# ---------------------------------------------------------------------------
+# The client polls GET /api/notifications frequently (once per open tab). The
+# historical implementation scanned the ENTIRE system_notifications collection on
+# every call, which is a large, needless Firestore read sink capable of exhausting
+# the daily free read quota. This module keeps ONE shared snapshot of the
+# collection so that concurrent/repeated polls reuse a single read; refreshes are
+# incremental (only documents created after the cached watermark) with a periodic
+# full resync so in-place edits (read_by / cleared_by) are never missed.
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+NOTIF_CACHE_TTL_SECONDS = _env_float("NOTIF_CACHE_TTL_SECONDS", 60.0)
+NOTIF_FULL_RESYNC_SECONDS = _env_float("NOTIF_FULL_RESYNC_SECONDS", 900.0)
+_NOTIF_SNAPSHOT: Dict[str, Any] = {"docs": {}, "watermark": "", "ts": 0.0, "last_full": 0.0}
+_NOTIF_SNAPSHOT_LOCK = threading.Lock()
+
+
+# ---------------------------------------------------------------------------
 # Exact Kobo Currency Helpers (No float drift in financial ledgers)
 # ---------------------------------------------------------------------------
 def naira_to_kobo(amount: Any) -> int:
@@ -284,6 +307,38 @@ class FirestoreRestClient:
                         "value": _to_fs_value(value),
                     }
                 },
+                "limit": limit,
+            }
+        }
+        r = self._request("POST", f"{self.docs_url}:runQuery", json=payload)
+        r.raise_for_status()
+        out = []
+        for item in r.json():
+            if "document" in item:
+                out.append(_decode_doc(item["document"]))
+        return out
+
+    def query_gt(self, collection: str, field: str, value: Any, limit: int = 50) -> List[Dict[str, Any]]:
+        """Range query: returns documents whose `field` is strictly greater than `value`.
+
+        Used for incremental / watermark refresh (e.g. only the notifications
+        created after a known timestamp) so repeated polling does not re-read the
+        whole collection. Firestore orders strings lexicographically, which is
+        correct for the ISO-8601 `created_at` values used throughout the app. An
+        explicit `orderBy` on the filtered field is required by Firestore for any
+        inequality filter.
+        """
+        payload = {
+            "structuredQuery": {
+                "from": [{"collectionId": collection}],
+                "where": {
+                    "fieldFilter": {
+                        "field": {"fieldPath": field},
+                        "op": "GREATER_THAN",
+                        "value": _to_fs_value(value),
+                    }
+                },
+                "orderBy": [{"field": {"fieldPath": field}, "direction": "ASCENDING"}],
                 "limit": limit,
             }
         }
@@ -1559,6 +1614,55 @@ class WealthbridgeFirestoreDB(
             return bool({"SUPER_ADMIN", "PRESIDENT"}.intersection(roles) or targets.intersection(roles))
         return False
 
+    def _load_notification_snapshot(self) -> List[Dict[str, Any]]:
+        """Returns every `system_notifications` document, backed by a shared TTL cache.
+
+        Within NOTIF_CACHE_TTL_SECONDS the cached snapshot is served with ZERO
+        Firestore reads. On expiry the refresh is incremental: only documents whose
+        created_at is newer than the cached watermark are fetched via a range query
+        (fs.query_gt). A full resync runs every NOTIF_FULL_RESYNC_SECONDS so
+        in-place mutations (read_by / cleared_by) are not missed. If a single
+        incremental fetch hits the page limit, the next refresh is forced to be a
+        full resync so nothing is silently skipped.
+        """
+        now = time.time()
+        snap = _NOTIF_SNAPSHOT
+        if snap["docs"] and (now - snap["ts"]) < NOTIF_CACHE_TTL_SECONDS:
+            return list(snap["docs"].values())
+        with _NOTIF_SNAPSHOT_LOCK:
+            now = time.time()
+            if snap["docs"] and (now - snap["ts"]) < NOTIF_CACHE_TTL_SECONDS:
+                return list(snap["docs"].values())
+            try:
+                incremental = (
+                    snap["docs"]
+                    and snap["watermark"]
+                    and (now - snap["last_full"]) < NOTIF_FULL_RESYNC_SECONDS
+                )
+                if incremental:
+                    fresh = self.fs.query_gt(
+                        "system_notifications", "created_at", snap["watermark"], limit=200
+                    )
+                    merged = dict(snap["docs"])
+                    for d in fresh:
+                        merged[str(d.get("id"))] = d
+                        ca = str(d.get("created_at") or "")
+                        if ca > snap["watermark"]:
+                            snap["watermark"] = ca
+                    snap["docs"] = merged
+                    # A full page of new docs implies more may follow; resync next time.
+                    if len(fresh) >= 200:
+                        snap["last_full"] = 0.0
+                else:
+                    docs = self.fs.list_collection("system_notifications", page_size=200)
+                    snap["docs"] = {str(d.get("id")): d for d in docs}
+                    snap["watermark"] = max((str(d.get("created_at") or "") for d in docs), default="")
+                    snap["last_full"] = now
+                snap["ts"] = now
+            except Exception as e:
+                logger.warning(f"[NOTIF CACHE] refresh failed; serving stale snapshot: {e}")
+            return list(snap["docs"].values())
+
     def get_notifications(
         self,
         user_id: Any = None,
@@ -1571,7 +1675,7 @@ class WealthbridgeFirestoreDB(
     ) -> List[Dict[str, Any]]:
         uid = user_id if user_id is not None else member_id
         uid_str = str(uid)
-        all_docs = self.fs.list_collection("system_notifications", page_size=200)
+        all_docs = self._load_notification_snapshot()
         visible: List[Dict[str, Any]] = []
         for d in all_docs:
             if not self._can_user_access_notification(d, uid, is_admin=is_admin, user_roles=user_roles, is_admin_only=is_admin_only):

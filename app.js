@@ -2409,12 +2409,24 @@ async function loadAuthenticatedMember() {
   loadMemberDedicatedAccount(currentUser.id);
   loadMemberCurrentPaymentAdvice(currentUser.id);
   if (typeof loadNotifications === "function") loadNotifications();
+  // Notifications are low-frequency, so poll every 2 minutes (was 45s) and skip
+  // entirely while the tab is hidden — background polling otherwise burns database
+  // reads for a user who is not even looking at the app.
   if (!window._notifPollTimer) {
-    window._notifPollTimer = setInterval(() => {
+    const NOTIF_POLL_MS = 120000;
+    const _notifPoll = () => {
+      if (document.hidden) return;
       if (typeof currentUser !== "undefined" && currentUser && typeof loadNotifications === "function") {
         loadNotifications();
       }
-    }, 45000);
+    };
+    window._notifPollTimer = setInterval(_notifPoll, NOTIF_POLL_MS);
+    if (!window._notifVisibilityBound) {
+      window._notifVisibilityBound = true;
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) _notifPoll();
+      });
+    }
   }
 }
 

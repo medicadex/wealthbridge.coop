@@ -8,3 +8,18 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.8
+
+  # Scheduled Squad payment reconciliation. Every 15 minutes this cron job calls the
+  # shared-secret-protected POST /api/squad/reconcile endpoint, which re-verifies any
+  # PENDING/UNMATCHED Squad references and credits the ones that have since succeeded.
+  - type: cron
+    name: squad-reconcile
+    env: python
+    schedule: "*/15 * * * *"
+    buildCommand: ""
+    startCommand: >-
+      curl -fsS -X POST "https://wealthbridge-app.onrender.com/api/squad/reconcile"
+      -H "x-reconcile-secret: $RECONCILE_SECRET"
+    envVars:
+      - key: RECONCILE_SECRET
+        sync: false

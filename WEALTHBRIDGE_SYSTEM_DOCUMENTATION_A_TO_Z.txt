@@ -3805,3 +3805,89 @@ Manual test:
 ================================================================================
 
 
+================================================================================
+SECTION 49: FIRESTORE READ-AMPLIFICATION GUARD (NOTIFICATION SNAPSHOT CACHE)
+================================================================================
+Date Implemented: 2026-12-25
+
+1. PROBLEM
+----------
+The daily Firestore read quota was being exceeded (40k+ reads/day) despite an
+offline-first client. Root cause: GET /api/notifications is polled by every open
+client, and get_notifications() scanned the ENTIRE `system_notifications`
+collection on every call (fs.list_collection(..., page_size=200), which pages up
+to 500 docs). Each returned document is one billable read, and the client-side
+`?since=` delta filter was applied in Python AFTER the full scan, so it saved
+bandwidth but no reads.
+
+Client pollers (pre-fix):
+  - app.js  : setInterval(loadNotifications, 45000)  (once per open tab)
+  - lite.js : setInterval(loadNotifications, 60000)  (APK)
+The /health heartbeat is NOT a factor: it performs no Firestore read unless
+?deep=true (see Section 43 and wbmf_firestore.health_check).
+
+2. SERVER-SIDE FIX - SHARED TTL SNAPSHOT (wbmf_firestore.py)
+------------------------------------------------------------
+New: _load_notification_snapshot() + module-level _NOTIF_SNAPSHOT cache.
+  - Within NOTIF_CACHE_TTL_SECONDS a cached snapshot of the whole collection is
+    served with ZERO Firestore reads, so N concurrent polls collapse to one read.
+  - On TTL expiry the refresh is INCREMENTAL: only documents created after the
+    cached watermark are fetched with the new range query fs.query_gt(...); the
+    watermark is advanced to the newest created_at seen.
+  - A full resync runs every NOTIF_FULL_RESYNC_SECONDS so in-place mutations
+    (read_by / cleared_by / is_read) are not missed.
+  - If one incremental page fills (>=200 new docs) the next refresh is forced to
+    be a full resync so nothing is silently skipped.
+  - On any refresh error the stale snapshot is served and a warning is logged -
+    a transient Firestore hiccup never breaks notifications.
+  - Guarded by a threading.Lock so concurrent requests refresh only once.
+
+New client method: FirestoreRestClient.query_gt(collection, field, value, limit)
+  - structuredQuery with op GREATER_THAN + explicit orderBy(field, ASCENDING)
+    (Firestore requires an orderBy on the filtered field for inequalities).
+  - Used only by the notification snapshot refresh.
+
+get_notifications() now reads all_docs via self._load_notification_snapshot()
+instead of self.fs.list_collection(...).
+
+3. CLIENT-SIDE FIX (poll hygiene)
+---------------------------------
+- app.js : notification poll interval raised 45s -> 120s and now skips while
+  document.hidden; a one-time visibilitychange listener refreshes immediately
+  when the tab becomes visible again.
+- lite.js: the APK's background poll interval raised 60s -> 120s and now skips
+  while document.hidden (the existing visibilitychange handler already refreshes
+  on resume).
+
+4. ENV
+------
+- NOTIF_CACHE_TTL_SECONDS    (default 60)  - snapshot freshness window.
+- NOTIF_FULL_RESYNC_SECONDS  (default 900) - max age before a full resync.
+Documented in .env.example.
+
+5. EXPECTED EFFECT
+------------------
+Before: ~200-500 reads per poll x one poll per 45s per open tab.
+After : at most one full read per NOTIF_FULL_RESYNC_SECONDS, one small range
+        read per NOTIF_CACHE_TTL_SECONDS, and zero reads on cache hits.
+
+6. FILES TOUCHED
+----------------
+- wbmf_firestore.py : _NOTIF_SNAPSHOT cache + _env_float; FirestoreRestClient.
+                      query_gt; _load_notification_snapshot; get_notifications
+                      now uses the snapshot.
+- app.js            : visibility-aware, 120s notification poll.
+- lite.js           : visibility-aware, 120s notification poll.
+- .env.example      : NOTIF_CACHE_TTL_SECONDS / NOTIF_FULL_RESYNC_SECONDS.
+
+7. VERIFICATION
+---------------
+- `python -m py_compile wbmf_firestore.py` -> OK (EXIT 0).
+- `node --check app.js` / `node --check lite.js` -> OK (EXIT 0).
+- Harness (fake fs): 1st call = 1 full read; 2nd call within TTL = 0 reads;
+  TTL expiry = 1 range read (query_gt) merged, watermark advanced; stale
+  last_full = full resync; refresh exception = stale snapshot served;
+  query_gt emits GREATER_THAN + orderBy payload. ALL PASSED.
+================================================================================
+
+

@@ -1318,8 +1318,12 @@
       }
     });
 
-    // Background refresh of in-app notifications while signed in.
-    setInterval(function () { if (state.token) loadNotifications(); }, 60000);
+    // Background refresh of in-app notifications while signed in. Slowed to 2
+    // minutes and skipped while the app is backgrounded (the visibilitychange
+    // handler above already refreshes on resume) to avoid burning database reads.
+    setInterval(function () {
+      if (state.token && !document.hidden) loadNotifications();
+    }, 120000);
 
     var menu = $("btn-menu"); if (menu) menu.onclick = openDrawer;
     var bd = $("drawer-backdrop"); if (bd) bd.onclick = closeDrawer;
