@@ -3477,3 +3477,331 @@ also needs deployment to Render.
 ================================================================================
 
 
+================================================================================
+SECTION 45: EMAIL SIGN-IN IS ALWAYS A MEMBER SIGN-IN (DUAL-ROLE EXECUTIVES)
+================================================================================
+Date Implemented: 2026-12-24
+
+Objective: some executive officers use the SAME email address for their
+executive account and their membership account. Because both backends resolved
+the `admin_users` table by `username` OR `email` first, that shared email always
+opened the Executive Console. The Member portal must win when an email is used
+to sign in; the Executive Console is reached only through a dedicated executive
+account (username sign-in).
+
+1. ROOT CAUSE
+-------------
+Files: wbmf_firestore.py, wbmf_db.py
+Both `authenticate_user` implementations checked the executive table before the
+members table AND matched it on `username` OR `email`:
+  - Firestore: `for field in ("username", "email"): query_eq("admin_users", ...)`
+  - Postgres : `WHERE LOWER(au.username) = LOWER(%s) OR LOWER(au.email) = LOWER(%s)`
+So an identifier that was an email resolved to the executive account first.
+
+2. CHANGE A — EXECUTIVE LOOKUP IS USERNAME-ONLY
+-----------------------------------------------
+Files: wbmf_firestore.py, wbmf_db.py
+The `admin_users` lookup now matches `username` ONLY (the email clause / loop is
+removed). An email can therefore only ever resolve to a member record. Executives
+sign in to the console with their executive USERNAME.
+
+3. CHANGE B — EMAIL SESSIONS ARE PINNED TO THE MEMBER PORTAL
+------------------------------------------------------------
+Files: wbmf_api.py
+A member record *may itself carry an executive role* (`assign_role_to_member`),
+and `get_current_user` re-derives `is_executive` from the member record on every
+request, so a login-time override alone would not survive. A session-level flag
+now pins email logins to the Member portal persistently:
+  - `_sign_session_token(member_id, expires_at, member_only=False)` embeds a
+    signed `"mo": 1` claim when `member_only` is set (HMAC-signed, tamper-proof).
+  - `_verify_signed_session_token` restores `member_only` from the token, so the
+    flag survives a restart / cold worker.
+  - `_create_session(member_id, member_only=False)` stores `member_only` in the
+    in-memory session, in `wbmf_sessions.json`, AND in the Firestore
+    `auth_sessions` document.
+  - `get_current_user` and `_resolve_download_user` read `session["member_only"]`
+    and, when set, downgrade the context via `_force_member_only()`.
+  - `_force_member_only(user)` sets `is_executive=False`, `is_admin_only=False`,
+    `primary_role="MEMBER"`, `roles=["MEMBER"]`, `authorized_desks=[]` and the
+    baseline MEMBER permissions.
+  - `login` sets `member_only = ("@" in identifier) and not is_admin_only`, so an
+    EMAIL identifier always yields a Member session; a member_code / phone login
+    is unaffected (matches the existing Postgres member branch behavior).
+  - `POST /api/admin/me/switch-to-member` also mints a `member_only=True`
+    session, so the explicit executive "switch to member" toggle stays a member.
+
+4. BEHAVIOR
+-----------
+- Executive signs in with USERNAME -> Executive Console (unchanged).
+- Executive signs in with the shared EMAIL -> Member dashboard (fix).
+- Member signs in with email / member_code / phone -> Member dashboard.
+- An executive can still reach the Member portal via switch-to-member.
+
+5. FILES TOUCHED
+----------------
+- wbmf_firestore.py : `authenticate_user` admin lookup -> username only.
+- wbmf_db.py        : `authenticate_user` admin lookup -> username only.
+- wbmf_api.py       : `_sign_session_token`, `_verify_signed_session_token`,
+                      `_create_session`, `_force_member_only` (new),
+                      `get_current_user`, `_resolve_download_user`, `login`,
+                      `switch_admin_to_member`.
+
+6. VERIFICATION
+---------------
+- `python -m py_compile wbmf_api.py wbmf_db.py wbmf_firestore.py` -> OK (EXIT 0).
+
+7. NOTE — EXECUTIVES LOCKED OUT OF EMAIL CONSOLE ACCESS
+-------------------------------------------------------
+This is intentional: an executive who previously relied on their EMAIL to reach
+the console must now use their executive username. No executive loses console
+access as long as a username is set on their `admin_users` record.
+================================================================================
+
+
+================================================================================
+SECTION 46: EXECUTIVE SQUAD PAYMENT RECLAIM (VERIFY & CREDIT ON BEHALF OF MEMBER)
+================================================================================
+
+1. PURPOSE
+----------
+Members already had a self-service "Already paid on Squad but not yet credited?"
+box that calls GET /api/squad/verify/{reference} to verify and credit a Squad
+reference to their own ledger. Executives/Treasury needed the same reclaim
+capability for payments that failed to auto-credit, placed beside the existing
+"Squad Refund" action in the Treasury > Payments Desk.
+
+2. WHERE IT LIVES (UI)
+----------------------
+- Button: "🎯 Reclaim Payment" (sky) added directly beside "↩️ Squad Refund"
+  (rose) in the Treasury Payments Desk header (index.html, desk-polaris header).
+- Opens modal `modal-admin-squad-reclaim`:
+    * Squad Transaction Reference (required)
+    * "Credit To Member" selector (defaults to "Auto-detect from Squad reference")
+    * "🎯 Reclaim & Credit" submit.
+- JS: `openAdminSquadReclaimModal`, `closeAdminSquadReclaimModal`,
+  `populateAdminReclaimMembers`, `submitAdminSquadReclaim` (app.js). The member
+  selector reuses `cachedMembers` when warm, otherwise GET /api/members.
+
+3. BACKEND BEHAVIOUR
+--------------------
+`GET /api/squad/verify/{reference}` (verify_squad_payment) now accepts an
+optional `member_id` query parameter:
+- Squad metadata `member_id` ALWAYS takes precedence (a reference that carries
+  the member auto-targets that member).
+- Only when Squad carries no member AND the caller is an executive / holds
+  `manage_finances` is the `member_id` parameter used as the credit target.
+- Members cannot use `member_id` to redirect a credit; the anti-IDOR 403 rule for
+  non-owners is unchanged for non-officers.
+- Idempotency is unchanged: `record_squad_webhook_credit` still guards on
+  `paystack_webhook_logs` (reference) + `_unique_locks`/`squad_{ref}`, so a
+  reclaim can never double-credit a reference (returns ALREADY_PROCESSED).
+
+4. SECURITY POSITION (AS REQUESTED)
+-----------------------------------
+- DOUBLE CLAIM: prevented — idempotent by reference in both backends.
+- OTHER PERSON'S TRANSACTION: blocked when the Squad reference carries
+  `member_id` metadata (403 for non-owner members). When metadata is absent the
+  prior behaviour is intentionally LEFT UNCHANGED per owner decision; the
+  Reclaim flow is the officer-facing tool for these ambiguous references.
+
+5. FILES TOUCHED
+----------------
+- wbmf_api.py            -> verify_squad_payment (member_id override, officer-only)
+- index.html             -> Reclaim button + `modal-admin-squad-reclaim`
+- app.js                 -> reclaim modal open/close/populate/submit functions
+
+6. VERIFICATION
+---------------
+- `python -m py_compile wbmf_api.py` -> OK (EXIT 0).
+================================================================================
+
+
+================================================================================
+SECTION 47: SQUAD AUTO-REMIT RELIABILITY FIXES (MOBILE + WEB)
+================================================================================
+
+1. PROBLEM
+----------
+Squad (online checkout) payments intermittently failed to credit the member
+ledger automatically. Auto-remit is event-driven only (Squad webhook OR the
+client calling GET /api/squad/verify/{ref}); there is no reconciliation cron.
+The mobile app is the worst hit because it depends entirely on the client path.
+
+2. ROOT CAUSES ADDRESSED
+------------------------
+A. DEDICATED VIRTUAL ACCOUNT (DVA) WEBHOOKS NEVER MATCHED A MEMBER
+   Squad's virtual-account deposit event ("virtual_account_success") sends the
+   NUBAN as `virtual_account_number` with decimal-Naira amounts
+   (`principal_amount`/`settled_amount`/`fee_charged`). Both backends only read
+   `dedicated_account.account_number` and treated amounts as Kobo -> member
+   unresolved -> UNMATCHED, no credit.
+B. SQL BACKEND MIS-KEYED THE REFERENCE
+   Cards/checkout webhooks ("charge_successful") carry `Body.transaction_ref`,
+   but the PostgreSQL handler only read `transaction_reference`/`reference` ->
+   random `SQD-REF-...` fallback -> wrong reference AND broken idempotency.
+C. SQL BACKEND POISONED REFERENCES ON AN EARLY UNMATCHED DELIVERY
+   It logged every event as status 'PROCESSED' and the idempotency check blocked
+   ANY repeat for that reference, so a webhook that arrived before the member
+   was resolvable could never credit later.
+D. MOBILE DISCARDED THE PENDING REFERENCE TOO EARLY
+   lite.js `verifyPendingSquad()` cleared `wmc_pending_squad_ref` on ANY 2xx.
+   Squad returns success/HTTP-200 while a transfer is still settling (no credit),
+   so the reference was dropped and never retried -> payment stranded.
+E. FALSE "CREDITED" ON UNMATCHED
+   The credit helper returned status SUCCESS with member_id None when no member
+   matched; clients treated that as credited (cleared refs / showed success).
+
+3. CHANGES
+----------
+wbmf_firestore_treasury.py / wbmf_db.py (record_squad_webhook_credit):
+  - Read DVA number from `dedicated_account.account_number` OR
+    `virtual_account_number` OR `account_number`.
+  - Detect VA-family events and treat their amounts as decimal Naira
+    (principal_amount/settled_amount/fee_charged); Kobo remains for card events.
+  - PostgreSQL: reference now also reads `transaction_ref`.
+  - PostgreSQL: idempotency only blocks when an existing row is status
+    'PROCESSED'; the audit row is written with 'PROCESSED' or 'UNMATCHED'.
+  - Both: return status 'SUCCESS' only when a member is matched, else
+    'UNMATCHED' (plus an explicit `credited` boolean).
+
+lite.js (verifyPendingSquad):
+  - Clears the pending reference ONLY on a terminal credited outcome
+    (ALREADY_PROCESSED, or SUCCESS with member_id). On "pending" or "UNMATCHED"
+    it KEEPS the reference and retries on the next app resume/unlock.
+
+app.js (verifyExistingSquadReference):
+  - Reports the real credit outcome from `credit_result` (credited vs
+    UNMATCHED vs pending) instead of trusting Squad's status alone.
+
+4. STILL REQUIRED (CONFIG / INFRA, NOT CODE)
+--------------------------------------------
+- Confirm the webhook URL + secret are registered in the Squad merchant
+  dashboard (the webhook is the only server-side backstop).
+- A scheduled reconciliation job remains a recommended follow-up (needs a Squad
+  transaction-listing source and a platform scheduler); NOT added here.
+
+5. FILES TOUCHED
+----------------
+- wbmf_firestore_treasury.py -> record_squad_webhook_credit (DVA, VA units, status)
+- wbmf_db.py                 -> record_squad_webhook_credit (ref, DVA, VA units, idempotency, status)
+- lite.js                    -> verifyPendingSquad (keep ref until terminal)
+- app.js                     -> verifyExistingSquadReference (honest outcome)
+
+6. VERIFICATION
+---------------
+- `python -m py_compile wbmf_db.py wbmf_firestore_treasury.py wbmf_api.py` -> OK (EXIT 0).
+================================================================================
+
+
+================================================================================
+SECTION 48: SQUAD PAYMENT RECONCILIATION STORE & SCHEDULED RECONCILE ENDPOINT
+================================================================================
+Date Implemented: 2026-12-25
+
+1. PURPOSE
+----------
+The Squad webhook is the primary auto-remit path, but it is a best-effort
+delivery: a dropped, delayed, or signature-mismatched callback can leave a
+member's online payment uncredited. This section adds a server-side fallback.
+Every Squad checkout reference is remembered as "pending"; a scheduled job
+re-verifies each pending reference directly against the Squad API and credits
+it if it has since settled.
+
+2. PENDING-PAYMENTS STORE (DUAL BACKEND)
+----------------------------------------
+New table / collection: `squad_pending_payments` (keyed by the Squad reference).
+
+Fields:
+  reference, member_id, member_code, amount_ngn, purpose, source, status,
+  attempts, note, created_at, last_checked_at, resolved_at
+
+status values: PENDING | CREDITED | FAILED | ABANDONED
+source values: INIT (recorded at checkout initialization)
+
+New repository methods (identical signatures in BOTH backends):
+  - record_squad_pending_payment(reference, member_id, member_code, amount_ngn,
+        purpose, source="INIT", note)  -> upsert; never downgrades a CREDITED ref
+  - list_squad_pending_payments(statuses=("PENDING","UNMATCHED"), limit=100)
+        -> oldest-first list for reconciliation
+  - mark_squad_pending_payment(reference, status, member_id, amount_ngn, note,
+        increment_attempts)  -> sets terminal status + resolved_at when applicable
+
+Implemented in:
+  - wbmf_db.py                  (_ensure_squad_pending_table + the 3 methods;
+                                 PostgreSQL and MySQL DDL branches)
+  - wbmf_firestore_treasury.py  (Firestore collection `squad_pending_payments`
+                                 via fs.set_doc / fs.query_eq / fs.get_doc)
+
+3. RECORDING POINTS (wbmf_api.py)
+---------------------------------
+- POST /api/squad/initialize: after a checkout session is created, the returned
+  transaction_ref is registered as PENDING (source=INIT) with the member id,
+  amount, and purpose. This is the reference the reconciler later re-checks.
+- POST /api/squad/webhook and GET /api/squad/verify/{reference}: on a SUCCESS
+  credit the reference is marked CREDITED so it leaves the pending list.
+
+4. RECONCILE ENDPOINT
+---------------------
+POST /api/squad/reconcile
+Query params (all optional): max_age_hours=72, min_age_minutes=5, limit=100
+
+Behaviour:
+  - Lists PENDING/UNMATCHED references (oldest first).
+  - Skips references younger than min_age_minutes so an in-flight webhook wins.
+  - Marks references older than max_age_hours as ABANDONED (stops retrying).
+  - For each remaining reference: calls SquadService.verify_transaction(ref); if
+    the gateway reports success, posts the credit via record_squad_webhook_credit
+    (idempotent - a reference can never be credited twice) and marks it CREDITED,
+    then notifies the member.
+  - Gateway "failed/cancelled/reversed" -> status FAILED; anything else stays
+    PENDING with attempts incremented.
+  - Returns a summary: scanned, credited, still_pending, failed, errors, results.
+
+SECURITY GUARD:
+  - Header `x-reconcile-secret` (or `?secret=`) must equal the server env var
+    RECONCILE_SECRET. If RECONCILE_SECRET is unset, SESSION_SECRET is used as the
+    fallback. If neither is configured the endpoint returns 503 (never runs open).
+  - Comparison uses secrets.compare_digest (constant-time).
+
+5. RENDER CRON JOB (OPS)
+------------------------
+Add to render.yaml (the schedule is an ops choice; example = every 15 minutes):
+
+  - type: cron
+    name: squad-reconcile
+    env: python
+    schedule: "*/15 * * * *"
+    buildCommand: ""
+    startCommand: >-
+      curl -fsS -X POST "https://wealthbridge-app.onrender.com/api/squad/reconcile"
+      -H "x-reconcile-secret: $RECONCILE_SECRET"
+    envVars:
+      - key: RECONCILE_SECRET
+        sync: false
+
+Manual test:
+  curl -fsS -X POST "https://wealthbridge-app.onrender.com/api/squad/reconcile" \
+       -H "x-reconcile-secret: <RECONCILE_SECRET>"
+
+6. ENV
+------
+- RECONCILE_SECRET (optional): shared secret for the reconcile endpoint. Falls
+  back to SESSION_SECRET when unset. Documented in .env.example.
+
+7. FILES TOUCHED
+----------------
+- wbmf_db.py                  -> pending store + table DDL (PostgreSQL/MySQL)
+- wbmf_firestore_treasury.py  -> pending store (Firestore)
+- wbmf_api.py                 -> record on initialize; mark CREDITED on webhook/verify;
+                                 new POST /api/squad/reconcile; datetime timezone import
+- .env.example                -> RECONCILE_SECRET
+
+8. VERIFICATION
+---------------
+- `python -m py_compile wbmf_db.py wbmf_firestore_treasury.py wbmf_api.py` -> OK (EXIT 0).
+- Local PostgreSQL sandbox round-trip: record -> PENDING; mark CREDITED -> leaves the
+  pending list; re-posting a CREDITED reference -> ALREADY_RESOLVED (no downgrade).
+- Route smoke test: POST /api/squad/reconcile is registered on the FastAPI app.
+================================================================================
+
+

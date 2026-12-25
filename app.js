@@ -11593,14 +11593,23 @@ async function verifyExistingSquadReference() {
     const sq = data.data || {};
     const inner = sq.data || {};
     const txStatus = String(inner.transaction_status || sq.transaction_status || "").toLowerCase();
-    const isPaid = txStatus === "success" || Boolean(sq.verified && Number(sq.amount || 0) > 0);
-    if (isPaid) {
+    const cr = data.credit_result || {};
+    const credited = cr.status === "ALREADY_PROCESSED" || (cr.status === "SUCCESS" && Boolean(cr.member_id));
+    if (credited) {
       try { localStorage.removeItem("wb_last_squad_ref"); } catch (_) {}
       alert(`✅ Payment reference ${ref} verified and credited to your cooperative ledger!`);
       if (typeof closeSquadOnlinePaymentModal === "function") closeSquadOnlinePaymentModal();
       if (typeof loadAuthenticatedMember === "function") await loadAuthenticatedMember();
       if (typeof loadMemberPassbookTransactions === "function") await loadMemberPassbookTransactions();
       if (typeof loadMemberTargetSavings === "function") await loadMemberTargetSavings();
+    } else if (txStatus === "success") {
+      const msg = `Payment ${ref} exists on Squad but could not be credited automatically (no matching cooperator). Please contact the treasury office.`;
+      if (statusEl) {
+        statusEl.className = "p-3 rounded-xl text-xs font-semibold bg-amber-50 text-amber-900 border border-amber-200 block";
+        statusEl.textContent = `⚠️ ${msg}`;
+        statusEl.classList.remove("hidden");
+      }
+      alert(`⚠️ ${msg}`);
     } else {
       const msg = `Squad reports status '${txStatus || "unverified"}' for reference ${ref}.`;
       if (statusEl) {
@@ -11736,6 +11745,109 @@ async function submitAdminSquadRefund() {
   }
 }
 window.submitAdminSquadRefund = submitAdminSquadRefund;
+
+function openAdminSquadReclaimModal() {
+  const modal = document.getElementById("modal-admin-squad-reclaim");
+  const statusEl = document.getElementById("admin-reclaim-status");
+  const refInput = document.getElementById("admin-reclaim-tx-ref");
+  const memberSel = document.getElementById("admin-reclaim-member-id");
+  if (statusEl) { statusEl.className = "hidden"; statusEl.textContent = ""; }
+  if (refInput) refInput.value = "";
+  if (memberSel) memberSel.value = "";
+  if (modal) modal.classList.remove("hidden");
+  populateAdminReclaimMembers();
+}
+window.openAdminSquadReclaimModal = openAdminSquadReclaimModal;
+
+function closeAdminSquadReclaimModal() {
+  const modal = document.getElementById("modal-admin-squad-reclaim");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeAdminSquadReclaimModal = closeAdminSquadReclaimModal;
+
+// Populates the "Credit To Member" selector, reusing the cached registry when available.
+async function populateAdminReclaimMembers() {
+  const sel = document.getElementById("admin-reclaim-member-id");
+  if (!sel) return;
+  const render = (list) => {
+    const opts = (list || []).map(m => {
+      const name = m.full_name || `${m.first_name || ""} ${m.last_name || ""}`.trim();
+      return `<option value="${escapeHTML(String(m.id))}">${escapeHTML(m.member_code || "")} - ${escapeHTML(name)}</option>`;
+    }).join("");
+    sel.innerHTML = `<option value="">Auto-detect from Squad reference</option>${opts}`;
+  };
+  if (typeof cachedMembers !== "undefined" && Array.isArray(cachedMembers) && cachedMembers.length) {
+    render(cachedMembers);
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE_URL}/members`, { headers: { ...getAuthHeaders() } });
+    const data = await res.json().catch(() => ([]));
+    render(Array.isArray(data) ? data : (data.data || data.members || []));
+  } catch (_) {
+    render([]);
+  }
+}
+
+async function submitAdminSquadReclaim() {
+  const ref = document.getElementById("admin-reclaim-tx-ref")?.value.trim() || "";
+  const memberId = document.getElementById("admin-reclaim-member-id")?.value || "";
+  const statusEl = document.getElementById("admin-reclaim-status");
+  const btn = document.getElementById("btn-admin-reclaim-submit");
+
+  if (!ref) {
+    alert("Please enter the Squad transaction reference.");
+    return;
+  }
+  if (!confirm(`Reclaim and credit Squad reference ${ref} to the cooperator ledger?`)) return;
+
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Verifying & crediting..."; }
+  try {
+    const url = `${API_BASE_URL}/squad/verify/${encodeURIComponent(ref)}${memberId ? `?member_id=${encodeURIComponent(memberId)}` : ""}`;
+    const res = await fetch(url, { headers: { ...getAuthHeaders() } });
+    const data = await res.json().catch(() => ({}));
+    const credit = data.credit_result || {};
+    const sq = (data.data && data.data.data) || {};
+    const txStatus = String(sq.transaction_status || (data.data && data.data.transaction_status) || "").toLowerCase();
+
+    if (!res.ok) {
+      const msg = formatApiErrorMessage(data.detail, "Reclaim failed.");
+      if (statusEl) {
+        statusEl.className = "p-3 rounded-xl text-xs font-semibold bg-rose-50 text-rose-900 border border-rose-200 block";
+        statusEl.textContent = `⚠️ ${msg}`;
+        statusEl.classList.remove("hidden");
+      }
+      alert(`⚠️ ${msg}`);
+      return;
+    }
+
+    let msg, cls;
+    if (credit.status === "SUCCESS" && credit.member_id) {
+      msg = `✅ Credited NGN ${Number(credit.amount_ngn || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })} to ${credit.member_code || "member"}.`;
+      cls = "bg-emerald-50 text-emerald-900 border-emerald-200";
+      if (typeof loadAuthenticatedMember === "function") { try { await loadAuthenticatedMember(); } catch (_) {} }
+    } else if (credit.status === "ALREADY_PROCESSED") {
+      msg = `ℹ️ Reference ${ref} was already credited earlier — no duplicate posted.`;
+      cls = "bg-amber-50 text-amber-900 border-amber-200";
+    } else if (txStatus === "success" && !credit.member_id) {
+      msg = `⚠️ Squad confirms payment but no matching cooperator could be resolved. Select the correct member and retry.`;
+      cls = "bg-amber-50 text-amber-900 border-amber-200";
+    } else {
+      msg = `ℹ️ Squad reports status '${txStatus || "unverified"}' for ${ref}.`;
+      cls = "bg-amber-50 text-amber-900 border-amber-200";
+    }
+    if (statusEl) {
+      statusEl.className = `p-3 rounded-xl text-xs font-semibold border block ${cls}`;
+      statusEl.textContent = msg;
+      statusEl.classList.remove("hidden");
+    }
+  } catch (err) {
+    alert("⚠️ Network error while reclaiming Squad payment.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🎯 Reclaim & Credit"; }
+  }
+}
+window.submitAdminSquadReclaim = submitAdminSquadReclaim;
 
 function openSquadOnlinePaymentModal() {
   const modal = document.getElementById("modal-squad-payment");

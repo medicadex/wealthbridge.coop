@@ -998,12 +998,28 @@ class FirestoreTreasuryMixin:
                 "reference": ref,
             }
 
-        gross_kobo = float(payload.get("transaction_amount") or payload.get("amount") or 0)
-        amount_kobo = float(payload.get("merchant_amount") or gross_kobo)
-        fee_kobo = max(0.0, gross_kobo - amount_kobo) if gross_kobo > 0 else float(payload.get("charge_amount") or 0)
-        amount_ngn = amount_kobo / 100.0
-        gross_ngn = gross_kobo / 100.0
-        fee_ngn = fee_kobo / 100.0
+        # Squad sends two amount/unit families:
+        #  - Card / hosted-checkout ("charge_successful"): integer KOBO in
+        #    amount / transaction_amount / merchant_amount.
+        #  - Dedicated virtual-account deposit ("virtual_account_success"): decimal NAIRA in
+        #    principal_amount / settled_amount / fee_charged, alongside virtual_account_number.
+        is_va_event = bool(payload.get("virtual_account_number")) or payload.get("principal_amount") is not None
+        if is_va_event:
+            gross_ngn = float(payload.get("principal_amount") or payload.get("amount") or 0)
+            amount_ngn = float(
+                payload.get("settled_amount")
+                or payload.get("principal_amount")
+                or payload.get("amount")
+                or 0
+            )
+            fee_ngn = float(payload.get("fee_charged") or max(0.0, gross_ngn - amount_ngn))
+        else:
+            gross_kobo = float(payload.get("transaction_amount") or payload.get("amount") or 0)
+            amount_kobo = float(payload.get("merchant_amount") or gross_kobo)
+            fee_kobo = max(0.0, gross_kobo - amount_kobo) if gross_kobo > 0 else float(payload.get("charge_amount") or 0)
+            amount_ngn = amount_kobo / 100.0
+            gross_ngn = gross_kobo / 100.0
+            fee_ngn = fee_kobo / 100.0
         customer = payload.get("customer") or {}
         cust_email = str(
             (customer.get("email") if isinstance(customer, dict) else "")
@@ -1011,7 +1027,9 @@ class FirestoreTreasuryMixin:
             or ""
         ).strip().lower()
         dedicated = payload.get("dedicated_account") or {}
-        dva_num = dedicated.get("account_number") if isinstance(dedicated, dict) else None
+        dva_num = (dedicated.get("account_number") if isinstance(dedicated, dict) else None) \
+            or payload.get("virtual_account_number") \
+            or payload.get("account_number")
         metadata = payload.get("metadata") or payload.get("meta") or {}
 
         member_id = None
@@ -1062,16 +1080,101 @@ class FirestoreTreasuryMixin:
         })
 
         return {
-            "status": "SUCCESS",
+            "status": "SUCCESS" if member_id is not None else "UNMATCHED",
             "reference": ref,
             "amount_ngn": amount_ngn,
             "member_id": member_id,
             "member_code": member_code,
             "distribution": dist_res,
-            "message": f"Processed Squad credit of NGN {amount_ngn:,.2f} for member {member_code}.",
+            "credited": bool(dist_res),
+            "message": (
+                f"Processed Squad credit of NGN {amount_ngn:,.2f} for member {member_code}."
+                if member_id is not None
+                else f"Squad payment {ref} received but no cooperator could be matched; awaiting manual reclaim."
+            ),
         }
 
     record_paystack_webhook_credit = record_squad_webhook_credit
+
+    # ── Squad pending-payment reconciliation store ─────────────────────────
+    def record_squad_pending_payment(self, reference: str, member_id: Optional[int] = None,
+                                     member_code: Optional[str] = None, amount_ngn: Optional[float] = None,
+                                     purpose: Optional[str] = None, source: str = "INIT",
+                                     note: Optional[str] = None) -> Dict[str, Any]:
+        """Registers/updates a Squad reference awaiting settlement so a scheduled
+        reconciliation job can re-verify and credit it if the webhook never lands."""
+        ref = str(reference or "").strip()
+        if not ref:
+            return {"status": "ERROR", "message": "reference is required."}
+        try:
+            existing = self.fs.get_doc("squad_pending_payments", ref) or {}
+            if str(existing.get("status")) == "CREDITED":
+                return {"status": "ALREADY_RESOLVED", "reference": ref}
+            doc = {
+                "reference": ref,
+                "member_id": int(member_id) if member_id is not None else existing.get("member_id"),
+                "member_code": member_code or existing.get("member_code"),
+                "amount_ngn": float(amount_ngn) if amount_ngn is not None else existing.get("amount_ngn"),
+                "purpose": purpose or existing.get("purpose"),
+                "source": source or existing.get("source") or "INIT",
+                "status": existing.get("status") or "PENDING",
+                "attempts": int(existing.get("attempts") or 0),
+                "note": note or existing.get("note"),
+                "created_at": existing.get("created_at") or self._now_iso(),
+                "last_checked_at": existing.get("last_checked_at"),
+                "resolved_at": existing.get("resolved_at"),
+            }
+            self.fs.set_doc("squad_pending_payments", ref, doc)
+            return {"status": "SUCCESS", "reference": ref}
+        except Exception as e:
+            print(f"[Squad Pending] record notice: {e}")
+            return {"status": "ERROR", "reference": ref, "message": str(e)}
+
+    def list_squad_pending_payments(self, statuses: Any = ("PENDING", "UNMATCHED"),
+                                    limit: int = 100) -> List[Dict[str, Any]]:
+        """Returns pending Squad references (oldest first) for reconciliation."""
+        sts = [str(s) for s in (statuses or ("PENDING", "UNMATCHED"))]
+        cap = int(max(1, min(int(limit), 500)))
+        try:
+            out: List[Dict[str, Any]] = []
+            for st in sts:
+                out.extend(self.fs.query_eq("squad_pending_payments", "status", st, limit=cap))
+            out.sort(key=lambda d: str(d.get("created_at") or ""))
+            return out[:cap]
+        except Exception as e:
+            print(f"[Squad Pending] list notice: {e}")
+            return []
+
+    def mark_squad_pending_payment(self, reference: str, status: str,
+                                   member_id: Optional[int] = None, amount_ngn: Optional[float] = None,
+                                   note: Optional[str] = None, increment_attempts: bool = False) -> Dict[str, Any]:
+        """Updates the state of a pending Squad reference after a reconciliation attempt."""
+        ref = str(reference or "").strip()
+        if not ref:
+            return {"status": "ERROR", "message": "reference is required."}
+        try:
+            existing = self.fs.get_doc("squad_pending_payments", ref) or {}
+            doc = dict(existing)
+            doc.update({
+                "reference": ref,
+                "status": status,
+                "attempts": int(existing.get("attempts") or 0) + (1 if increment_attempts else 0),
+                "last_checked_at": self._now_iso(),
+                "created_at": existing.get("created_at") or self._now_iso(),
+            })
+            if member_id is not None:
+                doc["member_id"] = int(member_id)
+            if amount_ngn is not None:
+                doc["amount_ngn"] = float(amount_ngn)
+            if note:
+                doc["note"] = str(note)[:500]
+            if str(status) in ("CREDITED", "FAILED", "ABANDONED"):
+                doc["resolved_at"] = self._now_iso()
+            self.fs.set_doc("squad_pending_payments", ref, doc)
+            return {"status": "SUCCESS", "reference": ref}
+        except Exception as e:
+            print(f"[Squad Pending] mark notice: {e}")
+            return {"status": "ERROR", "reference": ref, "message": str(e)}
 
     def record_squad_refund_debit(self, event_type: str, data: Optional[Dict[str, Any]] = None, **kwargs) -> Dict[str, Any]:
         """

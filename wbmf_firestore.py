@@ -467,25 +467,28 @@ class WealthbridgeFirestoreDB(
         if not cleaned or not password:
             raise ValueError("Identifier and password are required.")
 
-        # 1. Admin / Executive lookup
-        for field in ("username", "email"):
-            matches = self.fs.query_eq("admin_users", field, cleaned.lower(), limit=1)
-            if matches:
-                au = matches[0]
-                if not au.get("is_active", True):
-                    raise ValueError("This executive account is disabled.")
-                if not verify_password(password, au.get("password_hash")):
-                    raise ValueError("Incorrect password. Please verify your credentials.")
-                ctx = self.get_member_authorization_context(f"admin-{au['id']}") or {}
-                return {
-                    "token": None,
-                    "user": {
-                        **ctx,
-                        "username": au["username"],
-                        "role": au.get("role", "SUPER_ADMIN"),
-                        "must_change_password": bool(au.get("must_change_password", False)),
-                    },
-                }
+        # 1. Admin / Executive lookup — by USERNAME only.
+        #    Email sign-in is reserved for members so that an officer whose
+        #    executive account shares their personal email still lands on the
+        #    Member dashboard when signing in with that email. Executives reach
+        #    the Executive Console via their executive username.
+        matches = self.fs.query_eq("admin_users", "username", cleaned.lower(), limit=1)
+        if matches:
+            au = matches[0]
+            if not au.get("is_active", True):
+                raise ValueError("This executive account is disabled.")
+            if not verify_password(password, au.get("password_hash")):
+                raise ValueError("Incorrect password. Please verify your credentials.")
+            ctx = self.get_member_authorization_context(f"admin-{au['id']}") or {}
+            return {
+                "token": None,
+                "user": {
+                    **ctx,
+                    "username": au["username"],
+                    "role": au.get("role", "SUPER_ADMIN"),
+                    "must_change_password": bool(au.get("must_change_password", False)),
+                },
+            }
 
         # 2. Member lookup (member_code, email, phone)
         member = None

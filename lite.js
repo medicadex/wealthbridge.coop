@@ -666,18 +666,26 @@
     if (!ref) return;
     try {
       var res = await api("/api/squad/verify/" + encodeURIComponent(ref));
-      // A definitive server response means the reference has been resolved server-side;
-      // stop retrying regardless of gateway outcome (webhook remains the backstop).
-      clearPendingSquadRef();
-      try {
-        if (window.history && window.history.replaceState) {
-          window.history.replaceState({}, "", window.location.pathname);
-        }
-      } catch (_) {}
       var cr = res && res.credit_result;
-      if (cr && (cr.status === "SUCCESS" || cr.status === "ALREADY_PROCESSED")) {
+      // Only a terminal, genuinely-credited outcome should clear the pending reference.
+      // A "pending" (Squad still settling) or "UNMATCHED" (no member resolved yet) response must
+      // keep the reference so it is retried on the next app resume — otherwise the payment is
+      // silently stranded.
+      var credited = cr && (cr.status === "ALREADY_PROCESSED" || (cr.status === "SUCCESS" && cr.member_id));
+      if (credited) {
+        clearPendingSquadRef();
+        try {
+          if (window.history && window.history.replaceState) {
+            window.history.replaceState({}, "", window.location.pathname);
+          }
+        } catch (_) {}
         toast("Payment received. Your account has been credited.");
         loadDashboard();
+      } else if (cr && cr.status === "UNMATCHED") {
+        toast("Payment found, but we could not match it to your account yet. Please contact the treasury office.");
+      } else {
+        // Payment not yet settled at Squad — keep the reference and retry automatically.
+        toast("Your payment is still being confirmed. It will be credited automatically.");
       }
     } catch (e) {
       // Transient/network error — keep the reference and retry on the next resume.

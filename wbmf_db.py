@@ -851,6 +851,10 @@ class WealthbridgeDB:
         cursor = conn.cursor(dictionary=True)
         try:
             # 1. Check Dedicated Administrative Users (admin_users table)
+            #    Matched by USERNAME only. Email sign-in is reserved for members
+            #    so that an officer whose executive account shares their personal
+            #    email still lands on the Member dashboard; executives reach the
+            #    Executive Console via their executive username.
             cursor.execute("""
                 SELECT au.*, m.email AS member_email, m.first_name AS member_first_name,
                        m.last_name AS member_last_name, m.member_code AS member_code_linked,
@@ -858,9 +862,8 @@ class WealthbridgeDB:
                 FROM admin_users au
                 LEFT JOIN members m ON m.id = au.linked_member_id
                 WHERE LOWER(au.username) = LOWER(%s)
-                   OR LOWER(au.email) = LOWER(%s)
                 LIMIT 1;
-            """, (cleaned_id, cleaned_id))
+            """, (cleaned_id,))
             admin_user = cursor.fetchone()
 
             if admin_user:
@@ -4587,12 +4590,30 @@ class WealthbridgeDB:
         conn = self.get_connection()
         cursor = conn.cursor(dictionary=True)
         try:
-            reference = str(data.get("transaction_reference") or data.get("reference") or f"SQD-REF-{int(time.time()*1000)}")
-            amount_kobo = float(data.get("amount") or data.get("transaction_amount") or 0)
-            amount_ngn = amount_kobo / 100.0
+            reference = str(
+                data.get("transaction_ref")
+                or data.get("transaction_reference")
+                or data.get("reference")
+                or f"SQD-REF-{int(time.time()*1000)}"
+            )
+            # Squad webhook amount units: card/checkout events ("charge_successful") are integer
+            # Kobo; dedicated virtual-account deposits ("virtual_account_success") are decimal
+            # Naira strings (principal_amount / settled_amount / fee_charged).
+            is_va_event = bool(data.get("virtual_account_number")) or data.get("principal_amount") is not None
+            if is_va_event:
+                amount_ngn = float(
+                    data.get("settled_amount")
+                    or data.get("principal_amount")
+                    or data.get("amount")
+                    or 0
+                )
+            else:
+                amount_kobo = float(data.get("amount") or data.get("transaction_amount") or 0)
+                amount_ngn = amount_kobo / 100.0
 
-            # Idempotency check: has this reference been processed before?
-            cursor.execute("SELECT id, status FROM paystack_webhook_logs WHERE reference = %s;", (reference,))
+            # Idempotency check: only a genuinely credited reference blocks a re-delivery, so an
+            # early "unmatched" webhook does not permanently poison the reference.
+            cursor.execute("SELECT id, status FROM paystack_webhook_logs WHERE reference = %s AND status = 'PROCESSED';", (reference,))
             existing = cursor.fetchone()
             if existing:
                 return {
@@ -4606,7 +4627,9 @@ class WealthbridgeDB:
             cust_email = customer.get("email", "").strip().lower()
 
             dedicated = data.get("dedicated_account", {})
-            dva_num = dedicated.get("account_number") if dedicated else None
+            dva_num = (dedicated.get("account_number") if dedicated else None) \
+                or data.get("virtual_account_number") \
+                or data.get("account_number")
 
             # Find matching member
             member = None
@@ -4645,18 +4668,19 @@ class WealthbridgeDB:
                     tx_ref, member_id, Decimal(str(amount_ngn)), reference, narration[:250]
                 ))
 
-            # Record in webhook audit log
+            # Record in webhook audit log (status reflects whether a cooperator was matched)
             cursor.execute("""
                 INSERT INTO paystack_webhook_logs
                 (event_type, reference, member_id, amount, channel, payload, status)
-                VALUES (%s, %s, %s, %s, %s, %s, 'PROCESSED');
+                VALUES (%s, %s, %s, %s, %s, %s, %s);
             """, (
                 event_type,
                 reference,
                 member_id,
                 Decimal(str(amount_ngn)),
                 "squad_dva",
-                json.dumps(data)
+                json.dumps(data),
+                "PROCESSED" if member_id else "UNMATCHED"
             ))
             conn.commit()
         finally:
@@ -4677,17 +4701,203 @@ class WealthbridgeDB:
                 print(f"[Squad Webhook] Advice auto-distribution notice: {e}")
 
         return {
-            "status": "SUCCESS",
+            "status": "SUCCESS" if member_id else "UNMATCHED",
             "reference": reference,
             "amount_ngn": amount_ngn,
             "member_id": member_id,
             "member_code": member_code,
             "distribution": dist_res,
-            "message": f"Processed Squad credit of NGN {amount_ngn:,.2f} for member {member_code} with automated advice distribution."
+            "credited": bool(dist_res),
+            "message": (
+                f"Processed Squad credit of NGN {amount_ngn:,.2f} for member {member_code} with automated advice distribution."
+                if member_id
+                else f"Squad payment {reference} received but no cooperator could be matched; awaiting manual reclaim."
+            )
         }
 
     # Backward compatibility alias
     record_paystack_webhook_credit = record_squad_webhook_credit
+
+    # -------------------------------------------------------------------------
+    # SQUAD PENDING-PAYMENT RECONCILIATION STORE
+    # -------------------------------------------------------------------------
+    def _ensure_squad_pending_table(self, cursor):
+        """Idempotently ensures the squad_pending_payments reconciliation table exists."""
+        if self.is_postgres:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS squad_pending_payments (
+                    reference VARCHAR(128) PRIMARY KEY,
+                    member_id INTEGER,
+                    member_code VARCHAR(64),
+                    amount_ngn NUMERIC(15, 2),
+                    purpose VARCHAR(64),
+                    source VARCHAR(32),
+                    status VARCHAR(24) NOT NULL DEFAULT 'PENDING',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    note TEXT,
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                    last_checked_at TIMESTAMP WITH TIME ZONE,
+                    resolved_at TIMESTAMP WITH TIME ZONE
+                );
+            """)
+        else:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS squad_pending_payments (
+                    reference VARCHAR(128) PRIMARY KEY,
+                    member_id INT,
+                    member_code VARCHAR(64),
+                    amount_ngn DECIMAL(15, 2),
+                    purpose VARCHAR(64),
+                    source VARCHAR(32),
+                    status VARCHAR(24) NOT NULL DEFAULT 'PENDING',
+                    attempts INT NOT NULL DEFAULT 0,
+                    note TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_checked_at TIMESTAMP NULL,
+                    resolved_at TIMESTAMP NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            """)
+
+    def record_squad_pending_payment(self, reference: str, member_id: Optional[int] = None,
+                                     member_code: Optional[str] = None, amount_ngn: Optional[float] = None,
+                                     purpose: Optional[str] = None, source: str = "INIT",
+                                     note: Optional[str] = None) -> Dict[str, Any]:
+        """Registers/updates a Squad reference awaiting settlement so a scheduled
+        reconciliation job can re-verify and credit it if the webhook never lands."""
+        ref = str(reference or "").strip()
+        if not ref:
+            return {"status": "ERROR", "message": "reference is required."}
+        amt = Decimal(str(amount_ngn)) if amount_ngn is not None else None
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            self._ensure_squad_pending_table(cursor)
+            cursor.execute("SELECT status FROM squad_pending_payments WHERE reference = %s;", (ref,))
+            existing = cursor.fetchone()
+            if existing and str(existing.get("status")) == "CREDITED":
+                return {"status": "ALREADY_RESOLVED", "reference": ref}
+            if existing:
+                cursor.execute("""
+                    UPDATE squad_pending_payments
+                    SET member_id = COALESCE(%s, member_id),
+                        member_code = COALESCE(%s, member_code),
+                        amount_ngn = COALESCE(%s, amount_ngn),
+                        purpose = COALESCE(%s, purpose),
+                        source = COALESCE(%s, source),
+                        note = COALESCE(%s, note)
+                    WHERE reference = %s;
+                """, (member_id, member_code, amt, purpose, source, note, ref))
+            else:
+                cursor.execute("""
+                    INSERT INTO squad_pending_payments
+                    (reference, member_id, member_code, amount_ngn, purpose, source, status, note, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, 'PENDING', %s, CURRENT_TIMESTAMP);
+                """, (ref, member_id, member_code, amt, purpose, source, note))
+            conn.commit()
+            return {"status": "SUCCESS", "reference": ref}
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            print(f"[Squad Pending] record notice: {e}")
+            return {"status": "ERROR", "reference": ref, "message": str(e)}
+        finally:
+            cursor.close()
+            conn.close()
+
+    def list_squad_pending_payments(self, statuses: Any = ("PENDING", "UNMATCHED"),
+                                    limit: int = 100) -> List[Dict[str, Any]]:
+        """Returns pending Squad references (oldest first) for reconciliation."""
+        sts = [str(s) for s in (statuses or ("PENDING", "UNMATCHED"))]
+        if not sts:
+            return []
+        placeholders = ", ".join(["%s"] * len(sts))
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            self._ensure_squad_pending_table(cursor)
+            cursor.execute(f"""
+                SELECT reference, member_id, member_code, amount_ngn, purpose, source,
+                       status, attempts, note, created_at, last_checked_at
+                FROM squad_pending_payments
+                WHERE status IN ({placeholders})
+                ORDER BY created_at ASC
+                LIMIT %s;
+            """, (*sts, int(max(1, min(int(limit), 500)))))
+            rows = cursor.fetchall() or []
+            out = []
+            for r in rows:
+                ca = r.get("created_at")
+                out.append({
+                    "reference": r.get("reference"),
+                    "member_id": r.get("member_id"),
+                    "member_code": r.get("member_code"),
+                    "amount_ngn": float(r["amount_ngn"]) if r.get("amount_ngn") is not None else None,
+                    "purpose": r.get("purpose"),
+                    "source": r.get("source"),
+                    "status": r.get("status"),
+                    "attempts": int(r.get("attempts") or 0),
+                    "note": r.get("note"),
+                    "created_at": ca.isoformat() if hasattr(ca, "isoformat") else (str(ca) if ca else None),
+                })
+            return out
+        except Exception as e:
+            print(f"[Squad Pending] list notice: {e}")
+            return []
+        finally:
+            cursor.close()
+            conn.close()
+
+    def mark_squad_pending_payment(self, reference: str, status: str,
+                                   member_id: Optional[int] = None, amount_ngn: Optional[float] = None,
+                                   note: Optional[str] = None, increment_attempts: bool = False) -> Dict[str, Any]:
+        """Updates the state of a pending Squad reference after a reconciliation attempt."""
+        ref = str(reference or "").strip()
+        if not ref:
+            return {"status": "ERROR", "message": "reference is required."}
+        amt = Decimal(str(amount_ngn)) if amount_ngn is not None else None
+        inc = 1 if increment_attempts else 0
+        terminal = str(status) in ("CREDITED", "FAILED", "ABANDONED")
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            self._ensure_squad_pending_table(cursor)
+            if terminal:
+                cursor.execute("""
+                    UPDATE squad_pending_payments
+                    SET status = %s,
+                        member_id = COALESCE(%s, member_id),
+                        amount_ngn = COALESCE(%s, amount_ngn),
+                        note = COALESCE(%s, note),
+                        attempts = attempts + %s,
+                        last_checked_at = CURRENT_TIMESTAMP,
+                        resolved_at = CURRENT_TIMESTAMP
+                    WHERE reference = %s;
+                """, (status, member_id, amt, note, inc, ref))
+            else:
+                cursor.execute("""
+                    UPDATE squad_pending_payments
+                    SET status = %s,
+                        member_id = COALESCE(%s, member_id),
+                        amount_ngn = COALESCE(%s, amount_ngn),
+                        note = COALESCE(%s, note),
+                        attempts = attempts + %s,
+                        last_checked_at = CURRENT_TIMESTAMP
+                    WHERE reference = %s;
+                """, (status, member_id, amt, note, inc, ref))
+            conn.commit()
+            return {"status": "SUCCESS", "reference": ref}
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            print(f"[Squad Pending] mark notice: {e}")
+            return {"status": "ERROR", "reference": ref, "message": str(e)}
+        finally:
+            cursor.close()
+            conn.close()
 
     # -------------------------------------------------------------------------
     # MONTHLY PAYMENT ADVICES & WATERFALL AUTO-DISTRIBUTION ENGINE

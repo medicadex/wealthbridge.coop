@@ -5433,6 +5433,9 @@
                   <button type="button" onclick="openAdminSquadRefundModal()" class="px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-black transition flex items-center gap-1.5 shadow-md active:scale-95">
                     <span>↩️ Squad Refund</span>
                   </button>
+                  <button type="button" onclick="openAdminSquadReclaimModal()" class="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white text-xs font-black transition flex items-center gap-1.5 shadow-md active:scale-95">
+                    <span>🎯 Reclaim Payment</span>
+                  </button>
                   <button type="button" onclick="loadInwardUploadsQueue()" class="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition flex items-center gap-1.5 shadow-sm active:scale-95">
                     <span>↻ Refresh</span>
                   </button>
@@ -7941,6 +7944,48 @@
           </button>
           <button type="button" id="btn-admin-refund-submit" onclick="submitAdminSquadRefund()" class="flex-2 py-2.5 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-md transition">
             ↩️ Process Squad Refund
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       EXECUTIVE RECLAIM PAYMENT MODAL (VERIFY & CREDIT ON BEHALF OF A MEMBER)
+       ========================================================================= -->
+  <div id="modal-admin-squad-reclaim" class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-md hidden flex items-center justify-center p-4">
+    <div class="glass-panel bg-white w-full max-w-lg rounded-3xl p-6 sm:p-8 shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto space-y-5">
+      <div class="flex items-start justify-between border-b border-slate-200 pb-3">
+        <div>
+          <span class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-black uppercase tracking-wider">Treasury Action</span>
+          <h3 class="text-lg font-black text-wmcNavy-950 mt-1">Reclaim &amp; Credit Squad Payment</h3>
+          <p class="text-xs text-slate-500">Verifies a Squad reference and credits the cooperator ledger. Use when a member has paid but the payment was not auto-credited.</p>
+        </div>
+        <button type="button" onclick="closeAdminSquadReclaimModal()" class="text-slate-400 hover:text-slate-700 text-2xl font-bold leading-none">&times;</button>
+      </div>
+
+      <div class="space-y-4 text-xs">
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Squad Transaction Reference *</label>
+          <input type="text" id="admin-reclaim-tx-ref" placeholder="e.g. WMC-SQD-1797715331811-4608" class="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs" />
+        </div>
+
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Credit To Member</label>
+          <select id="admin-reclaim-member-id" class="w-full p-2.5 rounded-xl border border-slate-300 text-xs">
+            <option value="">Auto-detect from Squad reference</option>
+          </select>
+          <p class="mt-1 text-[11px] text-slate-500">If the Squad reference carries the member, they are credited automatically. Otherwise the member selected here is credited. Only Treasury/Executive officers can reclaim.</p>
+        </div>
+
+        <div id="admin-reclaim-status" class="hidden p-3 rounded-xl text-xs font-semibold"></div>
+
+        <div class="pt-2 flex items-center gap-3">
+          <button type="button" onclick="closeAdminSquadReclaimModal()" class="flex-1 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold transition">
+            Cancel
+          </button>
+          <button type="button" id="btn-admin-reclaim-submit" onclick="submitAdminSquadReclaim()" class="flex-2 py-2.5 px-5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-black text-xs shadow-md transition">
+            🎯 Reclaim &amp; Credit
           </button>
         </div>
       </div>

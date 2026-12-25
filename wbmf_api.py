@@ -31,7 +31,7 @@ import csv
 import io
 from threading import Lock
 from typing import Optional, List, Dict, Any, Callable
-from datetime import datetime, date
+from datetime import datetime, date, timezone
 import requests
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Security, status, File, UploadFile, Body, Form
 from fastapi.middleware.cors import CORSMiddleware
@@ -472,11 +472,16 @@ def _session_signing_key() -> bytes:
     return hashlib.sha256(str(secret).encode("utf-8")).digest()
 
 
-def _sign_session_token(member_id: Any, expires_at: float) -> str:
+def _sign_session_token(member_id: Any, expires_at: float, member_only: bool = False) -> str:
     import base64
     import hmac
-    payload = json.dumps({"m": member_id, "e": int(expires_at), "n": secrets.token_hex(8)}, separators=(",", ":")).encode("utf-8")
-    b64 = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    payload = {"m": member_id, "e": int(expires_at), "n": secrets.token_hex(8)}
+    if member_only:
+        # "mo" pins the session to the Member portal. Email sign-in always sets
+        # this so a dual-role officer's email login opens the Member dashboard.
+        payload["mo"] = 1
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(body).decode("ascii").rstrip("=")
     sig = hmac.new(_session_signing_key(), b64.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{b64}.{sig}"
 
@@ -496,7 +501,7 @@ def _verify_signed_session_token(token: str, now: float) -> Optional[Dict[str, A
         exp = float(data.get("e", 0))
         if exp <= now:
             return None
-        return {"member_id": data["m"], "expires_at": exp}
+        return {"member_id": data["m"], "expires_at": exp, "member_only": bool(data.get("mo"))}
     except Exception:
         return None
 
@@ -543,6 +548,30 @@ def _verify_download_token(token: str, now: float) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _force_member_only(user: Dict[str, Any]) -> Dict[str, Any]:
+    """Downgrades an authenticated context to the Member portal.
+
+    Applied when a member signs in with their email address: email sign-in is
+    always a member sign-in, so an officer whose *member record* also carries an
+    executive role still lands on the Member dashboard. The Executive Console is
+    reached only through a dedicated executive account (username sign-in) or the
+    explicit "switch to member" portal toggle.
+    """
+    user = dict(user)
+    user["is_executive"] = False
+    user["is_admin_only"] = False
+    user["primary_role"] = "MEMBER"
+    user["roles"] = ["MEMBER"]
+    user["authorized_desks"] = []
+    user["executive_portfolio"] = None
+    try:
+        from wbmf_db import ROLE_PERMISSIONS
+        user["permissions"] = sorted(ROLE_PERMISSIONS.get("MEMBER", []))
+    except Exception:
+        user["permissions"] = []
+    return user
+
+
 def _resolve_download_user(request: Request, token: Optional[str] = None) -> Dict[str, Any]:
     """Authenticates a download request.
 
@@ -567,20 +596,23 @@ def _resolve_download_user(request: Request, token: Optional[str] = None) -> Dic
     user = db.get_member_authorization_context(session["member_id"])
     if not user or user["membership_status"] not in ("ACTIVE", "SYSTEM_ADMINISTRATOR", "PENDING_KYC"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is not active.")
+    if session.get("member_only") and not user.get("is_admin_only"):
+        user = _force_member_only(user)
     return user
 
 
-def _create_session(member_id: Any) -> str:
+def _create_session(member_id: Any, member_only: bool = False) -> str:
     expires_at = time.time() + SESSION_TTL_SECONDS
-    token = _sign_session_token(member_id, expires_at)
+    token = _sign_session_token(member_id, expires_at, member_only=member_only)
     with _auth_lock:
-        _sessions[_token_hash(token)] = {"member_id": member_id, "expires_at": expires_at}
+        _sessions[_token_hash(token)] = {"member_id": member_id, "expires_at": expires_at, "member_only": bool(member_only)}
         _save_sessions()
     if hasattr(db, "fs"):
         try:
             db.fs.set_doc("auth_sessions", _token_hash(token), {
                 "member_id": member_id,
                 "expires_at": float(expires_at),
+                "member_only": bool(member_only),
             })
         except Exception:
             pass
@@ -862,6 +894,7 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Secur
                     session = {
                         "member_id": fs_sess["member_id"],
                         "expires_at": float(fs_sess["expires_at"]),
+                        "member_only": bool(fs_sess.get("member_only", False)),
                     }
                     with _auth_lock:
                         _sessions[token_key] = session
@@ -882,6 +915,8 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Secur
     user = db.get_member_authorization_context(session["member_id"])
     if not user or user["membership_status"] not in ("ACTIVE", "SYSTEM_ADMINISTRATOR", "PENDING_KYC"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is not active.")
+    if session.get("member_only") and not user.get("is_admin_only"):
+        user = _force_member_only(user)
 
     with _auth_lock:
         session["cached_user"] = user
@@ -1476,7 +1511,13 @@ def login(payload: LoginRequest, request: Request):
         _enforce_login_rate_limit(request, payload.identifier)
         # Loan defaults are scheduled asynchronously, removed from critical login latency path
         auth_data = db.authenticate_user(payload.identifier, payload.password)
-        auth_data["token"] = _create_session(auth_data["user"]["id"])
+        # Email sign-in is always a MEMBER sign-in. A dual-role officer who shares
+        # their membership email with an executive account lands on the Member
+        # dashboard; the Executive Console is reached via the executive username.
+        member_only = ("@" in (payload.identifier or "")) and not auth_data["user"].get("is_admin_only")
+        if member_only:
+            auth_data["user"] = _force_member_only(auth_data["user"])
+        auth_data["token"] = _create_session(auth_data["user"]["id"], member_only=member_only)
         _clear_login_attempts(request, payload.identifier)
         auth_data["login_prompts"] = db.get_login_prompts_for_user(
             auth_data["user"]["id"],
@@ -3111,6 +3152,21 @@ def initialize_squad_payment(payload: InitializePaymentRequest, user: Dict[str, 
             callback_url=payload.callback_url,
             metadata=meta
         )
+        # Register the reference in the reconciliation store so a missed or delayed
+        # webhook can still be credited by the scheduled Squad reconciliation job.
+        try:
+            ref = res.get("transaction_ref") or res.get("reference")
+            if ref:
+                db.record_squad_pending_payment(
+                    reference=ref,
+                    member_id=user.get("id"),
+                    member_code=user.get("member_code"),
+                    amount_ngn=payload.amount,
+                    purpose=payload.purpose,
+                    source="INIT",
+                )
+        except Exception as _pending_err:
+            logger.warning(f"[Squad Pending] initialize registration notice: {_pending_err}")
         return {"status": "success", "data": res}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -3119,8 +3175,14 @@ def initialize_squad_payment(payload: InitializePaymentRequest, user: Dict[str, 
 
 
 @app.get("/api/squad/verify/{reference}")
-def verify_squad_payment(reference: str, user: Dict[str, Any] = Depends(get_current_user)):
-    """Verifies a GTSquad transaction and credits cooperator ledger idempotently with strict ownership validation."""
+def verify_squad_payment(reference: str, member_id: Optional[str] = None, user: Dict[str, Any] = Depends(get_current_user)):
+    """Verifies a GTSquad transaction and credits cooperator ledger idempotently with strict ownership validation.
+
+    Executives / Treasury officers may pass `member_id` to reclaim a payment on behalf of a
+    cooperator when the Squad reference carries no member metadata (the officer acts as the
+    fallback target). Members cannot use this parameter: their own reference in Squad metadata
+    always takes precedence for them.
+    """
     try:
         res = SquadService.verify_transaction(reference)
         data = res.get("data") or {}
@@ -3133,10 +3195,19 @@ def verify_squad_payment(reference: str, user: Dict[str, Any] = Depends(get_curr
             target_member_id = None
             if isinstance(raw_meta, dict):
                 target_member_id = raw_meta.get("member_id")
-            
+
+            is_finance_officer = bool(user.get("is_executive") or "manage_finances" in user.get("permissions", []))
+
+            # Executive reclaim: when Squad carried no member on the reference, an authorized
+            # officer may direct the credit to an explicitly selected cooperator.
+            if target_member_id is None and is_finance_officer:
+                requested = str(member_id).strip() if member_id not in (None, "") else ""
+                if requested and requested.lower() not in ("undefined", "null"):
+                    target_member_id = requested
+
             # Anti-IDOR: Prevent caller from stealing another member's transaction reference
             if target_member_id is not None and not _user_is_member(user, target_member_id):
-                if not (user.get("is_executive") or "manage_finances" in user.get("permissions", [])):
+                if not is_finance_officer:
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail="Payment verification failed: transaction reference does not belong to your account."
@@ -3168,6 +3239,14 @@ def verify_squad_payment(reference: str, user: Dict[str, Any] = Depends(get_curr
                     reference_id=reference,
                     action_route="dues",
                 )
+                try:
+                    db.mark_squad_pending_payment(
+                        reference, "CREDITED",
+                        member_id=credit_res.get("member_id"),
+                        amount_ngn=credit_res.get("amount_ngn"),
+                    )
+                except Exception:
+                    pass
             return {"status": "success", "data": res, "credit_result": credit_res}
         return {"status": "success", "data": res}
     except HTTPException:
@@ -3216,10 +3295,162 @@ async def squad_webhook(request: Request):
                     reference_id=str(result.get("reference") or ""),
                     action_route="dues",
                 )
+                try:
+                    db.mark_squad_pending_payment(
+                        result.get("reference"), "CREDITED",
+                        member_id=result.get("member_id"),
+                        amount_ngn=result.get("amount_ngn"),
+                    )
+                except Exception:
+                    pass
         return {"status": "success", "result": result}
     except Exception as e:
         print(f"[Squad Webhook Notice] {e}")
         return {"status": "received"}
+
+
+def _parse_pending_ts(value: Any) -> Optional[datetime]:
+    """Parses a stored pending-payment timestamp into a naive UTC datetime."""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except Exception:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+@app.post("/api/squad/reconcile")
+async def reconcile_squad_payments(
+    request: Request,
+    max_age_hours: int = 72,
+    min_age_minutes: int = 5,
+    limit: int = 100,
+):
+    """Scheduled reconciliation for Squad online payments.
+
+    Re-verifies every stale (still uncredited) Squad reference directly against the
+    gateway and credits any that have since settled, so a missed or delayed webhook
+    never leaves a cooperator uncredited. Idempotent: the credit path refuses to post
+    the same reference twice.
+
+    Guarded by the shared-secret header `x-reconcile-secret` (or `?secret=`), compared
+    against the RECONCILE_SECRET environment variable (falls back to SESSION_SECRET).
+    Intended to be invoked by a Render Cron Job, e.g.:
+        curl -fsS -X POST "https://wealthbridge-app.onrender.com/api/squad/reconcile" \
+             -H "x-reconcile-secret: $RECONCILE_SECRET"
+    """
+    expected = (os.getenv("RECONCILE_SECRET") or os.getenv("SESSION_SECRET") or "").strip()
+    provided = (request.headers.get("x-reconcile-secret") or request.query_params.get("secret") or "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Reconciliation is disabled: set RECONCILE_SECRET (or SESSION_SECRET) on the server.",
+        )
+    if not provided or not secrets.compare_digest(provided, expected):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing reconciliation secret.")
+
+    try:
+        pending = db.list_squad_pending_payments(statuses=("PENDING", "UNMATCHED"), limit=max(1, min(int(limit), 200)))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Could not read pending payments: {e}")
+
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    scanned = credited = still_pending = failed = errors = 0
+    results: List[Dict[str, Any]] = []
+
+    for p in pending:
+        ref = str(p.get("reference") or "").strip()
+        if not ref:
+            continue
+        created = _parse_pending_ts(p.get("created_at"))
+        if created is not None:
+            age_minutes = (now_utc - created).total_seconds() / 60.0
+            # Skip references younger than the guard so an in-flight webhook/verify wins.
+            if age_minutes < float(min_age_minutes):
+                continue
+            if max_age_hours and age_minutes > float(max_age_hours) * 60:
+                db.mark_squad_pending_payment(ref, "ABANDONED", note=f"Exceeded {max_age_hours}h reconciliation window.")
+                results.append({"reference": ref, "outcome": "ABANDONED"})
+                continue
+        scanned += 1
+        try:
+            res = SquadService.verify_transaction(ref)
+            data = res.get("data") or {}
+            tstat = str(data.get("transaction_status") or res.get("transaction_status") or "").lower()
+            if tstat == "success":
+                gross_kobo = data.get("transaction_amount") or data.get("amount") or 0
+                net_kobo = data.get("merchant_amount") or gross_kobo
+                fee_kobo = max(0, int(float(gross_kobo)) - int(float(net_kobo)))
+                raw_meta = data.get("meta") or {}
+                target_member_id = raw_meta.get("member_id") if isinstance(raw_meta, dict) else None
+                if target_member_id is None:
+                    target_member_id = p.get("member_id")
+                event_data = {
+                    "reference": ref,
+                    "amount": net_kobo,
+                    "merchant_amount": net_kobo,
+                    "transaction_amount": gross_kobo,
+                    "charge_amount": fee_kobo,
+                    "metadata": {
+                        "member_id": target_member_id,
+                        "purpose": (raw_meta.get("purpose") if isinstance(raw_meta, dict) else None) or p.get("purpose") or "SAVINGS",
+                    },
+                }
+                credit_res = db.record_squad_webhook_credit("charge.success", event_data)
+                if isinstance(credit_res, dict) and credit_res.get("status") == "SUCCESS" and credit_res.get("member_id"):
+                    credited += 1
+                    db.mark_squad_pending_payment(
+                        ref, "CREDITED",
+                        member_id=credit_res.get("member_id"),
+                        amount_ngn=credit_res.get("amount_ngn"),
+                    )
+                    _emit_notification(
+                        "MEMBER",
+                        "Online Payment Credited",
+                        f"Your Squad payment (Ref: {ref}, NGN {float(credit_res.get('amount_ngn') or 0):,.2f}) has been credited to your cooperative ledger.",
+                        recipient_id=credit_res["member_id"],
+                        category="PAYMENT",
+                        severity="SUCCESS",
+                        reference_type="SQUAD",
+                        reference_id=ref,
+                        action_route="dues",
+                    )
+                    results.append({"reference": ref, "outcome": "CREDITED", "member_id": credit_res.get("member_id")})
+                else:
+                    still_pending += 1
+                    db.mark_squad_pending_payment(
+                        ref, p.get("status") or "PENDING",
+                        note=(credit_res or {}).get("message"),
+                        increment_attempts=True,
+                    )
+                    results.append({"reference": ref, "outcome": "STILL_UNMATCHED"})
+            elif tstat in ("failed", "cancelled", "reversed"):
+                failed += 1
+                db.mark_squad_pending_payment(ref, "FAILED", note=f"Gateway status: {tstat}", increment_attempts=True)
+                results.append({"reference": ref, "outcome": "FAILED", "detail": tstat})
+            else:
+                still_pending += 1
+                db.mark_squad_pending_payment(ref, p.get("status") or "PENDING", increment_attempts=True)
+                results.append({"reference": ref, "outcome": "PENDING", "detail": tstat or "awaiting gateway confirmation"})
+        except Exception as e:
+            errors += 1
+            results.append({"reference": ref, "outcome": "ERROR", "detail": str(e)[:200]})
+
+    logger.info(f"[Squad Reconcile] scanned={scanned} credited={credited} pending={still_pending} failed={failed} errors={errors}")
+    return {
+        "status": "success",
+        "scanned": scanned,
+        "credited": credited,
+        "still_pending": still_pending,
+        "failed": failed,
+        "errors": errors,
+        "results": results,
+    }
+
+
 class SquadRefundRequest(BaseModel):
     transaction_ref: str = Field(..., description="Original Squad transaction reference")
     gateway_transaction_ref: Optional[str] = Field(default=None, description="Squad gateway_transaction_ref (auto-fetched via refund-details if omitted)")
@@ -7267,10 +7498,10 @@ def switch_admin_to_member(user: Dict[str, Any] = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Admin account ID not found in session.")
     try:
         result = db.switch_admin_to_member_session(admin_id)
-        # Register the new member session
-        member_token = _create_session(result["member_id"])
-        result["token"] = member_token
-        return result
+        # Register the new member session, pinned to the Member portal.
+        member_token = _create_session(result["member_id"], member_only=True)
+        user_ctx = _force_member_only(result)
+        return {**user_ctx, "token": member_token}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
