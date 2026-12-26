@@ -24047,9 +24047,9 @@ async function vendingLoadDataBundles() {
     const bundles = Array.isArray(js.data) ? js.data : [];
     if (!bundles.length) { sel.innerHTML = `<option value="">No bundles available</option>`; return; }
     sel.innerHTML = `<option value="">Select a bundle…</option>` + bundles.map((b) => {
-      const code = b.bundle_code || b.code || b.id || "";
-      const nm = b.name || b.bundle_name || code;
-      const amt = Number(b.amount || b.price || 0);
+      const code = b.plan_code || b.bundle_code || b.code || b.id || "";
+      const nm = b.plan_name || b.name || b.bundle_name || code;
+      const amt = Number(b.plan_price || b.amount || b.price || 0);
       return `<option value="${escapeAttr(code)}" data-amount="${amt}">${escapeHtml(nm)} — ${vendingNaira(amt)}</option>`;
     }).join("");
   } catch (e) {
@@ -24241,9 +24241,9 @@ async function vendingLoadBulkBundles() {
     const js = await res.json();
     const bundles = Array.isArray(js.data) ? js.data : [];
     sel.innerHTML = `<option value="">Select a bundle…</option>` + bundles.map((b) => {
-      const code = b.bundle_code || b.code || b.id || "";
-      const nm = b.name || b.bundle_name || code;
-      const amt = Number(b.amount || b.price || 0);
+      const code = b.plan_code || b.bundle_code || b.code || b.id || "";
+      const nm = b.plan_name || b.name || b.bundle_name || code;
+      const amt = Number(b.plan_price || b.amount || b.price || 0);
       return `<option value="${escapeAttr(code)}">${escapeHtml(nm)} — ${vendingNaira(amt)}</option>`;
     }).join("");
   } catch (e) {

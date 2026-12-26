@@ -3233,7 +3233,7 @@ def _vending_execute_line(service: str, line: Dict[str, Any]) -> Dict[str, Any]:
         if service == "AIRTIME":
             res = SquadService.purchase_airtime(line.get("network"), cust, line.get("amount"), ref)
         elif service == "DATA":
-            res = SquadService.purchase_data(line.get("network"), cust, line.get("bundle_code"), ref)
+            res = SquadService.purchase_data(line.get("network"), cust, line.get("bundle_code"), ref, amount_naira=line.get("amount"))
         else:
             svc_path = "electricity" if service == "ELECTRICITY" else "cabletv"
             look_body = {"provider": line.get("provider"), "customer_identifier": cust}
@@ -3486,7 +3486,7 @@ def admin_squad_balance(user: Dict[str, Any] = Depends(require_permission("view_
     """Cooperative Squad merchant wallet balance (amounts in KOBO + naira)."""
     res = SquadService.get_merchant_balance()
     if res.get("status") != "success":
-        raise HTTPException(status_code=502, detail=res.get("message") or "Could not reach Squad.")
+        raise HTTPException(status_code=400, detail=res.get("message") or "Could not reach Squad.")
     return {"status": "success", "data": res}
 
 

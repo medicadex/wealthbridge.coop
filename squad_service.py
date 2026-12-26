@@ -27,10 +27,10 @@ load_dotenv(override=True)
 
 logger = logging.getLogger(__name__)
 
-SQUAD_SECRET_KEY = os.getenv("SQUAD_SECRET_KEY", "")
-SQUAD_PUBLIC_KEY = os.getenv("SQUAD_PUBLIC_KEY", "")
+SQUAD_SECRET_KEY = os.getenv("SQUAD_SECRET_KEY", "").strip()
+SQUAD_PUBLIC_KEY = os.getenv("SQUAD_PUBLIC_KEY", "").strip()
 _DEFAULT_SQUAD_URL = "https://sandbox-api-d.squadco.com" if SQUAD_SECRET_KEY.startswith("sandbox_") else "https://api-d.squadco.com"
-SQUAD_BASE_URL = os.getenv("SQUAD_BASE_URL", _DEFAULT_SQUAD_URL)
+SQUAD_BASE_URL = (os.getenv("SQUAD_BASE_URL") or "").strip().rstrip("/") or _DEFAULT_SQUAD_URL
 SQUAD_BENEFICIARY_ACCOUNT = os.getenv("SQUAD_BENEFICIARY_ACCOUNT", "").strip()
 TIMEOUT = 25
 
@@ -878,13 +878,11 @@ class SquadService:
 
     @classmethod
     def purchase_airtime(cls, network: str, phone: str, amount_naira: Any, ref: str) -> Dict[str, Any]:
-        """POST /vending/purchase/airtime — vends airtime to `phone` (may be a third party)."""
-        net = cls._normalise_network(network)
+        """POST /vending/purchase/airtime — vends airtime to `phone` (amount in NAIRA integer)."""
+        amt_ngn = int(round(float(amount_naira or 0)))
         body = {
-            "amount": cls._to_kobo(amount_naira),
             "phone_number": str(phone).strip(),
-            "network": net,
-            "merchant_reference": ref,
+            "amount": amt_ngn,
         }
         res = cls._squad_http("POST", "/vending/purchase/airtime", body=body)
         rbody = res.get("body") or {}
@@ -895,19 +893,22 @@ class SquadService:
                     "data": {"merchant_reference": ref, "transaction_status": "SUCCESS",
                              "amount": float(amount_naira or 0), "phone_number": body["phone_number"]},
                     "source": "GTSQUAD_SANDBOX_SIMULATOR"}
-        return {"status": "error", "message": rbody.get("message") or "Airtime purchase failed.",
-                "http_status": res.get("http_status")}
+        msg = rbody.get("message") or res.get("error") or "Airtime purchase failed."
+        if res.get("http_status") == 404:
+            msg = f"{msg} (Squad 404 on /vending/purchase/airtime — ensure VAS/Vending is enabled on your live Squad merchant account)"
+        return {"status": "error", "message": msg, "http_status": res.get("http_status")}
 
     @classmethod
-    def purchase_data(cls, network: str, phone: str, bundle_code: str, ref: str) -> Dict[str, Any]:
-        """POST /vending/purchase/data — vends a data bundle to `phone` (may be a third party)."""
-        net = cls._normalise_network(network)
-        body = {
+    def purchase_data(cls, network: str, phone: str, bundle_code: str, ref: str,
+                      amount_naira: Any = None) -> Dict[str, Any]:
+        """POST /vending/purchase/data — vends a data bundle to `phone` (amount in NAIRA integer + plan_code)."""
+        amt_ngn = int(round(float(amount_naira or 0)))
+        body: Dict[str, Any] = {
             "phone_number": str(phone).strip(),
-            "network": net,
-            "bundle_code": str(bundle_code).strip(),
-            "merchant_reference": ref,
+            "plan_code": str(bundle_code).strip(),
         }
+        if amt_ngn > 0:
+            body["amount"] = amt_ngn
         res = cls._squad_http("POST", "/vending/purchase/data", body=body)
         rbody = res.get("body") or {}
         if res.get("ok") and (rbody.get("success") or str(rbody.get("status")) in ("200", "success")):
@@ -915,10 +916,12 @@ class SquadService:
         if not cls.is_live_mode():
             return {"status": "success", "simulated": True,
                     "data": {"merchant_reference": ref, "transaction_status": "SUCCESS",
-                             "bundle_code": body["bundle_code"], "phone_number": body["phone_number"]},
+                             "bundle_code": body["plan_code"], "phone_number": body["phone_number"]},
                     "source": "GTSQUAD_SANDBOX_SIMULATOR"}
-        return {"status": "error", "message": rbody.get("message") or "Data purchase failed.",
-                "http_status": res.get("http_status")}
+        msg = rbody.get("message") or res.get("error") or "Data purchase failed."
+        if res.get("http_status") == 404:
+            msg = f"{msg} (Squad 404 on /vending/purchase/data — ensure VAS/Vending is enabled on your live Squad merchant account)"
+        return {"status": "error", "message": msg, "http_status": res.get("http_status")}
 
     @classmethod
     def get_vending_transaction(cls, merchant_reference: str) -> Dict[str, Any]:
@@ -943,17 +946,30 @@ class SquadService:
 
     @classmethod
     def get_merchant_balance(cls) -> Dict[str, Any]:
-        """GET /merchant/balance — cooperative Squad wallet balance (returned in KOBO)."""
-        res = cls._squad_http("GET", "/merchant/balance")
+        """GET /merchant/balance?currency_id=NGN — cooperative Squad wallet balance (returned in KOBO)."""
+        res = cls._squad_http("GET", "/merchant/balance", params={"currency_id": "NGN"})
         body = res.get("body") or {}
         if res.get("ok") and (body.get("success") or str(body.get("status")) in ("200", "success")):
             data = body.get("data") or {}
             raw = data.get("balance") if isinstance(data, dict) else data
             kobo = float(raw or 0)
-            return {"status": "success", "balance_kobo": kobo, "balance_naira": round(kobo / 100.0, 2),
-                    "currency": "NGN", "source": "GTSQUAD_LIVE"}
-        return {"status": "error", "message": body.get("message") or "Could not retrieve Squad merchant balance.",
-                "http_status": res.get("http_status")}
+            return {
+                "status": "success",
+                "balance_kobo": kobo,
+                "balance_naira": round(kobo / 100.0, 2),
+                "currency": "NGN",
+                "environment": "live" if cls.is_live_mode() else "sandbox",
+                "base_url": SQUAD_BASE_URL,
+                "source": "GTSQUAD_LIVE" if cls.is_live_mode() else "GTSQUAD_SANDBOX",
+            }
+        msg = body.get("message") or res.get("error") or "Could not retrieve Squad merchant balance."
+        return {
+            "status": "error",
+            "message": f"{msg} (HTTP {res.get('http_status')})",
+            "http_status": res.get("http_status"),
+            "environment": "live" if cls.is_live_mode() else "sandbox",
+            "base_url": SQUAD_BASE_URL,
+        }
 
     @classmethod
     def lookup_payout_account(cls, bank_code: str, account_number: str) -> Dict[str, Any]:

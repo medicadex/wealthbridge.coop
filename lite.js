@@ -1354,9 +1354,9 @@
       var bundles = (res && res.data) || [];
       var html = '<option value="">Select a bundle…</option>';
       bundles.forEach(function (b) {
-        var code = b.bundle_code || b.code || b.id || "";
-        var nm = b.name || b.bundle_name || code;
-        var amt = Number(b.amount || b.price || 0);
+        var code = b.plan_code || b.bundle_code || b.code || b.id || "";
+        var nm = b.plan_name || b.name || b.bundle_name || code;
+        var amt = Number(b.plan_price || b.amount || b.price || 0);
         html += '<option value="' + esc(code) + '" data-amount="' + amt + '">' + esc(nm) + " — " + ngn(amt) + "</option>";
       });
       sel.innerHTML = bundles.length ? html : '<option value="">No bundles available</option>';
@@ -1545,9 +1545,9 @@
       var bundles = (res && res.data) || [];
       var html = '<option value="">Select a bundle…</option>';
       bundles.forEach(function (b) {
-        var code = b.bundle_code || b.code || b.id || "";
-        var nm = b.name || b.bundle_name || code;
-        var amt = Number(b.amount || b.price || 0);
+        var code = b.plan_code || b.bundle_code || b.code || b.id || "";
+        var nm = b.plan_name || b.name || b.bundle_name || code;
+        var amt = Number(b.plan_price || b.amount || b.price || 0);
         html += '<option value="' + esc(code) + '">' + esc(nm) + " — " + ngn(amt) + "</option>";
       });
       sel.innerHTML = bundles.length ? html : '<option value="">No bundles available</option>';
