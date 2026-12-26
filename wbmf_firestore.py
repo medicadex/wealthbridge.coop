@@ -21,7 +21,7 @@ import os
 import secrets
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -2055,3 +2055,369 @@ class WealthbridgeFirestoreDB(
         except Exception:
             self.fs.rollback_transaction(tx)
             raise
+
+    # ── Utility Bill Payments (Squad Vending + Pay-Later Loan) ───────────────
+
+    def _ensure_utility_loan_product(self) -> Dict[str, Any]:
+        """Returns the DATA_UTILITY_LOAN product, auto-seeding defaults if absent."""
+        prods = self.fs.list_collection("loan_products", page_size=100)
+        for p in prods:
+            if str(p.get("product_code") or "").strip().upper() == "DATA_UTILITY_LOAN":
+                return p
+        pid = self.fs.next_seq("loan_products")
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        doc = {
+            "id": pid,
+            "product_name": "Data & Utility Loan",
+            "product_code": "DATA_UTILITY_LOAN",
+            "description": "Instant pay-later credit for Airtime, Data, Electricity & Cable TV, capped at 5% of savings (max NGN 50,000), repaid next payment cycle.",
+            "min_membership_months": 0,
+            "max_multiplier_of_savings": 0.05,
+            "max_principal_ceiling": 50000.0,
+            "max_principal_ceiling_kobo": 5000000,
+            "admin_cost_fee_percent": 0.0,
+            "form_fee": 0.0,
+            "min_tenure_months": 1,
+            "max_tenure_months": 1,
+            "is_active": True,
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+        self.fs.set_doc("loan_products", str(pid), doc)
+        return doc
+
+    @staticmethod
+    def _utility_membership_months(member_row: Dict[str, Any]) -> int:
+        raw_dt = member_row.get("admission_date") or member_row.get("created_at")
+        if not raw_dt:
+            return 0
+        try:
+            if isinstance(raw_dt, datetime):
+                join_d = raw_dt.date()
+            elif isinstance(raw_dt, date):
+                join_d = raw_dt
+            else:
+                join_d = date.fromisoformat(str(raw_dt)[:10])
+        except Exception:
+            return 0
+        today_d = date.today()
+        months = (today_d.year - join_d.year) * 12 + (today_d.month - join_d.month)
+        if today_d.day < join_d.day:
+            months -= 1
+        return max(0, months)
+
+    def get_member_utility_eligibility(self, member_id: int) -> Dict[str, Any]:
+        product = self._ensure_utility_loan_product()
+        sav = self.fs.get_doc("savings_accounts", str(member_id)) or {}
+        savings = (
+            kobo_to_naira(sav.get("total_balance_kobo", 0))
+            if "total_balance_kobo" in sav
+            else float(sav.get("total_balance") or 0.0)
+        )
+        if not product.get("is_active", True):
+            return {
+                "status": "disabled", "enabled": False, "member_savings": round(savings, 2),
+                "limit": 0.0, "remaining": 0.0, "outstanding_utility_debt": 0.0,
+                "message": "Bill Payments is currently disabled by the cooperative.",
+            }
+        multiplier = float(product.get("max_multiplier_of_savings") or 0.0)
+        ceiling = float(product.get("max_principal_ceiling") or 0.0)
+        limit = savings * multiplier if multiplier > 0 else ceiling
+        if ceiling > 0:
+            limit = min(limit, ceiling)
+        limit = round(max(0.0, limit), 2)
+
+        member_row = self.fs.get_doc("members", str(member_id)) or {}
+        membership_months = self._utility_membership_months(member_row)
+
+        member_loans = self.fs.query_eq("loans", "member_id", member_id, limit=200)
+        outstanding = 0.0
+        for ln in member_loans:
+            if str(ln.get("loan_category") or "").upper() != "UTILITY_VENDING":
+                continue
+            bal = (
+                kobo_to_naira(ln.get("outstanding_balance_kobo", 0))
+                if "outstanding_balance" not in ln and "outstanding_balance_kobo" in ln
+                else float(ln.get("outstanding_balance") or 0.0)
+            )
+            if bal > 0:
+                outstanding += bal
+        outstanding = round(outstanding, 2)
+
+        remaining = round(max(0.0, limit - outstanding), 2)
+        min_mem = int(product.get("min_membership_months") or 0)
+        eligible = membership_months >= min_mem
+        return {
+            "status": "success",
+            "enabled": True,
+            "member_savings": round(savings, 2),
+            "limit": limit,
+            "remaining": remaining,
+            "outstanding_utility_debt": outstanding,
+            "max_multiplier_of_savings": multiplier,
+            "max_principal_ceiling": ceiling,
+            "min_membership_months": min_mem,
+            "membership_months": membership_months,
+            "eligible": eligible,
+            "product_name": product.get("product_name"),
+            "message": "" if eligible else f"Bill Payments requires at least {min_mem} month(s) of membership.",
+        }
+
+    def create_active_utility_loan(self, member_id: int, amount: float, ref: str,
+                                   source_vending_ref: Optional[str] = None,
+                                   narration: Optional[str] = None) -> Dict[str, Any]:
+        amount_dec = Decimal(str(amount))
+        if amount_dec <= 0:
+            raise ValueError("Utility loan amount must be greater than zero.")
+        product = self._ensure_utility_loan_product()
+        if source_vending_ref:
+            existing = self.fs.query_eq("loans", "source_vending_ref", source_vending_ref, limit=1)
+            if existing:
+                return {
+                    "status": "success",
+                    "id": existing[0].get("id"),
+                    "loan_reference": existing[0].get("loan_reference"),
+                    "deduplicated": True,
+                    "mutated": 0,
+                }
+        profit_pct = Decimal(str(product.get("admin_cost_fee_percent") or 0)) / Decimal("100")
+        admin_fee = round(amount_dec * profit_pct, 2)
+        total_payable = amount_dec + admin_fee
+        anchor = date.today()
+        m_idx = anchor.month + 1
+        y_off = (m_idx - 1) // 12
+        month_val = ((m_idx - 1) % 12) + 1
+        year_val = anchor.year + y_off
+        due_d = date(year_val, month_val, min(anchor.day, 28))
+
+        loan_id = self.fs.next_seq("loans")
+        loan_ref = f"L-WMC-{anchor.year}-{secrets.token_hex(4).upper()}"
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        purpose = narration or f"Data/Utility pay-later purchase ({ref})"
+        total_kobo = naira_to_kobo(total_payable)
+        principal_kobo = naira_to_kobo(amount_dec)
+
+        loan_doc = {
+            "id": loan_id,
+            "loan_reference": loan_ref,
+            "member_id": member_id,
+            "product_id": product.get("id"),
+            "product_name": product.get("product_name", "Data & Utility Loan"),
+            "principal_amount": float(amount_dec),
+            "principal_amount_kobo": principal_kobo,
+            "admin_cost_fee": float(admin_fee),
+            "total_amount_payable": float(total_payable),
+            "total_amount_payable_kobo": total_kobo,
+            "tenure_months": 1,
+            "monthly_installment": float(total_payable),
+            "total_paid": 0.0,
+            "outstanding_balance": float(total_payable),
+            "outstanding_balance_kobo": total_kobo,
+            "status": "ACTIVE",
+            "approval_level_percent": 100,
+            "approval_progress": 100,
+            "current_approval_stage": "AUTO",
+            "purpose_narration": purpose,
+            "application_date": str(anchor),
+            "approval_date": str(anchor),
+            "disbursement_date": str(anchor),
+            "next_due_date": str(due_d),
+            "maturity_date": str(due_d),
+            "loan_category": "UTILITY_VENDING",
+            "source_vending_ref": source_vending_ref,
+            "created_at": now_iso,
+        }
+        self.fs.set_doc("loans", str(loan_id), loan_doc)
+
+        rep_id = self.fs.next_seq("loan_repayments")
+        rep_doc = {
+            "id": rep_id,
+            "loan_id": loan_id,
+            "member_id": member_id,
+            "installment_number": 1,
+            "due_date": str(due_d),
+            "amount_due": float(total_payable),
+            "amount_due_kobo": total_kobo,
+            "amount_paid": 0.0,
+            "status": "PENDING",
+            "created_at": now_iso,
+        }
+        self.fs.set_doc("loan_repayments", str(rep_id), rep_doc)
+        return {
+            "status": "success",
+            "id": loan_id,
+            "loan_reference": loan_ref,
+            "principal_amount": float(amount_dec),
+            "total_amount_payable": float(total_payable),
+            "due_date": str(due_d),
+            "mutated": 1,
+        }
+
+    def create_bill_payment(self, reference: str, member_id: int, service: str,
+                            provider: Optional[str] = None, customer_identifier: Optional[str] = None,
+                            recipient_label: Optional[str] = None, customer_name: Optional[str] = None,
+                            amount: float = 0.0, status: str = "PENDING",
+                            batch_reference: Optional[str] = None, merchant_reference: Optional[str] = None,
+                            validation_token: Optional[str] = None, squad_reference: Optional[str] = None,
+                            meta_json: Optional[str] = None, member_code: Optional[str] = None) -> Dict[str, Any]:
+        ref = str(reference or "").strip()
+        if not ref:
+            raise ValueError("A bill payment reference is required.")
+        existing = self.fs.get_doc("bill_payments", ref)
+        if existing:
+            return {
+                "status": "EXISTS",
+                "reference": ref,
+                "id": existing.get("id"),
+                "payment_status": existing.get("status"),
+                "mutated": 0,
+            }
+        bp_id = self.fs.next_seq("bill_payments")
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        doc = {
+            "id": bp_id,
+            "reference": ref,
+            "batch_reference": batch_reference,
+            "member_id": member_id,
+            "member_code": member_code,
+            "service": str(service).upper(),
+            "provider": provider,
+            "customer_identifier": customer_identifier,
+            "recipient_label": recipient_label,
+            "customer_name": customer_name,
+            "amount": float(amount or 0.0),
+            "status": str(status).upper(),
+            "squad_reference": squad_reference,
+            "merchant_reference": merchant_reference,
+            "validation_token": validation_token,
+            "meta_json": meta_json,
+            "loan_id": None,
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+        self.fs.set_doc("bill_payments", ref, doc)
+        return {"status": "SUCCESS", "reference": ref, "id": bp_id, "mutated": 1}
+
+    def finalize_bill_payment(self, reference: str, status: str, squad_reference: Optional[str] = None,
+                              merchant_reference: Optional[str] = None, meta_json: Optional[str] = None,
+                              loan_id: Optional[int] = None) -> Dict[str, Any]:
+        ref = str(reference or "").strip()
+        if not ref:
+            raise ValueError("A bill payment reference is required.")
+        doc = self.fs.get_doc("bill_payments", ref)
+        if not doc:
+            return {"status": "SUCCESS", "reference": ref, "mutated": 0}
+        doc["status"] = str(status).upper()
+        if squad_reference is not None:
+            doc["squad_reference"] = squad_reference
+        if merchant_reference is not None:
+            doc["merchant_reference"] = merchant_reference
+        if meta_json is not None:
+            doc["meta_json"] = meta_json
+        if loan_id is not None:
+            doc["loan_id"] = loan_id
+        doc["updated_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        self.fs.set_doc("bill_payments", ref, doc)
+        return {"status": "SUCCESS", "reference": ref, "mutated": 1}
+
+    def link_bill_payments_batch(self, batch_reference: str, loan_id: int, status: Optional[str] = None) -> Dict[str, Any]:
+        ref = str(batch_reference or "").strip()
+        if not ref:
+            raise ValueError("A batch reference is required.")
+        rows = self.fs.query_eq("bill_payments", "batch_reference", ref, limit=200)
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        mutated = 0
+        for doc in rows:
+            doc["loan_id"] = loan_id
+            if status:
+                doc["status"] = str(status).upper()
+            doc["updated_at"] = now_iso
+            self.fs.set_doc("bill_payments", str(doc.get("reference")), doc)
+            mutated += 1
+        return {"status": "SUCCESS", "batch_reference": ref, "mutated": mutated}
+
+    def list_member_bill_payments(self, member_id: int, limit: int = 200) -> List[Dict[str, Any]]:
+        rows = self.fs.query_eq("bill_payments", "member_id", member_id, limit=int(limit))
+        rows.sort(key=lambda r: int(r.get("id") or 0), reverse=True)
+        for r in rows:
+            r["amount"] = float(r.get("amount") or 0.0)
+        return rows[:int(limit)]
+
+    def list_all_bill_payments(self, service: Optional[str] = None, status: Optional[str] = None,
+                               member_query: Optional[str] = None, date_from: Optional[str] = None,
+                               date_to: Optional[str] = None, page: int = 1, per_page: int = 50) -> Dict[str, Any]:
+        rows = self.fs.list_collection("bill_payments", page_size=500)
+        members = {str(m.get("id")): m for m in self.fs.list_collection("members", page_size=500)}
+        loans = {str(l.get("id")): l for l in self.fs.list_collection("loans", page_size=500)}
+        filtered: List[Dict[str, Any]] = []
+        mq = (member_query or "").strip().lower()
+        svc_f = (service or "").strip().upper()
+        st_f = (status or "").strip().upper()
+        for r in rows:
+            if svc_f and str(r.get("service") or "").upper() != svc_f:
+                continue
+            if st_f and str(r.get("status") or "").upper() != st_f:
+                continue
+            created = str(r.get("created_at") or "")
+            if date_from and created[:10] < date_from[:10]:
+                continue
+            if date_to and created[:10] > date_to[:10]:
+                continue
+            m = members.get(str(r.get("member_id")), {})
+            m_name = f"{m.get('first_name', '')} {m.get('last_name', '')}".strip()
+            m_code = str(r.get("member_code") or m.get("member_code") or "")
+            if mq and mq not in m_name.lower() and mq not in m_code.lower():
+                continue
+            ln = loans.get(str(r.get("loan_id")), {})
+            item = dict(r)
+            item["amount"] = float(item.get("amount") or 0.0)
+            item["member_name"] = m_name
+            item["member_code"] = m_code
+            item["loan_reference"] = ln.get("loan_reference")
+            filtered.append(item)
+        filtered.sort(key=lambda r: int(r.get("id") or 0), reverse=True)
+        total = len(filtered)
+        p = max(1, int(page))
+        pp = max(1, int(per_page))
+        start = (p - 1) * pp
+        return {"status": "success", "total": total, "page": p, "per_page": pp, "data": filtered[start:start + pp]}
+
+    def get_vending_summary(self, date_from: Optional[str] = None, date_to: Optional[str] = None) -> Dict[str, Any]:
+        rows = self.fs.list_collection("bill_payments", page_size=500)
+        by_svc: Dict[str, Dict[str, Any]] = {}
+        period_count = 0
+        period_total = 0.0
+        for r in rows:
+            if str(r.get("status") or "").upper() != "SUCCESS":
+                continue
+            created = str(r.get("created_at") or "")
+            if date_from and created[:10] < date_from[:10]:
+                continue
+            if date_to and created[:10] > date_to[:10]:
+                continue
+            amt = float(r.get("amount") or 0.0)
+            svc = str(r.get("service") or "OTHER").upper()
+            period_count += 1
+            period_total += amt
+            slot = by_svc.setdefault(svc, {"service": svc, "cnt": 0, "total": 0.0})
+            slot["cnt"] += 1
+            slot["total"] = round(slot["total"] + amt, 2)
+
+        loans = self.fs.query_eq("loans", "loan_category", "UTILITY_VENDING", limit=500)
+        loan_count = 0
+        exposure = 0.0
+        for ln in loans:
+            if str(ln.get("status") or "").upper() != "ACTIVE":
+                continue
+            loan_count += 1
+            exposure += float(ln.get("outstanding_balance") or 0.0)
+
+        by_service_list = sorted(by_svc.values(), key=lambda x: x["total"], reverse=True)
+        return {
+            "status": "success",
+            "period_count": period_count,
+            "period_total": round(period_total, 2),
+            "by_service": by_service_list,
+            "loan_count": loan_count,
+            "outstanding_exposure": round(exposure, 2),
+        }

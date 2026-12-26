@@ -1923,7 +1923,7 @@ window.handleLogout = handleLogout;
 // -----------------------------------------------------------------------------
 // 3. CLIENT-SIDE ROUTER & WORKSPACE PAGINATION
 // -----------------------------------------------------------------------------
-const VALID_ROUTES = ["landing", "dashboard", "dues", "targets", "loans", "health", "profile", "executive", "marketplace"];
+const VALID_ROUTES = ["landing", "dashboard", "dues", "targets", "loans", "bills", "health", "profile", "executive", "marketplace"];
 
 function getHashRoute() {
   const hash = window.location.hash || "#/landing";
