@@ -91,10 +91,34 @@ class SquadService:
         _squad_banks_last_fetched = now
         return _cached_squad_banks
 
+    _CBN_TO_NIP_CODE = {
+        "058": "000013",  # GTBank
+        "076": "000008",  # Polaris Bank
+        "044": "000014",  # Access Bank
+        "057": "000015",  # Zenith Bank
+        "011": "000016",  # First Bank
+        "033": "000004",  # UBA
+        "070": "000007",  # Fidelity Bank
+        "221": "000012",  # Stanbic IBTC
+        "032": "000018",  # Union Bank
+        "035": "000017",  # Wema Bank
+        "232": "000001",  # Sterling Bank
+        "050": "000010",  # Ecobank
+        "214": "000003",  # FCMB
+        "50211": "090267",  # Kuda
+        "999992": "100004",  # OPay
+        "999991": "100033",  # PalmPay
+        "50515": "090405",  # Moniepoint MFB
+        "302": "000026",  # TAJ Bank
+        "301": "000006",  # Jaiz Bank
+    }
+
     @classmethod
     def resolve_account_number(cls, account_number: str, bank_code: str) -> Dict[str, Any]:
         """
         Resolves a 10-digit NUBAN account number against NIP via GTSquad account lookup.
+        Squad's /payout/account/lookup expects 6-digit NIP codes (e.g. 000013 for GTBank),
+        so we map 3-digit CBN codes automatically and never fake a name in live mode.
         """
         account_number = str(account_number).strip()
         bank_code = str(bank_code).strip()
@@ -103,45 +127,43 @@ class SquadService:
             raise ValueError("A valid 10-digit NUBAN account number is required.")
 
         url = f"{SQUAD_BASE_URL}/payout/account/lookup"
-        payload = {
+        nip_code = cls._CBN_TO_NIP_CODE.get(bank_code, bank_code)
+        candidates = [nip_code] + ([bank_code] if bank_code != nip_code else [])
+        last_msg = "Could not resolve account name with Squad."
+
+        for code in candidates:
+            payload = {"account_number": account_number, "bank_code": code}
+            try:
+                resp = requests.post(url, json=payload, headers=_get_headers(), timeout=TIMEOUT)
+                data = resp.json() if resp.content else {}
+                if resp.status_code == 200 and data.get("success"):
+                    acc_name = (data.get("data") or {}).get("account_name")
+                    if acc_name:
+                        return {
+                            "status": "success",
+                            "account_number": account_number,
+                            "account_name": acc_name,
+                            "bank_code": code,
+                            "source": "GTSQUAD_LIVE",
+                        }
+                last_msg = data.get("message") or f"Squad lookup failed (HTTP {resp.status_code})."
+            except Exception as e:
+                last_msg = str(e)
+
+        if cls.is_live_mode():
+            raise ValueError(last_msg)
+
+        # Sandbox fallback simulation for development keys only
+        banks = cls.get_banks()
+        bank_match = next((b["name"] for b in banks if b["code"] == bank_code), "Commercial Bank")
+        return {
+            "status": "success",
             "account_number": account_number,
-            "bank_code": bank_code
+            "account_name": f"COOPERATOR BENEFICIARY ({bank_match.upper()})",
+            "bank_name": bank_match,
+            "source": "GTSQUAD_SANDBOX_SIMULATOR",
+            "note": "Squad sandbox mode: Live NIP enquiry activates with production credentials.",
         }
-        try:
-            resp = requests.post(url, json=payload, headers=_get_headers(), timeout=TIMEOUT)
-            data = resp.json()
-            if resp.status_code == 200 and data.get("success"):
-                acc_name = data.get("data", {}).get("account_name")
-                return {
-                    "status": "success",
-                    "account_number": account_number,
-                    "account_name": acc_name,
-                    "bank_code": bank_code,
-                    "source": "GTSQUAD_LIVE"
-                }
-            else:
-                # Sandbox fallback simulation for development keys
-                banks = cls.get_banks()
-                bank_match = next((b["name"] for b in banks if b["code"] == bank_code), "Commercial Bank")
-                return {
-                    "status": "success",
-                    "account_number": account_number,
-                    "account_name": f"COOPERATOR BENEFICIARY ({bank_match.upper()})",
-                    "bank_name": bank_match,
-                    "source": "GTSQUAD_SANDBOX_SIMULATOR",
-                    "note": "Squad sandbox mode: Live NIP enquiry activates with production credentials."
-                }
-        except Exception:
-            # Fallback simulator for smooth testing
-            banks = cls.get_banks()
-            bank_match = next((b["name"] for b in banks if b["code"] == bank_code), "Commercial Bank")
-            return {
-                "status": "success",
-                "account_number": account_number,
-                "account_name": f"COOPERATOR BENEFICIARY ({bank_match.upper()})",
-                "bank_name": bank_match,
-                "source": "GTSQUAD_SANDBOX_SIMULATOR"
-            }
 
     @classmethod
     def initialize_transaction(
