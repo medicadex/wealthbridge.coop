@@ -155,6 +155,16 @@
   .modal-card h3{font-size:16px;font-weight:800}
   .modal-actions{display:flex;gap:10px;margin-top:16px}
   .modal-actions .btn{flex:1}
+  .tabbar{display:flex;gap:6px;overflow-x:auto;margin-bottom:14px;padding-bottom:2px}
+  .tab{flex:0 0 auto;padding:9px 14px;border-radius:10px;background:var(--card);
+    border:1px solid var(--line);color:var(--muted);font-size:13px;font-weight:700}
+  .tab.active{background:var(--gold);color:#0B192C;border-color:var(--gold)}
+  .vpanel{display:none}
+  .vpanel.active{display:block}
+  .bulkrow{background:#0e1f38;border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+  .good{color:var(--ok);font-weight:800}
+  .bad{color:var(--danger);font-weight:700}
+  .warn{color:var(--gold);font-weight:700}
 
 </style>
 </head>
@@ -383,6 +393,165 @@
   </div>
 </section>
 
+<!-- ══════════════ BILL PAYMENTS (UTILITIES / PAY-LATER) ══════════════ -->
+<section class="view" data-view="bills">
+  <div class="topbar">
+    <button class="icon-btn" data-back="dashboard" type="button" aria-label="Back">&#8249;</button>
+    <div class="who">Bill Payments</div>
+  </div>
+
+  <div class="card" id="lite-bills-elig" style="margin-bottom:14px">
+    <div class="row">
+      <div class="kpi">UTILITY CREDIT LINE</div>
+      <span class="pill" id="lite-bills-elig-pill">—</span>
+    </div>
+    <div class="val" id="lite-bills-elig-limit">Loading…</div>
+    <div class="hint" id="lite-bills-elig-body" style="margin-top:6px"></div>
+  </div>
+
+  <div class="tabbar" id="lite-bills-tabs">
+    <button class="tab active" data-tab="airtime" type="button">Airtime</button>
+    <button class="tab" data-tab="data" type="button">Data</button>
+    <button class="tab" data-tab="electricity" type="button">Electricity</button>
+    <button class="tab" data-tab="cable" type="button">Cable TV</button>
+    <button class="tab" data-tab="bulk" type="button">Bulk</button>
+  </div>
+
+  <!-- Airtime -->
+  <div class="vpanel active" data-panel="airtime">
+    <div class="card stack">
+      <div>
+        <label for="lite-airtime-network">Network</label>
+        <select id="lite-airtime-network"></select>
+      </div>
+      <div>
+        <label for="lite-airtime-recipient">Recipient phone</label>
+        <input id="lite-airtime-recipient" type="tel" inputmode="numeric" placeholder="e.g. 08031234567">
+      </div>
+      <div>
+        <label for="lite-airtime-label">Recipient label (optional)</label>
+        <input id="lite-airtime-label" type="text" placeholder="e.g. Myself, Mum">
+      </div>
+      <div>
+        <label for="lite-airtime-amount">Amount (₦)</label>
+        <input id="lite-airtime-amount" type="number" inputmode="decimal" min="50" placeholder="e.g. 1000">
+      </div>
+      <button class="btn teal" id="lite-airtime-buy" type="button">Buy airtime</button>
+      <div id="lite-airtime-result"></div>
+    </div>
+  </div>
+
+  <!-- Data -->
+  <div class="vpanel" data-panel="data">
+    <div class="card stack">
+      <div>
+        <label for="lite-data-network">Network</label>
+        <select id="lite-data-network"></select>
+      </div>
+      <div>
+        <label for="lite-data-bundle">Data bundle</label>
+        <select id="lite-data-bundle"><option value="">Select a network first…</option></select>
+      </div>
+      <div>
+        <label for="lite-data-recipient">Recipient phone</label>
+        <input id="lite-data-recipient" type="tel" inputmode="numeric" placeholder="e.g. 08031234567">
+      </div>
+      <div>
+        <label for="lite-data-label">Recipient label (optional)</label>
+        <input id="lite-data-label" type="text" placeholder="e.g. Myself, Mum">
+      </div>
+      <button class="btn teal" id="lite-data-buy" type="button">Buy data</button>
+      <div id="lite-data-result"></div>
+    </div>
+  </div>
+
+  <!-- Electricity -->
+  <div class="vpanel" data-panel="electricity">
+    <div class="card stack">
+      <div>
+        <label for="lite-elec-provider">Distribution company</label>
+        <select id="lite-elec-provider"><option value="">Loading…</option></select>
+      </div>
+      <div>
+        <label for="lite-elec-type">Meter type</label>
+        <select id="lite-elec-type">
+          <option value="prepaid">Prepaid</option>
+          <option value="postpaid">Postpaid</option>
+        </select>
+      </div>
+      <div>
+        <label for="lite-elec-meter">Meter / account number</label>
+        <input id="lite-elec-meter" type="text" inputmode="numeric" placeholder="e.g. 04512345678">
+      </div>
+      <div>
+        <label for="lite-elec-amount">Amount (₦)</label>
+        <input id="lite-elec-amount" type="number" inputmode="decimal" min="100" placeholder="e.g. 5000">
+      </div>
+      <button class="btn ghost" id="lite-elec-verify" type="button">Verify meter</button>
+      <div class="hint" id="lite-elec-lookup" style="min-height:16px"></div>
+      <button class="btn teal" id="lite-elec-buy" type="button">Buy electricity</button>
+      <div id="lite-elec-result"></div>
+    </div>
+  </div>
+
+  <!-- Cable TV -->
+  <div class="vpanel" data-panel="cable">
+    <div class="card stack">
+      <div>
+        <label for="lite-cable-provider">Provider</label>
+        <select id="lite-cable-provider"></select>
+      </div>
+      <div>
+        <label for="lite-cable-smartcard">Smartcard / IUC number</label>
+        <input id="lite-cable-smartcard" type="text" inputmode="numeric" placeholder="e.g. 7031234567">
+      </div>
+      <div>
+        <label for="lite-cable-product">Bouquet</label>
+        <select id="lite-cable-product"><option value="">Verify to load bouquets…</option></select>
+      </div>
+      <button class="btn ghost" id="lite-cable-load" type="button">Verify smartcard &amp; load bouquets</button>
+      <div class="hint" id="lite-cable-lookup" style="min-height:16px"></div>
+      <button class="btn teal" id="lite-cable-buy" type="button">Buy cable TV</button>
+      <div id="lite-cable-result"></div>
+    </div>
+  </div>
+
+  <!-- Bulk -->
+  <div class="vpanel" data-panel="bulk">
+    <div class="card stack">
+      <div>
+        <label for="lite-bulk-service">Service</label>
+        <select id="lite-bulk-service">
+          <option value="AIRTIME">Airtime</option>
+          <option value="DATA">Data</option>
+        </select>
+      </div>
+      <div>
+        <label for="lite-bulk-network">Network</label>
+        <select id="lite-bulk-network"></select>
+      </div>
+      <div id="lite-bulk-bundle-wrap" class="hidden">
+        <label for="lite-bulk-bundle">Data bundle (applies to all rows)</label>
+        <select id="lite-bulk-bundle"><option value="">Select a network first…</option></select>
+      </div>
+      <div class="sect-title" style="margin:4px 0 0">RECIPIENTS</div>
+      <div id="lite-bulk-rows"></div>
+      <button class="btn ghost" id="lite-bulk-addrow" type="button">+ Add recipient</button>
+      <button class="btn teal" id="lite-bulk-buy" type="button">Buy for all</button>
+      <div id="lite-bulk-result"></div>
+    </div>
+  </div>
+
+  <!-- History -->
+  <div class="sect-title">RECENT BILL PAYMENTS</div>
+  <div id="lite-bills-history" class="stack">
+    <div class="card"><p class="hint">Loading…</p></div>
+  </div>
+  <div style="margin-top:10px">
+    <button class="btn ghost" id="lite-bills-history-refresh" type="button">Refresh history</button>
+  </div>
+</section>
+
 <!-- ══════════════ SETTINGS ══════════════ -->
 <section class="view" data-view="settings">
   <div class="topbar">
@@ -504,6 +673,7 @@
   <nav>
     <button class="navitem" data-nav="dashboard" type="button"><span class="ic">&#127968;</span> Dashboard</button>
     <button class="navitem" data-nav="payment" type="button"><span class="ic">&#128179;</span> Make Payment</button>
+    <button class="navitem" data-nav="bills" type="button"><span class="ic">&#129534;</span> Bill Payments <span class="pill paid" style="margin-left:6px">NEW</span></button>
     <button class="navitem" data-nav="transactions" type="button"><span class="ic">&#128220;</span> Transaction History</button>
     <button class="navitem" data-nav="notifications" type="button"><span class="ic">&#128276;</span> Notifications <span class="ext-arrow hidden" id="drawer-notif-count"></span></button>
     <button class="navitem" data-nav="health" type="button"><span class="ic">&#128200;</span> Financial Health</button>
@@ -536,19 +706,5 @@
 <div id="toast" class="toast"></div>
 
 <script src="/lite.js"></script>
-
-<!--Start of Tawk.to Script-->
-<script type="text/javascript">
-var Tawk_API=Tawk_API||{}, Tawk_LoadStart=new Date();
-(function(){
-var s1=document.createElement("script"),s0=document.getElementsByTagName("script")[0];
-s1.async=true;
-s1.src='https://embed.tawk.to/6b2ff38e5930824453bf7fe5/1kapkupm2';
-s1.charset='UTF-8';
-s1.setAttribute('crossorigin','*');
-s0.parentNode.insertBefore(s1,s0);
-})();
-</script>
-<!--End of Tawk.to Script-->
 </body>
 </html>

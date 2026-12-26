@@ -3891,3 +3891,100 @@ After : at most one full read per NOTIF_FULL_RESYNC_SECONDS, one small range
 ================================================================================
 
 
+SECTION 50: SQUAD UTILITY BILL PAYMENTS (VENDING), PAY-LATER LOAN, BANK LOOKUP & EXEC DESK
+================================================================================
+
+1. OVERVIEW
+-----------
+Members can purchase Airtime, Data, Electricity, and Cable TV (single or bulk,
+for themselves or third-party recipients) from both the main Web Portal
+(`#/bills`) and the Lite/APK Mobile App (`data-view="bills"`). Squad debits the
+cooperative's Squad merchant wallet at vend time and delivers value immediately;
+the spent amount is booked against the member as an immediately-ACTIVE
+Data/Utility Loan (`loan_category = 'UTILITY_VENDING'`) repayable in full on
+the next payment cycle.
+
+2. SQUAD VENDING CLIENT (squad_service.py)
+------------------------------------------
+Added classmethods on `SquadService` (auto-selecting sandbox vs production via
+`SQUAD_SECRET_KEY` prefix or optional `SQUAD_BASE_URL` override):
+- `list_data_bundles(network)` -> `GET /vending/data-bundles?network=...`
+- `list_electricity_providers()` -> `GET /vending/utilities/electricity/service-providers`
+- `list_bill_products(service, provider)` -> `GET /vending/bills/products`
+- `lookup_bill_customer(service_path, payload)` -> `POST /vending/bills/lookup/{service_path}`
+- `vend_bill(payload)` -> `POST /vending/bills/vend`
+- `purchase_airtime(network, phone, amount_naira, ref)` -> `POST /vending/purchase/airtime`
+- `purchase_data(network, phone, bundle_code, ref)` -> `POST /vending/purchase/data`
+- `get_vending_transaction(merchant_reference)` -> `GET /vending/transactions/{merchant_reference}`
+- `get_vending_history(page, per_page, action)` -> `GET /vending/transactions`
+- `get_merchant_balance()` -> `GET /merchant/balance` (kobo + naira)
+- `lookup_payout_account(bank_code, account_number)` -> `POST /payout/account/lookup`
+
+3. PERSISTENCE & DYNAMIC LOAN PRODUCT (wbmf_db.py + migrate_data_utility_loan.py)
+---------------------------------------------------------------------------------
+- Table `bill_payments` (idempotent `_ensure_bill_payments_readiness`): stores
+  `reference` (unique), `batch_reference`, `member_id`, `service`, `provider`,
+  `customer_identifier`, `recipient_label`, `customer_name`, `amount`, `status`,
+  `squad_reference`, `merchant_reference`, `validation_token`, `meta_json`,
+  `loan_id`, timestamps.
+- `loans` table extended idempotently with `source_vending_ref` (unique index)
+  and `loan_category = 'UTILITY_VENDING'`.
+- `DATA_UTILITY_LOAN` product seeded by `migrate_data_utility_loan.py` with
+  defaults: `max_multiplier_of_savings = 0.05` (5% of savings),
+  `max_principal_ceiling = 50000` (₦50,000 cap), `admin_cost_fee_percent = 0.0`,
+  `form_fee = 0.0`, `min_tenure_months = 1`, `max_tenure_months = 1`,
+  `min_membership_months = 0`, `is_active = true`. Officers can retune these
+  parameters live from the Executive Loans Desk (`modal-loan-product`).
+- `get_member_utility_eligibility(member_id)`: computes live revolving
+  headroom = `max(0, min(multiplier * savings, ceiling) - outstanding_utility_debt)`
+  where `outstanding_utility_debt` is the sum of unpaid `UTILITY_VENDING` loan
+  balances.
+- `create_active_utility_loan(member_id, amount, ref, source_vending_ref)`:
+  inserts an immediately `ACTIVE` loan (1 installment via
+  `_generate_loan_repayment_schedule`). Bulk batches book one aggregated loan
+  shared across all lines in the batch.
+
+4. API ROUTES (wbmf_api.py)
+---------------------------
+Member routes (`Depends(get_current_user)`):
+- `GET  /api/vending/data-bundles`
+- `GET  /api/vending/electricity-providers`
+- `GET  /api/vending/products`
+- `POST /api/vending/lookup`
+- `GET  /api/vending/eligibility`
+- `GET  /api/vending/history`
+- `POST /api/vending/purchase` (envelope checked before vend; idempotent)
+- `POST /api/vending/purchase-bulk` (batch envelope check; single aggregated loan)
+
+Executive-only routes (`Depends(require_permission("view_executive_console"))`):
+- `GET /api/admin/squad/balance` (kobo + naira)
+- `GET /api/admin/vending/transactions` (paginated + filterable)
+- `GET /api/admin/vending/summary` (period totals, by-service, exposure)
+
+5. WEB UI, LITE/APK UI & BANK ACCOUNT LOOKUP
+--------------------------------------------
+- Web Portal (`index.html` + `app.js`): `#/bills` (`page-bills`) with
+  eligibility banner, Airtime / Data / Electricity / Cable TV / Bulk tabs,
+  recipient + optional label fields, Lookup -> Confirm -> Purchase -> Receipt
+  flow, and purchase history.
+- Lite / APK (`lite.html` + `lite.js`): `data-view="bills"` with the same 5
+  tabs, eligibility banner, and history. Served via WebView at `/lite`, so no
+  new APK binary build is required.
+- Executive Utility Monitoring Desk (`index.html` `#desk-utilities` + `app.js`
+  `loadAdminVendingDesk`, `loadAdminVendingSummary`, `refreshSquadBalance`):
+  Coop Squad balance card, period summary strip, and filterable/paginated
+  purchases table under the Treasury desk.
+- Searchable Bank Dropdown & Auto Account-Name Lookup (`index.html` + `app.js`):
+  `loadVerifyMeBanks` and `verifyAccountName` now prefer `/api/squad/banks`
+  and `/api/squad/resolve-account` (`POST /payout/account/lookup`) with
+  VerifyMe fallback, powering `profile` (KYC), `admin-add`, `admin-edit`, and
+  `coop-add` (Executive Cooperative Bank Account modal).
+
+6. ENVIRONMENT & VERIFICATION
+-----------------------------
+- `.env.example` documents `SQUAD_BASE_URL` as an optional override (auto-derived
+  from `SQUAD_SECRET_KEY` prefix when omitted). Set a live `SQUAD_SECRET_KEY`
+  on Render for production.
+- Verified with `python -m py_compile squad_service.py wbmf_db.py wbmf_api.py migrate_data_utility_loan.py`,
+  `node --check app.js`, and `node --check lite.js`.
+================================================================================

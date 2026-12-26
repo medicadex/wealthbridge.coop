@@ -17,7 +17,8 @@ var EXECUTIVE_DESKS = {
     subtabs: [
       { key: "fin", label: "💰 Finance Desk" },
       { key: "polaris", label: "💳 Payments Desk", badgeId: "tab-polaris-badge" },
-      { key: "reconciliation", label: "📑 Bank Reconciliation", badgeId: "tab-reconciliation-badge" }
+      { key: "reconciliation", label: "📑 Bank Reconciliation", badgeId: "tab-reconciliation-badge" },
+      { key: "utilities", label: "🏦 Bill Payments" }
     ]
   },
   credit: {
@@ -1946,12 +1947,12 @@ function handleRoute() {
       openLoginModal();
       return;
     }
-    if ((currentUser.is_admin_only || currentUser.is_executive) && ["dashboard", "dues", "targets", "loans", "health"].includes(route)) {
+    if ((currentUser.is_admin_only || currentUser.is_executive) && ["dashboard", "dues", "targets", "loans", "bills", "health"].includes(route)) {
       window.location.hash = "#/executive";
       return;
     }
     // Gating for unconfirmed registration fee
-    if (!currentUser.is_admin_only && !currentUser.registration_fee_paid && ["dashboard", "dues", "targets", "loans", "health"].includes(route)) {
+    if (!currentUser.is_admin_only && !currentUser.registration_fee_paid && ["dashboard", "dues", "targets", "loans", "bills", "health"].includes(route)) {
       alert(`⚠️ Onboarding Pending: Your entrance & passbook fee is pending confirmation. Complete your KYC on the Profile page.`);
       window.location.hash = "#/profile";
       return;
@@ -1994,7 +1995,7 @@ function handleRoute() {
   if (publicFooter) publicFooter.classList.add("hidden");
 
   // Toggle page views
-  const pages = ["dashboard", "dues", "targets", "loans", "marketplace", "health", "profile", "executive"];
+  const pages = ["dashboard", "dues", "targets", "loans", "bills", "marketplace", "health", "profile", "executive"];
   pages.forEach(p => {
     const el = document.getElementById(`page-${p}`);
     if (el) {
@@ -2039,6 +2040,8 @@ function handleRoute() {
     loadMemberTargetSavings();
   } else if (route === "loans") {
     loadLoansPageData();
+  } else if (route === "bills") {
+    renderBillsPage();
   } else if (route === "health") {
     loadMemberFinancialHealth();
   } else if (route === "marketplace") {
@@ -2069,6 +2072,7 @@ function updateAppHeaderTitle(route) {
     dues: { bc: "Billing & Payments", title: "💳 Dues & Payments" },
     targets: { bc: "Goal Vaults", title: "🎯 Target Savings" },
     loans: { bc: "Loans & Welfare", title: "🤝 0% Interest Loans & Welfare" },
+    bills: { bc: "Payments & Utilities", title: "🧾 Bill Payments & Utilities" },
     health: { bc: "Standing & Valuation", title: "🩺 Financial Health & Net Worth" },
     profile: { bc: "KYC & Identity", title: "👤 My Profile & Verification" },
     executive: { bc: "Board & Secretariat", title: "🏛️ Executive Desks" }
@@ -2080,7 +2084,7 @@ function updateAppHeaderTitle(route) {
 }
 
 function updateSidebarActive(activeRoute) {
-  const routes = ["dashboard", "dues", "targets", "loans", "health", "profile", "executive"];
+  const routes = ["dashboard", "dues", "targets", "loans", "bills", "health", "profile", "executive"];
   const activeClass = "sidebar-nav-item flex items-center justify-between px-3.5 py-3 rounded-xl transition bg-gradient-to-r from-wmcNavy-900 to-slate-900 text-amber-300 font-bold border-l-4 border-amber-400 shadow-md";
   const inactiveClass = "sidebar-nav-item flex items-center justify-between px-3.5 py-3 rounded-xl transition text-slate-300 hover:text-white hover:bg-white/5 font-medium";
 
@@ -2264,7 +2268,7 @@ async function loadLoansPageData() {
 window.loadLoansPageData = loadLoansPageData;
 
 function switchExecutiveTab(tabKey) {
-  const tabs = ["members", "sec", "fin", "targets", "pres", "admin", "loans", "polaris", "reconciliation", "rbac", "audit", "exits", "accounting", "dividends", "reports"];
+  const tabs = ["members", "sec", "fin", "targets", "pres", "admin", "loans", "polaris", "reconciliation", "rbac", "audit", "exits", "accounting", "dividends", "reports", "utilities"];
   tabs.forEach(t => {
     const desk = document.getElementById(`desk-${t}`);
     const btn = document.getElementById(`tab-btn-${t}`);
@@ -2320,10 +2324,180 @@ function switchExecutiveTab(tabKey) {
     loadDividendsDesk();
   } else if (tabKey === "reports") {
     initReportPortal();
+  } else if (tabKey === "utilities") {
+    loadAdminVendingDesk(1);
+    loadAdminVendingSummary();
+    refreshSquadBalance();
   }
   setTimeout(() => { if (window.wmcInitAllTables) window.wmcInitAllTables(); }, 350);
 }
 window.switchExecutiveTab = switchExecutiveTab;
+
+// -----------------------------------------------------------------------------
+// 4B. EXECUTIVE UTILITY (BILL PAYMENTS) MONITORING DESK
+// Squad wallet balance + all vended purchases + period summary (exec-only).
+// -----------------------------------------------------------------------------
+var _adminVendingPage = 1;
+var _adminVendingPerPage = 50;
+var _adminVendingSearchTimer = null;
+
+function debounceExecVendingSearch() {
+  clearTimeout(_adminVendingSearchTimer);
+  _adminVendingSearchTimer = setTimeout(() => {
+    loadAdminVendingDesk(1);
+  }, 350);
+}
+window.debounceExecVendingSearch = debounceExecVendingSearch;
+
+async function refreshSquadBalance() {
+  const balEl = document.getElementById("squad-wallet-balance");
+  const koboEl = document.getElementById("squad-wallet-kobo");
+  const warnEl = document.getElementById("squad-wallet-warning");
+  if (balEl) balEl.textContent = "…";
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/squad/balance`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.status !== "success") {
+      if (balEl) balEl.textContent = "Unavailable";
+      if (koboEl) koboEl.textContent = data.detail || "Could not reach Squad";
+      return;
+    }
+    const d = data.data || {};
+    const naira = Number(d.balance_naira || 0);
+    if (balEl) balEl.textContent = vendingNaira(naira);
+    if (koboEl) koboEl.textContent = `${Number(d.balance_kobo || 0).toLocaleString()} kobo`;
+    if (warnEl) {
+      if (naira < 50000) {
+        warnEl.classList.remove("hidden");
+        warnEl.innerHTML = `⚠️ Squad wallet balance is low (${vendingNaira(naira)}). Top up the cooperative wallet to keep utility vending available.`;
+      } else {
+        warnEl.classList.add("hidden");
+      }
+    }
+  } catch (err) {
+    if (balEl) balEl.textContent = "Error";
+    if (koboEl) koboEl.textContent = "Network error";
+  }
+}
+window.refreshSquadBalance = refreshSquadBalance;
+
+async function loadAdminVendingSummary() {
+  const el = document.getElementById("admin-vending-summary");
+  const exposureEl = document.getElementById("squad-exposure");
+  const exposureCountEl = document.getElementById("squad-exposure-count");
+  const periodTotalEl = document.getElementById("squad-period-total");
+  const periodCountEl = document.getElementById("squad-period-count");
+  const from = document.getElementById("admin-vending-filter-from");
+  const to = document.getElementById("admin-vending-filter-to");
+  const qs = new URLSearchParams();
+  if (from && from.value) qs.set("date_from", from.value);
+  if (to && to.value) qs.set("date_to", to.value);
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/vending/summary?${qs.toString()}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.status !== "success") throw new Error(data.detail || "Failed to load summary");
+    if (periodTotalEl) periodTotalEl.textContent = vendingNaira(data.period_total);
+    if (periodCountEl) periodCountEl.textContent = `${data.period_count || 0} purchases`;
+    if (exposureEl) exposureEl.textContent = vendingNaira(data.outstanding_exposure);
+    if (exposureCountEl) exposureCountEl.textContent = `${data.loan_count || 0} active loans`;
+    if (el) {
+      const svc = data.by_service || [];
+      if (!svc.length) {
+        el.innerHTML = `<span class="text-slate-400 col-span-full">No utility spend recorded for this period.</span>`;
+      } else {
+        el.innerHTML = svc.map(s => `
+          <div class="p-3 rounded-xl border border-slate-200 bg-slate-50">
+            <span class="text-[10px] uppercase font-bold text-slate-500 block">${escapeHTML(String(s.service || "—"))}</span>
+            <span class="text-sm font-black text-wmcNavy-950 block mt-0.5">${vendingNaira(s.total)}</span>
+            <span class="text-[10px] text-slate-400">${s.cnt || 0} purchases</span>
+          </div>`).join("");
+      }
+    }
+  } catch (err) {
+    if (el) el.innerHTML = `<span class="text-rose-500 col-span-full">Error loading summary: ${escapeHTML(err.message || String(err))}</span>`;
+  }
+}
+window.loadAdminVendingSummary = loadAdminVendingSummary;
+
+async function loadAdminVendingDesk(page) {
+  if (page) _adminVendingPage = page;
+  const tbody = document.getElementById("admin-vending-tbody");
+  if (!tbody) return;
+  tbody.innerHTML = `<tr><td colspan="9" class="p-4 text-center text-slate-400">Loading utility transactions...</td></tr>`;
+
+  const service = document.getElementById("admin-vending-filter-service");
+  const status = document.getElementById("admin-vending-filter-status");
+  const search = document.getElementById("admin-vending-filter-search");
+  const from = document.getElementById("admin-vending-filter-from");
+  const to = document.getElementById("admin-vending-filter-to");
+  const qs = new URLSearchParams();
+  if (service && service.value) qs.set("service", service.value);
+  if (status && status.value) qs.set("status", status.value);
+  if (search && search.value.trim()) qs.set("member", search.value.trim());
+  if (from && from.value) qs.set("date_from", from.value);
+  if (to && to.value) qs.set("date_to", to.value);
+  qs.set("page", String(_adminVendingPage));
+  qs.set("per_page", String(_adminVendingPerPage));
+
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/vending/transactions?${qs.toString()}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.status !== "success") throw new Error(data.detail || "Failed to load transactions");
+    renderAdminVendingTable(data);
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="9" class="p-4 text-center text-rose-500">Error loading transactions: ${escapeHTML(err.message || String(err))}</td></tr>`;
+  }
+}
+window.loadAdminVendingDesk = loadAdminVendingDesk;
+
+function renderAdminVendingTable(data) {
+  const tbody = document.getElementById("admin-vending-tbody");
+  const pg = document.getElementById("admin-vending-pagination");
+  if (!tbody) return;
+  const rows = data.data || [];
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="9" class="p-4 text-center text-slate-400">No utility purchases found.</td></tr>`;
+  } else {
+    tbody.innerHTML = rows.map(r => {
+      const memberLabel = escapeHTML(String(r.member_name || "").trim() || "—");
+      const memberCode = escapeHTML(r.member_code || "");
+      return `<tr class="border-b border-slate-100 hover:bg-slate-50 transition">
+        <td class="p-3">
+          <button type="button" onclick="openApplicantDossier(${Number(r.member_id) || 0})" class="text-indigo-700 hover:underline font-bold text-left">
+            ${memberLabel}
+          </button>
+          <span class="block text-[10px] text-slate-400 font-mono">${memberCode}</span>
+        </td>
+        <td class="p-3 font-semibold text-slate-700">${escapeHTML(String(r.service || "—"))}</td>
+        <td class="p-3 text-slate-600">${escapeHTML(String(r.provider || "—"))}</td>
+        <td class="p-3 text-slate-600">
+          <span class="font-mono">${escapeHTML(String(r.customer_identifier || "—"))}</span>
+          ${r.customer_name ? `<span class="block text-[10px] text-slate-400">${escapeHTML(r.customer_name)}</span>` : ""}
+          ${r.recipient_label ? `<span class="block text-[10px] text-slate-400">For: ${escapeHTML(r.recipient_label)}</span>` : ""}
+        </td>
+        <td class="p-3 text-right font-bold text-slate-800">${vendingNaira(r.amount)}</td>
+        <td class="p-3 font-mono text-[10px] text-slate-500">${escapeHTML(String(r.squad_reference || r.merchant_reference || "—"))}</td>
+        <td class="p-3 font-mono text-[10px] text-slate-500">${escapeHTML(String(r.loan_reference || (r.loan_id ? ("#" + r.loan_id) : "—")))}</td>
+        <td class="p-3">${vendingStatusBadge(r.status)}</td>
+        <td class="p-3 text-slate-500 text-[10px]">${escapeHTML(String(r.created_at || "—"))}</td>
+      </tr>`;
+    }).join("");
+  }
+
+  if (pg) {
+    const total = Number(data.total || 0);
+    const perPage = Number(data.per_page || _adminVendingPerPage);
+    const page = Number(data.page || 1);
+    const pages = Math.max(1, Math.ceil(total / perPage));
+    pg.innerHTML = `
+      <span>Page ${page} of ${pages} · ${total} record${total === 1 ? "" : "s"}</span>
+      <span class="flex items-center gap-2">
+        <button type="button" ${page <= 1 ? "disabled" : ""} onclick="loadAdminVendingDesk(${page - 1})" class="px-3 py-1.5 rounded-lg border border-slate-300 font-bold ${page <= 1 ? "text-slate-300" : "text-slate-700 hover:bg-slate-100"}">‹ Prev</button>
+        <button type="button" ${page >= pages ? "disabled" : ""} onclick="loadAdminVendingDesk(${page + 1})" class="px-3 py-1.5 rounded-lg border border-slate-300 font-bold ${page >= pages ? "text-slate-300" : "text-slate-700 hover:bg-slate-100"}">Next ›</button>
+      </span>`;
+  }
+}
+window.renderAdminVendingTable = renderAdminVendingTable;
 
 // -----------------------------------------------------------------------------
 // 4. DATA HYDRATION: MEMBER PORTFOLIO
@@ -10286,26 +10460,42 @@ const BANK_FORM_MAP = {
     accNum: "admin-edit-bank-acc-num",
     accName: "admin-edit-bank-acc-name",
     status: "admin-edit-account-verify-status"
+  },
+  "coop-add": {
+    name: "coop-bank-name",
+    code: "coop-bank-code",
+    list: "coop-bank-list",
+    accNum: "coop-account-num",
+    accName: "coop-account-name",
+    status: "coop-account-verify-status"
   }
 };
 
 async function loadVerifyMeBanks(force = false) {
   if (banksLoaded && !force && cachedBanks.length > 0) return cachedBanks;
-  try {
-    const res = await fetch(`${API_BASE_URL}/verifyme/banks`);
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      console.warn("Could not load bank list:", err.detail || res.statusText);
-      return cachedBanks;
+  // Squad's account lookup powers the resolver, so source the dropdown from the
+  // same provider first; VerifyMe remains the fallback.
+  const sources = [`${API_BASE_URL}/squad/banks`, `${API_BASE_URL}/verifyme/banks`];
+  for (const src of sources) {
+    try {
+      const res = await fetch(src);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        console.warn(`Could not load bank list from ${src}:`, err.detail || res.statusText);
+        continue;
+      }
+      const data = await res.json();
+      const banks = data.data || [];
+      if (banks.length > 0) {
+        cachedBanks = banks.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+        banksLoaded = true;
+        return cachedBanks;
+      }
+    } catch (err) {
+      console.warn(`Bank list fetch error from ${src}:`, err);
     }
-    const data = await res.json();
-    cachedBanks = (data.data || []).sort((a, b) => a.name.localeCompare(b.name));
-    banksLoaded = true;
-    return cachedBanks;
-  } catch (err) {
-    console.warn("Bank list fetch error:", err);
-    return cachedBanks;
   }
+  return cachedBanks;
 }
 
 function getBankFormIds(prefix) {
@@ -10413,6 +10603,11 @@ function selectBank(prefix, bankName, bankCode) {
   if (nameInput) nameInput.value = bankName;
   if (codeInput) codeInput.value = bankCode;
   hideBankList(prefix);
+  // If the account number is already entered, auto-resolve the holder name now.
+  const accNumInput = document.getElementById(ids.accNum);
+  if (accNumInput && accNumInput.value.trim().length === 10) {
+    verifyAccountName(prefix);
+  }
 }
 
 async function verifyAccountName(prefix) {
@@ -10450,25 +10645,35 @@ async function verifyAccountName(prefix) {
   const finalCode = (bankCodeInput ? bankCodeInput.value : "") || bankCode;
   setVerifyStatus(statusEl, "⏳ Verifying account name with your bank...", "info");
 
-  try {
-    const res = await fetch(`${API_BASE_URL}/verifyme/account?bank_code=${encodeURIComponent(finalCode)}&account_number=${encodeURIComponent(accountNumber)}`);
-    const data = await res.json().catch(() => ({}));
-
-    if (!res.ok) {
-      setVerifyStatus(statusEl, `⚠️ ${data.detail || "Account verification failed."}`, "error");
-      return;
+  const q = `bank_code=${encodeURIComponent(finalCode)}&account_number=${encodeURIComponent(accountNumber)}`;
+  // Squad's payout account lookup is the primary resolver; VerifyMe is the fallback.
+  let accName = "";
+  let lastError = "";
+  for (const path of ["/squad/resolve-account", "/verifyme/account"]) {
+    try {
+      const res = await fetch(`${API_BASE_URL}${path}?${q}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        lastError = data.detail || "Account verification failed.";
+        continue;
+      }
+      const resolved = (data.data && data.data.account_name) || "";
+      if (resolved) { accName = resolved; break; }
+      lastError = "No account name returned. Please check the account number.";
+    } catch (err) {
+      console.error("Account verification error:", err);
+      lastError = "Network error: Could not reach the verification service.";
     }
+  }
 
-    const accName = (data.data && data.data.account_name) || "";
-    if (accName && accNameInput) {
-      accNameInput.value = accName.toUpperCase();
-      setVerifyStatus(statusEl, `✅ Account verified: <strong>${escapeHtml(accName.toUpperCase())}</strong>`, "success");
-    } else {
-      setVerifyStatus(statusEl, "⚠️ No account name returned. Please check the account number.", "error");
-    }
-  } catch (err) {
-    console.error("Account verification error:", err);
-    setVerifyStatus(statusEl, "⚠️ Network error: Could not reach the verification service.", "error");
+  if (accName && accNameInput) {
+    accNameInput.value = accName.toUpperCase();
+    accNameInput.readOnly = true;
+    setVerifyStatus(statusEl, `✅ Account verified: <strong>${escapeHtml(accName.toUpperCase())}</strong>`, "success");
+  } else {
+    // Stay tolerant: leave the name editable so the user can type it manually.
+    if (accNameInput) accNameInput.readOnly = false;
+    setVerifyStatus(statusEl, `⚠️ ${lastError || "Account verification failed."}`, "error");
   }
 }
 
@@ -23729,4 +23934,439 @@ async function adminPayoutGroupTarget(groupId) {
   }
 }
 window.adminPayoutGroupTarget = adminPayoutGroupTarget;
+
+/* =========================================================================
+   BILL PAYMENTS (UTILITIES) — VENDING + PAY-LATER
+   Airtime · Data · Electricity · Cable TV · Bulk, funded by the cooperative
+   Squad wallet and booked as an immediately-ACTIVE "Data/Utility Loan".
+   ========================================================================= */
+const VENDING_NETWORKS = ["MTN", "AIRTEL", "GLO", "9MOBILE"];
+let vendingEligibility = null;
+const VENDING_RESULT_IDS = {
+  AIRTIME: "vending-airtime-result",
+  DATA: "vending-data-result",
+  ELECTRICITY: "vending-elec-result",
+  CABLE: "vending-cable-result",
+};
+
+function vendingNaira(n) {
+  return "₦" + Number(n || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function vendingStatusBadge(status) {
+  const s = String(status || "").toUpperCase();
+  const map = {
+    SUCCESS: "bg-emerald-100 text-emerald-800 border-emerald-200",
+    PENDING: "bg-amber-100 text-amber-800 border-amber-200",
+    FAILED: "bg-rose-100 text-rose-800 border-rose-200",
+  };
+  return `<span class="px-2 py-0.5 rounded-full text-[10px] font-black border ${map[s] || "bg-slate-100 text-slate-600 border-slate-200"}">${escapeHtml(s || "UNKNOWN")}</span>`;
+}
+
+function vendingPopulateNetworks() {
+  ["vending-airtime-network", "vending-data-network", "vending-bulk-network"].forEach((id) => {
+    const sel = document.getElementById(id);
+    if (!sel || sel.dataset.populated === "1") return;
+    sel.innerHTML = VENDING_NETWORKS.map((n) => `<option value="${n}">${n}</option>`).join("");
+    sel.dataset.populated = "1";
+  });
+}
+
+async function renderBillsPage() {
+  vendingPopulateNetworks();
+  const bulkWrap = document.getElementById("vending-bulk-rows");
+  if (bulkWrap && !bulkWrap.children.length) vendingAddBulkRow();
+  await loadVendingEligibility();
+  await vendingLoadElectricityProviders();
+  await vendingLoadCableProducts();
+  await vendingLoadDataBundles();
+  await loadVendingHistory();
+}
+
+async function loadVendingEligibility() {
+  const el = document.getElementById("vending-eligibility-body");
+  const badge = document.getElementById("vending-eligibility-badge");
+  try {
+    const res = await authenticatedFetch(API_BASE_URL + "/vending/eligibility");
+    const js = await res.json();
+    const d = js.data || {};
+    vendingEligibility = d;
+    if (!d.enabled) {
+      if (el) el.innerHTML = `<span class="text-rose-700 font-bold">${escapeHtml(d.message || "Bill Payments is currently unavailable.")}</span>`;
+      if (badge) {
+        badge.textContent = "UNAVAILABLE";
+        badge.className = "px-2.5 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-200";
+      }
+      return;
+    }
+    if (badge) {
+      badge.textContent = d.eligible ? "ELIGIBLE" : "NOT ELIGIBLE";
+      badge.className = d.eligible
+        ? "px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-200"
+        : "px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-200";
+    }
+    const pct = (Number(d.max_multiplier_of_savings || 0) * 100).toFixed(0);
+    if (el) {
+      el.innerHTML = `
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
+          <div><span class="text-[10px] uppercase font-bold text-emerald-800 block">Utility Credit Limit</span><span class="text-lg font-black text-emerald-900">${vendingNaira(d.limit)}</span></div>
+          <div><span class="text-[10px] uppercase font-bold text-slate-500 block">Remaining Headroom</span><span class="text-lg font-black text-wmcNavy-950">${vendingNaira(d.remaining)}</span></div>
+          <div><span class="text-[10px] uppercase font-bold text-slate-500 block">Outstanding (Unpaid)</span><span class="text-lg font-black text-slate-700">${vendingNaira(d.outstanding_utility_debt)}</span></div>
+          <div><span class="text-[10px] uppercase font-bold text-slate-500 block">Your Savings</span><span class="text-lg font-black text-slate-700">${vendingNaira(d.member_savings)}</span></div>
+        </div>
+        <p class="text-[11px] text-slate-500 mt-2">Envelope = ${pct}% of your savings, capped at ${vendingNaira(d.max_principal_ceiling)}. Buying draws down your headroom; it frees up again as you repay each <strong>Data/Utility Loan</strong> due next payment cycle.</p>
+        ${d.eligible ? "" : `<p class="text-[11px] font-bold text-amber-700 mt-1">${escapeHtml(d.message || "")}</p>`}`;
+    }
+  } catch (e) {
+    if (el) el.innerHTML = `<span class="text-rose-600">Could not load your spending envelope. ${escapeHtml(e.message)}</span>`;
+  }
+}
+
+function switchVendingTab(tab) {
+  ["airtime", "data", "electricity", "cable", "bulk"].forEach((t) => {
+    const btn = document.getElementById("vending-tab-" + t);
+    const panel = document.getElementById("vending-panel-" + t);
+    const on = t === tab;
+    if (btn) {
+      btn.className = on
+        ? "px-3.5 py-1.5 rounded-lg bg-white text-wmcNavy-950 shadow-xs font-bold flex items-center gap-1.5"
+        : "px-3.5 py-1.5 rounded-lg text-slate-500 hover:text-slate-800 flex items-center gap-1.5";
+    }
+    if (panel) panel.classList.toggle("hidden", !on);
+  });
+}
+
+async function vendingLoadDataBundles() {
+  const net = document.getElementById("vending-data-network")?.value || "MTN";
+  const sel = document.getElementById("vending-data-bundle");
+  if (!sel) return;
+  sel.innerHTML = `<option value="">Loading bundles…</option>`;
+  try {
+    const res = await authenticatedFetch(API_BASE_URL + "/vending/data-bundles?network=" + encodeURIComponent(net));
+    const js = await res.json();
+    const bundles = Array.isArray(js.data) ? js.data : [];
+    if (!bundles.length) { sel.innerHTML = `<option value="">No bundles available</option>`; return; }
+    sel.innerHTML = `<option value="">Select a bundle…</option>` + bundles.map((b) => {
+      const code = b.bundle_code || b.code || b.id || "";
+      const nm = b.name || b.bundle_name || code;
+      const amt = Number(b.amount || b.price || 0);
+      return `<option value="${escapeAttr(code)}" data-amount="${amt}">${escapeHtml(nm)} — ${vendingNaira(amt)}</option>`;
+    }).join("");
+  } catch (e) {
+    sel.innerHTML = `<option value="">Could not load bundles</option>`;
+  }
+}
+
+async function vendingLoadElectricityProviders() {
+  const sel = document.getElementById("vending-elec-provider");
+  if (!sel) return;
+  sel.innerHTML = `<option value="">Loading providers…</option>`;
+  try {
+    const res = await authenticatedFetch(API_BASE_URL + "/vending/electricity-providers");
+    const js = await res.json();
+    const provs = Array.isArray(js.data) ? js.data : [];
+    if (!provs.length) { sel.innerHTML = `<option value="">No providers available</option>`; return; }
+    sel.innerHTML = `<option value="">Select a disco…</option>` + provs.map((p) => {
+      const code = p.provider || p.code || p.name || "";
+      const label = p.name || p.provider || code;
+      return `<option value="${escapeAttr(code)}">${escapeHtml(label)}</option>`;
+    }).join("");
+  } catch (e) {
+    sel.innerHTML = `<option value="">Could not load providers</option>`;
+  }
+}
+
+async function vendingLoadCableProducts() {
+  const prov = document.getElementById("vending-cable-provider")?.value || "DSTV";
+  const sel = document.getElementById("vending-cable-product");
+  if (!sel) return;
+  sel.innerHTML = `<option value="">Loading bouquets…</option>`;
+  try {
+    const res = await authenticatedFetch(API_BASE_URL + "/vending/products?service=cabletv&provider=" + encodeURIComponent(prov));
+    const js = await res.json();
+    const prods = Array.isArray(js.data) ? js.data : [];
+    if (!prods.length) { sel.innerHTML = `<option value="">No bouquets available</option>`; return; }
+    sel.innerHTML = `<option value="">Select a bouquet…</option>` + prods.map((p) => {
+      const code = p.product_code || p.code || p.id || "";
+      const nm = p.name || p.product_name || code;
+      const amt = Number(p.amount || p.price || 0);
+      return `<option value="${escapeAttr(code)}" data-amount="${amt}">${escapeHtml(nm)} — ${vendingNaira(amt)}</option>`;
+    }).join("");
+  } catch (e) {
+    sel.innerHTML = `<option value="">Could not load bouquets</option>`;
+  }
+}
+
+async function vendingLookup(service) {
+  service = String(service).toUpperCase();
+  let body = { service };
+  let displayId = "";
+  if (service === "ELECTRICITY") {
+    body.provider = document.getElementById("vending-elec-provider")?.value;
+    body.customer_identifier = (document.getElementById("vending-elec-meter")?.value || "").trim();
+    body.meter_type = document.getElementById("vending-elec-type")?.value || "prepaid";
+    displayId = "vending-elec-lookup";
+    if (!body.provider) return alert("Select a disco first.");
+    if (!body.customer_identifier) return alert("Enter the meter / account number.");
+  } else if (service === "CABLE") {
+    body.provider = document.getElementById("vending-cable-provider")?.value || "DSTV";
+    body.customer_identifier = (document.getElementById("vending-cable-smartcard")?.value || "").trim();
+    displayId = "vending-cable-lookup";
+    if (!body.customer_identifier) return alert("Enter the smartcard / IUC number.");
+  } else {
+    return;
+  }
+  const el = document.getElementById(displayId);
+  if (el) el.innerHTML = `<span class="text-slate-500">Validating…</span>`;
+  try {
+    const res = await authenticatedFetch(API_BASE_URL + "/vending/lookup", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const js = await res.json();
+    if (!res.ok || js.status !== "success") throw new Error(js.detail || js.message || "Lookup failed.");
+    const d = js.data || {};
+    if (el) {
+      el.innerHTML = `<span class="font-black text-emerald-800">${escapeHtml(d.customer_name || "Customer verified")}</span>`
+        + (d.minimum_vend ? `<span class="text-[11px] text-slate-500 block">Minimum vend: ${vendingNaira(d.minimum_vend)}</span>` : "");
+    }
+  } catch (e) {
+    if (el) el.innerHTML = `<span class="text-rose-600 font-bold">${escapeHtml(e.message)}</span>`;
+  }
+}
+
+function vendingSuccessCard(js) {
+  const d = js.data || {};
+  const loan = js.loan || {};
+  const token = d.token || d.receipt_number || d.receipt || d.units || "";
+  return `<div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-1">
+    <div class="font-black text-emerald-900 flex items-center gap-2"><span>✅</span> Purchase Successful</div>
+    <div class="text-[11px] text-emerald-800">Recipient: <strong>${escapeHtml(d.customer_name || d.recipient || "")}</strong> · Amount: <strong>${vendingNaira(d.amount)}</strong></div>
+    ${token ? `<div class="text-[11px] text-emerald-800">Token / Receipt: <strong class="font-mono">${escapeHtml(String(token))}</strong></div>` : ""}
+    <div class="text-[11px] text-slate-600">Added to your <strong>Data/Utility Loan</strong>${loan.loan_reference ? ` (${escapeHtml(loan.loan_reference)})` : ""} — due next cycle${loan.due_date ? ` on ${escapeHtml(String(loan.due_date))}` : ""}.</div>
+  </div>`;
+}
+
+async function vendingPurchase(service) {
+  service = String(service).toUpperCase();
+  const body = { service, reference: "WB-BP-" + service.slice(0, 3) + "-" + Date.now().toString(36).toUpperCase() };
+  if (service === "AIRTIME") {
+    body.network = document.getElementById("vending-airtime-network")?.value;
+    body.customer_identifier = (document.getElementById("vending-airtime-recipient")?.value || "").trim();
+    body.recipient_label = (document.getElementById("vending-airtime-label")?.value || "").trim() || null;
+    body.amount = Number(document.getElementById("vending-airtime-amount")?.value || 0);
+    if (!body.customer_identifier) return alert("Enter the recipient phone number.");
+    if (body.amount <= 0) return alert("Enter a valid airtime amount.");
+  } else if (service === "DATA") {
+    const bs = document.getElementById("vending-data-bundle");
+    body.network = document.getElementById("vending-data-network")?.value;
+    body.customer_identifier = (document.getElementById("vending-data-recipient")?.value || "").trim();
+    body.recipient_label = (document.getElementById("vending-data-label")?.value || "").trim() || null;
+    body.bundle_code = bs?.value || "";
+    body.amount = Number(bs?.selectedOptions?.[0]?.dataset?.amount || 0);
+    if (!body.customer_identifier) return alert("Enter the recipient phone number.");
+    if (!body.bundle_code) return alert("Select a data bundle.");
+  } else if (service === "ELECTRICITY") {
+    body.provider = document.getElementById("vending-elec-provider")?.value;
+    body.customer_identifier = (document.getElementById("vending-elec-meter")?.value || "").trim();
+    body.meter_type = document.getElementById("vending-elec-type")?.value || "prepaid";
+    body.amount = Number(document.getElementById("vending-elec-amount")?.value || 0);
+    if (!body.provider) return alert("Select a disco.");
+    if (!body.customer_identifier) return alert("Enter the meter / account number.");
+    if (body.amount <= 0) return alert("Enter a valid amount.");
+  } else if (service === "CABLE") {
+    const ps = document.getElementById("vending-cable-product");
+    body.provider = document.getElementById("vending-cable-provider")?.value || "DSTV";
+    body.customer_identifier = (document.getElementById("vending-cable-smartcard")?.value || "").trim();
+    body.product_code = ps?.value || "";
+    body.amount = Number(ps?.selectedOptions?.[0]?.dataset?.amount || 0);
+    if (!body.customer_identifier) return alert("Enter the smartcard / IUC number.");
+    if (!body.product_code) return alert("Select a bouquet.");
+  } else {
+    return;
+  }
+  const el = document.getElementById(VENDING_RESULT_IDS[service]);
+  if (el) el.innerHTML = `<span class="text-slate-500">Processing purchase… please wait.</span>`;
+  try {
+    const res = await authenticatedFetch(API_BASE_URL + "/vending/purchase", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const js = await res.json();
+    if (!res.ok) throw new Error(js.detail || "Purchase failed.");
+    if (js.idempotent) {
+      if (el) el.innerHTML = `<span class="font-bold text-amber-700">${escapeHtml(js.message || "This purchase was already submitted.")}</span>`;
+      return;
+    }
+    if (js.status === "pending") {
+      if (el) el.innerHTML = `<span class="font-bold text-amber-700">${escapeHtml(js.message || "Your purchase is being processed.")}</span>`;
+      return;
+    }
+    if (el) el.innerHTML = vendingSuccessCard(js);
+    await loadVendingEligibility();
+    await loadVendingHistory();
+  } catch (e) {
+    if (el) el.innerHTML = `<span class="text-rose-600 font-bold">${escapeHtml(e.message)}</span>`;
+  }
+}
+
+function vendingAddBulkRow() {
+  const wrap = document.getElementById("vending-bulk-rows");
+  if (!wrap) return;
+  const isData = (document.getElementById("vending-bulk-service")?.value || "AIRTIME") === "DATA";
+  const div = document.createElement("div");
+  div.className = "flex flex-wrap items-end gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200";
+  div.innerHTML = `
+    <div class="flex-1 min-w-[140px]">
+      <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Recipient Phone</label>
+      <input type="tel" class="vending-bulk-phone w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" placeholder="08012345678">
+    </div>
+    <div class="flex-1 min-w-[120px]">
+      <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Label (optional)</label>
+      <input type="text" class="vending-bulk-label w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" placeholder="e.g. Team member">
+    </div>
+    ${isData ? "" : `<div class="w-28">
+      <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Amount ₦</label>
+      <input type="number" min="0" step="50" class="vending-bulk-amount w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" placeholder="500">
+    </div>`}
+    <button type="button" onclick="this.closest('div.flex').remove()" class="px-3 py-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold">✕</button>`;
+  wrap.appendChild(div);
+}
+
+async function vendingLoadBulkBundles() {
+  const net = document.getElementById("vending-bulk-network")?.value || "MTN";
+  const sel = document.getElementById("vending-bulk-bundle");
+  if (!sel) return;
+  sel.innerHTML = `<option value="">Loading bundles…</option>`;
+  try {
+    const res = await authenticatedFetch(API_BASE_URL + "/vending/data-bundles?network=" + encodeURIComponent(net));
+    const js = await res.json();
+    const bundles = Array.isArray(js.data) ? js.data : [];
+    sel.innerHTML = `<option value="">Select a bundle…</option>` + bundles.map((b) => {
+      const code = b.bundle_code || b.code || b.id || "";
+      const nm = b.name || b.bundle_name || code;
+      const amt = Number(b.amount || b.price || 0);
+      return `<option value="${escapeAttr(code)}">${escapeHtml(nm)} — ${vendingNaira(amt)}</option>`;
+    }).join("");
+  } catch (e) {
+    sel.innerHTML = `<option value="">Could not load bundles</option>`;
+  }
+}
+
+function vendingBulkOnNetworkChange() {
+  if ((document.getElementById("vending-bulk-service")?.value || "AIRTIME") === "DATA") vendingLoadBulkBundles();
+}
+
+async function vendingBulkOnServiceChange() {
+  const svc = document.getElementById("vending-bulk-service")?.value || "AIRTIME";
+  const bundleWrap = document.getElementById("vending-bulk-bundle-wrap");
+  if (bundleWrap) bundleWrap.classList.toggle("hidden", svc !== "DATA");
+  if (svc === "DATA") await vendingLoadBulkBundles();
+  const wrap = document.getElementById("vending-bulk-rows");
+  if (wrap) wrap.innerHTML = "";
+  vendingAddBulkRow();
+}
+
+function vendingBulkResultCard(js) {
+  const loan = js.loan || {};
+  const rows = (js.results || []).map((r) => `
+    <tr class="border-b border-slate-100">
+      <td class="py-1.5 px-3">${escapeHtml(r.recipient || "")}</td>
+      <td class="py-1.5 px-3 font-mono">${vendingNaira(r.amount)}</td>
+      <td class="py-1.5 px-3">${vendingStatusBadge(r.status)}</td>
+      <td class="py-1.5 px-3 text-slate-500">${escapeHtml(r.message || "")}</td>
+    </tr>`).join("");
+  return `<div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+    <div class="font-black text-emerald-900 flex items-center gap-2"><span>✅</span> Batch Submitted</div>
+    <div class="text-[11px] text-emerald-800">Batch ref: <strong class="font-mono">${escapeHtml(js.batch_reference || "")}</strong> · Successful total: <strong>${vendingNaira(js.batch_total)}</strong></div>
+    ${loan.loan_reference ? `<div class="text-[11px] text-slate-600">Added to your <strong>Data/Utility Loan</strong> (${escapeHtml(loan.loan_reference)}) — due next cycle.</div>` : ""}
+    <div class="overflow-x-auto border border-emerald-200 rounded-xl bg-white">
+      <table class="w-full text-left text-xs">
+        <thead class="text-[10px] uppercase text-slate-400 border-b border-slate-200"><tr><th class="py-1.5 px-3">Recipient</th><th class="py-1.5 px-3">Amount</th><th class="py-1.5 px-3">Status</th><th class="py-1.5 px-3">Note</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
+async function vendingPurchaseBulk() {
+  const svc = document.getElementById("vending-bulk-service")?.value || "AIRTIME";
+  const network = document.getElementById("vending-bulk-network")?.value;
+  const rows = Array.from(document.querySelectorAll("#vending-bulk-rows > div.flex"));
+  if (!rows.length) return alert("Add at least one recipient.");
+  const isData = svc === "DATA";
+  const bundle_code = isData ? (document.getElementById("vending-bulk-bundle")?.value || "") : null;
+  if (isData && !bundle_code) return alert("Select a data bundle for the batch.");
+  const items = [];
+  for (const row of rows) {
+    const phone = (row.querySelector(".vending-bulk-phone")?.value || "").trim();
+    if (!phone) return alert("Every row needs a recipient phone number.");
+    const amount = isData ? 0 : Number(row.querySelector(".vending-bulk-amount")?.value || 0);
+    if (!isData && amount <= 0) return alert("Every row needs a valid amount.");
+    items.push({
+      customer_identifier: phone,
+      recipient_label: (row.querySelector(".vending-bulk-label")?.value || "").trim() || null,
+      amount: amount || undefined,
+      bundle_code: bundle_code || undefined,
+    });
+  }
+  const el = document.getElementById("vending-bulk-result");
+  if (el) el.innerHTML = `<span class="text-slate-500">Submitting batch… please wait.</span>`;
+  try {
+    const res = await authenticatedFetch(API_BASE_URL + "/vending/purchase-bulk", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ service: svc, network, items, reference: "WB-BPB-" + Date.now().toString(36).toUpperCase() }),
+    });
+    const js = await res.json();
+    if (!res.ok) throw new Error(js.detail || "Bulk purchase failed.");
+    if (el) el.innerHTML = vendingBulkResultCard(js);
+    await loadVendingEligibility();
+    await loadVendingHistory();
+  } catch (e) {
+    if (el) el.innerHTML = `<span class="text-rose-600 font-bold">${escapeHtml(e.message)}</span>`;
+  }
+}
+
+async function loadVendingHistory() {
+  const el = document.getElementById("vending-history-list");
+  if (!el) return;
+  try {
+    const res = await authenticatedFetch(API_BASE_URL + "/vending/history");
+    const js = await res.json();
+    const rows = Array.isArray(js.data) ? js.data : [];
+    if (!rows.length) {
+      el.innerHTML = `<div class="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-400">No bill payments yet.</div>`;
+      return;
+    }
+    el.innerHTML = `<div class="overflow-x-auto border border-slate-200 rounded-xl">
+      <table class="w-full text-left text-xs">
+        <thead class="text-[10px] uppercase text-slate-400 border-b border-slate-200">
+          <tr><th class="py-2 px-3">Date</th><th class="py-2 px-3">Service</th><th class="py-2 px-3">Recipient</th><th class="py-2 px-3">Amount</th><th class="py-2 px-3">Status</th><th class="py-2 px-3">Loan</th></tr>
+        </thead>
+        <tbody>${rows.map((r) => `
+          <tr class="border-b border-slate-100">
+            <td class="py-2 px-3 text-slate-500">${escapeHtml(String(r.created_at || "").slice(0, 16))}</td>
+            <td class="py-2 px-3 font-bold">${escapeHtml(r.service || "")}</td>
+            <td class="py-2 px-3">${escapeHtml(r.customer_identifier || "")}${r.recipient_label ? `<span class="text-slate-400"> · ${escapeHtml(r.recipient_label)}</span>` : ""}</td>
+            <td class="py-2 px-3 font-mono font-bold">${vendingNaira(r.amount)}</td>
+            <td class="py-2 px-3">${vendingStatusBadge(r.status)}</td>
+            <td class="py-2 px-3 text-slate-500">${r.loan_id ? "#" + escapeHtml(String(r.loan_id)) : "—"}</td>
+          </tr>`).join("")}</tbody>
+      </table></div>`;
+  } catch (e) {
+    el.innerHTML = `<div class="p-4 text-center text-rose-500 text-xs">${escapeHtml(e.message)}</div>`;
+  }
+}
+
+window.renderBillsPage = renderBillsPage;
+window.loadVendingEligibility = loadVendingEligibility;
+window.switchVendingTab = switchVendingTab;
+window.vendingLoadDataBundles = vendingLoadDataBundles;
+window.vendingLoadElectricityProviders = vendingLoadElectricityProviders;
+window.vendingLoadCableProducts = vendingLoadCableProducts;
+window.vendingLookup = vendingLookup;
+window.vendingPurchase = vendingPurchase;
+window.vendingAddBulkRow = vendingAddBulkRow;
+window.vendingBulkOnServiceChange = vendingBulkOnServiceChange;
+window.vendingBulkOnNetworkChange = vendingBulkOnNetworkChange;
+window.vendingPurchaseBulk = vendingPurchaseBulk;
+window.loadVendingHistory = loadVendingHistory;
 

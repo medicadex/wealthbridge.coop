@@ -246,17 +246,20 @@
             </div>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">
-            <div>
+            <div class="relative">
               <label class="block font-bold text-slate-700 mb-1">Bank Name</label>
-              <input type="text" id="admin-add-bank-name" placeholder="e.g. Polaris Bank" class="w-full p-2.5 rounded-lg border border-slate-300">
+              <input type="text" id="admin-add-bank-name" autocomplete="off" placeholder="Type to search banks..." onfocus="showBankList('admin-add')" oninput="filterBankList('admin-add')" onblur="setTimeout(function(){ hideBankList('admin-add'); }, 200)" class="w-full p-2.5 rounded-lg border border-slate-300">
+              <input type="hidden" id="admin-add-bank-code">
+              <div id="admin-add-bank-list" class="hidden absolute z-30 mt-1 w-full max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-xl"></div>
             </div>
             <div>
               <label class="block font-bold text-slate-700 mb-1">Account Number</label>
-              <input type="text" id="admin-add-bank-acc-num" placeholder="10-digit NUBAN" class="w-full p-2.5 rounded-lg border border-slate-300 font-mono">
+              <input type="text" id="admin-add-bank-acc-num" maxlength="10" placeholder="10-digit NUBAN" oninput="if(this.value.trim().length===10){ verifyAccountName('admin-add'); }" class="w-full p-2.5 rounded-lg border border-slate-300 font-mono">
+              <div id="admin-add-account-verify-status" class="hidden"></div>
             </div>
             <div>
               <label class="block font-bold text-slate-700 mb-1">Account Name</label>
-              <input type="text" id="admin-add-bank-acc-name" placeholder="Name on account" class="w-full p-2.5 rounded-lg border border-slate-300">
+              <input type="text" id="admin-add-bank-acc-name" placeholder="Auto-filled after account verification" class="w-full p-2.5 rounded-lg border border-slate-300">
             </div>
           </div>
         </div>
@@ -440,13 +443,16 @@
             </div>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 mt-3">
-            <div>
+            <div class="relative">
               <label class="block font-bold text-slate-700 mb-1">Bank Name</label>
-              <input type="text" id="admin-edit-bank-name" class="w-full p-2.5 rounded-lg border border-slate-300">
+              <input type="text" id="admin-edit-bank-name" autocomplete="off" placeholder="Type to search banks..." onfocus="showBankList('admin-edit')" oninput="filterBankList('admin-edit')" onblur="setTimeout(function(){ hideBankList('admin-edit'); }, 200)" class="w-full p-2.5 rounded-lg border border-slate-300">
+              <input type="hidden" id="admin-edit-bank-code">
+              <div id="admin-edit-bank-list" class="hidden absolute z-30 mt-1 w-full max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-xl"></div>
             </div>
             <div>
               <label class="block font-bold text-slate-700 mb-1">Account Number</label>
-              <input type="text" id="admin-edit-bank-acc-num" class="w-full p-2.5 rounded-lg border border-slate-300 font-mono">
+              <input type="text" id="admin-edit-bank-acc-num" maxlength="10" oninput="if(this.value.trim().length===10){ verifyAccountName('admin-edit'); }" class="w-full p-2.5 rounded-lg border border-slate-300 font-mono">
+              <div id="admin-edit-account-verify-status" class="hidden"></div>
             </div>
             <div>
               <label class="block font-bold text-slate-700 mb-1">Account Name</label>
@@ -929,17 +935,20 @@
             For dividend and loan payouts.
           </p>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
+            <div class="relative">
               <label class="block font-bold text-slate-700 mb-1">Commercial Bank Name *</label>
-              <input type="text" id="profile-bank-name" placeholder="e.g. Polaris Bank, GTBank..." class="w-full p-2.5 rounded-lg border border-slate-300 bg-white">
+              <input type="text" id="profile-bank-name" autocomplete="off" placeholder="Type to search banks..." onfocus="showBankList('profile')" oninput="filterBankList('profile')" onblur="setTimeout(function(){ hideBankList('profile'); }, 200)" class="w-full p-2.5 rounded-lg border border-slate-300 bg-white">
+              <input type="hidden" id="profile-bank-code">
+              <div id="profile-bank-list" class="hidden absolute z-30 mt-1 w-full max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-xl"></div>
             </div>
             <div>
               <label class="block font-bold text-slate-700 mb-1">NUBAN Account Number (10 digits) *</label>
-              <input type="text" id="profile-bank-account-num" maxlength="10" placeholder="0123456789" class="w-full p-2.5 rounded-lg border border-slate-300 bg-white font-mono font-bold">
+              <input type="text" id="profile-bank-account-num" maxlength="10" placeholder="0123456789" oninput="if(this.value.trim().length===10){ verifyAccountName('profile'); }" class="w-full p-2.5 rounded-lg border border-slate-300 bg-white font-mono font-bold">
+              <div id="profile-account-verify-status" class="hidden"></div>
             </div>
             <div>
               <label class="block font-bold text-slate-700 mb-1">Account Holder Name *</label>
-              <input type="text" id="profile-bank-account-name" placeholder="Must match member name" class="w-full p-2.5 rounded-lg border border-slate-300 bg-white font-bold">
+              <input type="text" id="profile-bank-account-name" placeholder="Auto-filled after account verification" class="w-full p-2.5 rounded-lg border border-slate-300 bg-white font-bold">
             </div>
           </div>
         </div>
@@ -2128,6 +2137,14 @@
                 <span class="text-base">🤝</span>
                 <span>Loans &amp; Welfare</span>
               </div>
+            </a>
+
+            <a href="#/bills" id="sidebar-link-bills" class="sidebar-nav-item flex items-center justify-between px-3.5 py-3 rounded-xl transition text-slate-300 hover:text-white hover:bg-white/5">
+              <div class="flex items-center gap-3">
+                <span class="text-base">🧾</span>
+                <span>Bill Payments</span>
+              </div>
+              <span class="px-2 py-0.5 rounded text-[10px] font-black bg-emerald-500/20 text-emerald-300">NEW</span>
             </a>
 
             <a href="#/marketplace" id="sidebar-link-marketplace" class="sidebar-nav-item flex items-center justify-between px-3.5 py-3 rounded-xl transition text-slate-300 hover:text-white hover:bg-white/5">
@@ -3342,6 +3359,187 @@
           </div>
 
           <!-- =================================================================
+               PAGE: BILL PAYMENTS (UTILITIES) — VENDING + PAY-LATER
+               ================================================================= -->
+          <div id="page-bills" class="workspace-page hidden space-y-8">
+
+            <!-- Eligibility envelope banner -->
+            <div class="relative overflow-hidden rounded-3xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-teal-50 to-white p-6 sm:p-8 shadow-sm space-y-3">
+              <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                  <span id="vending-eligibility-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-slate-200 text-slate-700 border border-slate-300">LOADING</span>
+                  <h3 class="text-xl font-black text-wmcNavy-950 flex items-center gap-2 mt-1">
+                    <span>🧾</span><span>Bill Payments &amp; Utilities</span>
+                  </h3>
+                  <p class="text-xs text-slate-500 max-w-2xl mt-1">
+                    Buy Airtime, Data, Electricity and Cable TV instantly. The cooperative settles with the vendor and the amount is added to your <strong>Data/Utility Loan</strong>, repaid next payment cycle.
+                  </p>
+                </div>
+                <button type="button" onclick="renderBillsPage()" class="px-4 py-2.5 rounded-xl border border-slate-300 hover:bg-white text-slate-700 text-xs font-bold transition flex items-center gap-1.5 shadow-sm">
+                  <span>↻</span><span>Refresh</span>
+                </button>
+              </div>
+              <div id="vending-eligibility-body" class="text-xs text-slate-500">Loading your spending envelope…</div>
+            </div>
+
+            <!-- Purchase desk -->
+            <div class="glass-panel p-6 sm:p-8 rounded-3xl border border-slate-200 shadow-sm space-y-6">
+              <div class="flex flex-wrap items-center gap-2 p-1 bg-slate-100 rounded-xl border border-slate-200 text-xs font-semibold shadow-inner">
+                <button type="button" id="vending-tab-airtime" onclick="switchVendingTab('airtime')" class="px-3.5 py-1.5 rounded-lg bg-white text-wmcNavy-950 shadow-xs font-bold flex items-center gap-1.5"><span>📱</span> Airtime</button>
+                <button type="button" id="vending-tab-data" onclick="switchVendingTab('data')" class="px-3.5 py-1.5 rounded-lg text-slate-500 hover:text-slate-800 flex items-center gap-1.5"><span>🌐</span> Data</button>
+                <button type="button" id="vending-tab-electricity" onclick="switchVendingTab('electricity')" class="px-3.5 py-1.5 rounded-lg text-slate-500 hover:text-slate-800 flex items-center gap-1.5"><span>💡</span> Electricity</button>
+                <button type="button" id="vending-tab-cable" onclick="switchVendingTab('cable')" class="px-3.5 py-1.5 rounded-lg text-slate-500 hover:text-slate-800 flex items-center gap-1.5"><span>📺</span> Cable TV</button>
+                <button type="button" id="vending-tab-bulk" onclick="switchVendingTab('bulk')" class="px-3.5 py-1.5 rounded-lg text-slate-500 hover:text-slate-800 flex items-center gap-1.5"><span>📦</span> Bulk</button>
+              </div>
+
+              <!-- AIRTIME -->
+              <div id="vending-panel-airtime" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Network</label>
+                  <select id="vending-airtime-network" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"></select>
+                </div>
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Recipient Phone (can be a third party)</label>
+                  <input id="vending-airtime-recipient" type="tel" placeholder="08012345678" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm">
+                </div>
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Label (optional)</label>
+                  <input id="vending-airtime-label" type="text" placeholder="e.g. My line / Mum" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm">
+                </div>
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Amount (₦)</label>
+                  <input id="vending-airtime-amount" type="number" min="50" step="50" placeholder="500" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm">
+                </div>
+                <div class="md:col-span-2">
+                  <button type="button" onclick="vendingPurchase('AIRTIME')" class="px-5 py-2.5 rounded-xl btn-primary font-bold text-xs shadow-md">Buy Airtime</button>
+                </div>
+                <div id="vending-airtime-result" class="md:col-span-2 text-xs"></div>
+              </div>
+
+              <!-- DATA -->
+              <div id="vending-panel-data" class="hidden grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Network</label>
+                  <select id="vending-data-network" onchange="vendingLoadDataBundles()" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"></select>
+                </div>
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Data Bundle</label>
+                  <select id="vending-data-bundle" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"></select>
+                </div>
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Recipient Phone (can be a third party)</label>
+                  <input id="vending-data-recipient" type="tel" placeholder="08012345678" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm">
+                </div>
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Label (optional)</label>
+                  <input id="vending-data-label" type="text" placeholder="e.g. Dad's line" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm">
+                </div>
+                <div class="md:col-span-2">
+                  <button type="button" onclick="vendingPurchase('DATA')" class="px-5 py-2.5 rounded-xl btn-primary font-bold text-xs shadow-md">Buy Data</button>
+                </div>
+                <div id="vending-data-result" class="md:col-span-2 text-xs"></div>
+              </div>
+
+              <!-- ELECTRICITY -->
+              <div id="vending-panel-electricity" class="hidden grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Disco / Provider</label>
+                  <select id="vending-elec-provider" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"></select>
+                </div>
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Meter Type</label>
+                  <select id="vending-elec-type" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white">
+                    <option value="prepaid">Prepaid</option>
+                    <option value="postpaid">Postpaid</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Meter / Account No.</label>
+                  <input id="vending-elec-meter" type="text" placeholder="Meter number" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm">
+                </div>
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Amount (₦)</label>
+                  <input id="vending-elec-amount" type="number" min="500" step="100" placeholder="1000" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm">
+                </div>
+                <div class="md:col-span-2 flex flex-wrap items-center gap-3">
+                  <button type="button" onclick="vendingLookup('ELECTRICITY')" class="px-4 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold transition">🔍 Validate Meter</button>
+                  <button type="button" onclick="vendingPurchase('ELECTRICITY')" class="px-5 py-2.5 rounded-xl btn-primary font-bold text-xs shadow-md">Buy Electricity</button>
+                  <span id="vending-elec-lookup" class="text-xs"></span>
+                </div>
+                <div id="vending-elec-result" class="md:col-span-2 text-xs"></div>
+              </div>
+
+              <!-- CABLE TV -->
+              <div id="vending-panel-cable" class="hidden grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Cable Provider</label>
+                  <select id="vending-cable-provider" onchange="vendingLoadCableProducts()" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white">
+                    <option value="DSTV">DStv</option>
+                    <option value="GOTV">GOtv</option>
+                    <option value="STARTIMES">Startimes</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Bouquet / Package</label>
+                  <select id="vending-cable-product" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"></select>
+                </div>
+                <div>
+                  <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Smartcard / IUC No.</label>
+                  <input id="vending-cable-smartcard" type="text" placeholder="Smartcard number" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm">
+                </div>
+                <div class="md:col-span-2 flex flex-wrap items-center gap-3">
+                  <button type="button" onclick="vendingLookup('CABLE')" class="px-4 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold transition">🔍 Validate Smartcard</button>
+                  <button type="button" onclick="vendingPurchase('CABLE')" class="px-5 py-2.5 rounded-xl btn-primary font-bold text-xs shadow-md">Buy Cable TV</button>
+                  <span id="vending-cable-lookup" class="text-xs"></span>
+                </div>
+                <div id="vending-cable-result" class="md:col-span-2 text-xs"></div>
+              </div>
+
+              <!-- BULK -->
+              <div id="vending-panel-bulk" class="hidden space-y-4">
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Service</label>
+                    <select id="vending-bulk-service" onchange="vendingBulkOnServiceChange()" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white">
+                      <option value="AIRTIME">Airtime</option>
+                      <option value="DATA">Data</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Network</label>
+                    <select id="vending-bulk-network" onchange="vendingBulkOnNetworkChange()" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"></select>
+                  </div>
+                  <div id="vending-bulk-bundle-wrap" class="hidden">
+                    <label class="text-[10px] uppercase font-bold text-slate-500 block mb-1">Data Bundle (all rows)</label>
+                    <select id="vending-bulk-bundle" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"></select>
+                  </div>
+                </div>
+                <div>
+                  <div class="flex items-center justify-between mb-2">
+                    <span class="text-[10px] uppercase font-bold text-slate-500">Recipients</span>
+                    <button type="button" onclick="vendingAddBulkRow()" class="px-3 py-1.5 rounded-lg border border-indigo-200 text-indigo-700 hover:bg-indigo-50 text-xs font-bold">+ Add Recipient</button>
+                  </div>
+                  <div id="vending-bulk-rows" class="space-y-2"></div>
+                </div>
+                <button type="button" onclick="vendingPurchaseBulk()" class="px-5 py-2.5 rounded-xl btn-primary font-bold text-xs shadow-md">Submit Batch</button>
+                <div id="vending-bulk-result" class="text-xs"></div>
+              </div>
+            </div>
+
+            <!-- History -->
+            <div class="glass-panel p-6 sm:p-8 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+              <div class="flex items-center justify-between pb-2 border-b border-slate-200">
+                <h3 class="text-lg font-black text-wmcNavy-950 flex items-center gap-2"><span>📜</span><span>My Bill Payments</span></h3>
+                <button type="button" onclick="loadVendingHistory()" class="px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold transition">↻ Refresh</button>
+              </div>
+              <div id="vending-history-list" class="space-y-3">
+                <div class="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-400">Loading history…</div>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- =================================================================
                PAGE 5: FINANCIAL HEALTH & NET WORTH
                ================================================================= -->
           <div id="page-health" class="workspace-page hidden space-y-8">
@@ -4458,6 +4656,109 @@
           <!-- Sub-Desk Pill Selector Bar (Dynamically changes based on active Desk) -->
           <div id="exec-subpills-container" class="flex flex-wrap items-center gap-2 pb-4 mb-4 border-b border-slate-100">
             <!-- Injected dynamically via switchExecutiveDesk() -->
+          </div>
+
+          <!-- DESK: BILL PAYMENTS / UTILITIES MONITORING (Squad vending + pay-later) -->
+          <div id="desk-utilities" class="hidden space-y-6">
+
+            <!-- Utility Monitoring Header Card -->
+            <div class="bg-gradient-to-r from-slate-900 via-emerald-950 to-slate-900 text-white p-6 rounded-2xl shadow-md border border-emerald-900/40">
+              <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                  <div class="flex items-center gap-2 mb-1">
+                    <span class="px-2 py-0.5 rounded bg-emerald-400 text-slate-950 text-[10px] font-extrabold uppercase tracking-wider">Utilities Desk</span>
+                    <h3 class="text-xl font-bold font-serif-title text-white">Bill Payments Monitoring</h3>
+                  </div>
+                  <p class="text-xs text-emerald-200 max-w-2xl">
+                    Airtime, Data, Electricity &amp; Cable purchases vended through the cooperative's Squad wallet. Each purchase is booked as an immediately-active Data/Utility Loan repayable in the next payment cycle.
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" onclick="loadAdminVendingDesk(1); loadAdminVendingSummary(); refreshSquadBalance();" class="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-sm active:scale-95">
+                    <span>↻ Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Squad Wallet Balance & Exposure Strip -->
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5 pt-4 border-t border-emerald-900/60 text-xs">
+                <div class="bg-white/5 p-3 rounded-xl border border-white/10">
+                  <span class="text-[10px] text-emerald-300 block uppercase font-bold">Squad Wallet Balance</span>
+                  <span id="squad-wallet-balance" class="text-lg font-black text-white">—</span>
+                  <span id="squad-wallet-kobo" class="text-[10px] text-slate-400 block mt-0.5">— kobo</span>
+                </div>
+                <div class="bg-white/5 p-3 rounded-xl border border-white/10">
+                  <span class="text-[10px] text-emerald-300 block uppercase font-bold">Utility Loan Exposure</span>
+                  <span id="squad-exposure" class="text-lg font-black text-white">₦0.00</span>
+                  <span id="squad-exposure-count" class="text-[10px] text-slate-400 block mt-0.5">0 active loans</span>
+                </div>
+                <div class="bg-white/5 p-3 rounded-xl border border-white/10">
+                  <span class="text-[10px] text-emerald-300 block uppercase font-bold">Period Spend</span>
+                  <span id="squad-period-total" class="text-lg font-black text-white">₦0.00</span>
+                  <span id="squad-period-count" class="text-[10px] text-slate-400 block mt-0.5">0 purchases</span>
+                </div>
+              </div>
+              <div id="squad-wallet-warning" class="hidden mt-3 p-3 rounded-xl bg-amber-400/15 border border-amber-400/30 text-amber-200 text-[11px] font-semibold"></div>
+            </div>
+
+            <!-- Summary strip (spend by service) -->
+            <div class="glass-panel p-4 rounded-2xl border border-slate-200 shadow-sm">
+              <h4 class="text-sm font-bold text-wmcNavy-950 mb-3">Spend by Service</h4>
+              <div id="admin-vending-summary" class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <span class="text-slate-400 col-span-full">Loading summary…</span>
+              </div>
+            </div>
+
+            <!-- Utility purchases table -->
+            <div class="glass-panel p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+              <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                <div>
+                  <h4 class="text-base font-bold text-wmcNavy-950">Utility Purchases</h4>
+                  <p class="text-xs text-slate-500">Every vended transaction, newest first.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <select id="admin-vending-filter-service" onchange="loadAdminVendingDesk(1)" class="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-800">
+                    <option value="">All Services</option>
+                    <option value="AIRTIME">Airtime</option>
+                    <option value="DATA">Data</option>
+                    <option value="ELECTRICITY">Electricity</option>
+                    <option value="CABLE">Cable TV</option>
+                  </select>
+                  <select id="admin-vending-filter-status" onchange="loadAdminVendingDesk(1)" class="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-800">
+                    <option value="">All Statuses</option>
+                    <option value="SUCCESS">Success</option>
+                    <option value="PENDING">Pending</option>
+                    <option value="FAILED">Failed</option>
+                  </select>
+                  <input type="text" id="admin-vending-filter-search" oninput="debounceExecVendingSearch()" placeholder="🔍 Member name or code..." class="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-800 w-52">
+                  <input type="date" id="admin-vending-filter-from" onchange="loadAdminVendingDesk(1)" class="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-600">
+                  <input type="date" id="admin-vending-filter-to" onchange="loadAdminVendingDesk(1)" class="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-600">
+                </div>
+              </div>
+
+              <div class="overflow-x-auto rounded-xl border border-slate-200">
+                <table class="w-full text-left text-xs">
+                  <thead class="bg-slate-50 text-slate-500 uppercase font-semibold">
+                    <tr>
+                      <th class="p-3">Member</th>
+                      <th class="p-3">Service</th>
+                      <th class="p-3">Provider</th>
+                      <th class="p-3">Recipient</th>
+                      <th class="p-3 text-right">Amount</th>
+                      <th class="p-3">Squad Ref</th>
+                      <th class="p-3">Loan Ref</th>
+                      <th class="p-3">Status</th>
+                      <th class="p-3">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody id="admin-vending-tbody" class="divide-y divide-slate-100">
+                    <tr><td colspan="9" class="p-4 text-center text-slate-400">Loading utility transactions...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div id="admin-vending-pagination" class="flex items-center justify-between gap-3 text-xs text-slate-500"></div>
+            </div>
+
           </div>
           <!-- DESK 0: COOPERATIVE MEMBER MANAGEMENT & BIODATA ADMINISTRATION -->
           <div id="desk-members" class="space-y-6">
@@ -10963,20 +11264,23 @@
       </div>
 
       <form id="form-manage-coop-bank-account" onsubmit="handleCoopBankAccountSubmit(event)" class="space-y-4 text-xs">
-        <div>
+        <div class="relative">
           <label class="block font-bold text-slate-700 mb-1">Bank Name *</label>
-          <input type="text" id="coop-bank-name" required placeholder="e.g. Polaris Bank Limited, GTBank, Zenith" class="w-full p-2.5 rounded-xl border border-slate-300 font-semibold">
+          <input type="text" id="coop-bank-name" required autocomplete="off" placeholder="Type to search banks..." onfocus="showBankList('coop-add')" oninput="filterBankList('coop-add')" onblur="setTimeout(function(){ hideBankList('coop-add'); }, 200)" class="w-full p-2.5 rounded-xl border border-slate-300 font-semibold">
+          <input type="hidden" id="coop-bank-code">
+          <div id="coop-bank-list" class="hidden absolute z-30 mt-1 w-full max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-xl"></div>
         </div>
 
         <div>
-          <label class="block font-bold text-slate-700 mb-1">Account Name *</label>
-          <input type="text" id="coop-account-name" required value="Wealthbridge Multipurpose Cooperative Society Limited" class="w-full p-2.5 rounded-xl border border-slate-300 font-semibold">
+          <label class="block font-bold text-slate-700 mb-1">Account Name * <span class="font-normal text-slate-400">(auto-filled from account lookup)</span></label>
+          <input type="text" id="coop-account-name" required readonly value="Wealthbridge Multipurpose Cooperative Society Limited" class="w-full p-2.5 rounded-xl border border-slate-300 font-semibold">
+          <div id="coop-account-verify-status" class="hidden"></div>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label class="block font-bold text-slate-700 mb-1">10-Digit NUBAN Account Number *</label>
-            <input type="text" id="coop-account-num" required maxlength="10" placeholder="1140029381" class="w-full p-2.5 rounded-xl border border-slate-300 font-mono font-bold text-sm">
+            <input type="text" id="coop-account-num" required maxlength="10" placeholder="1140029381" oninput="if(this.value.trim().length===10){ verifyAccountName('coop-add'); }" class="w-full p-2.5 rounded-xl border border-slate-300 font-mono font-bold text-sm">
           </div>
           <div>
             <label class="block font-bold text-slate-700 mb-1">Branch / Sort Code (Optional)</label>
@@ -11975,35 +12279,6 @@
       }
     })();
   </script>
-
-  <!-- Brevo Conversations {literal} -->
-  <script>
-      (function(d, w, c) {
-          w.BrevoConversationsID = '6b26ed715abece2c1206500e';
-          w[c] = w[c] || function() {
-              (w[c].q = w[c].q || []).push(arguments);
-          };
-          var s = d.createElement('script');
-          s.async = true;
-          s.src = 'https://widget.brevo-conversations.com/brevo-conversations.js';
-          if (d.head) d.head.appendChild(s);
-      })(document, window, 'BrevoConversations');
-  </script>
-  <!-- /Brevo Conversations {/literal} -->
-
-  <!--Start of Tawk.to Script-->
-  <script type="text/javascript">
-  var Tawk_API=Tawk_API||{}, Tawk_LoadStart=new Date();
-  (function(){
-  var s1=document.createElement("script"),s0=document.getElementsByTagName("script")[0];
-  s1.async=true;
-  s1.src='https://embed.tawk.to/6b2ff38e5930824453bf7fe5/1kapkupm2';
-  s1.charset='UTF-8';
-  s1.setAttribute('crossorigin','*');
-  s0.parentNode.insertBefore(s1,s0);
-  })();
-  </script>
-  <!--End of Tawk.to Script-->
 
 </body>
 </html>

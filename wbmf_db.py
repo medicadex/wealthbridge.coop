@@ -8238,6 +8238,507 @@ class WealthbridgeDB:
             cursor.close()
             conn.close()
 
+    # -------------------------------------------------------------------------
+    # UTILITY / BILL PAYMENTS VENDING + PAY-LATER ("DATA_UTILITY_LOAN")
+    # -------------------------------------------------------------------------
+    def _ensure_bill_payments_readiness(self, cursor) -> None:
+        """
+        Idempotently guarantees the bill_payments table and the UTILITY_VENDING
+        loan plumbing exist. Runs at most once per process unless a fresh
+        connection pool is requested, and is safe to call on every vending path.
+        """
+        if self.__class__._bill_payments_ready:
+            return
+        if self.is_postgres:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS bill_payments (
+                    id SERIAL PRIMARY KEY,
+                    reference VARCHAR(64) NOT NULL UNIQUE,
+                    batch_reference VARCHAR(64),
+                    member_id INTEGER NOT NULL,
+                    member_code VARCHAR(64),
+                    service VARCHAR(20) NOT NULL,
+                    provider VARCHAR(60),
+                    customer_identifier VARCHAR(80),
+                    recipient_label VARCHAR(80),
+                    customer_name VARCHAR(120),
+                    amount NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
+                    status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+                    squad_reference VARCHAR(120),
+                    merchant_reference VARCHAR(120),
+                    validation_token VARCHAR(120),
+                    meta_json TEXT,
+                    loan_id INTEGER,
+                    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            cursor.execute("ALTER TABLE public.loans ADD COLUMN IF NOT EXISTS source_vending_ref VARCHAR(100);")
+            cursor.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_loans_source_vending
+                ON public.loans (source_vending_ref) WHERE source_vending_ref IS NOT NULL;
+            """)
+            # Extend the loans.loan_category CHECK to admit UTILITY_VENDING (idempotent).
+            cursor.execute("""
+                SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
+                WHERE conname = 'loans_loan_category_check'
+                  AND conrelid = (SELECT oid FROM pg_class WHERE relname = 'loans' LIMIT 1);
+            """)
+            row = cursor.fetchone()
+            defn = (row.get("def") if isinstance(row, dict) else row[0]) if row else ""
+            allowed = "('STANDARD','MARKETPLACE_PURCHASE','UTILITY_VENDING')"
+            if not defn:
+                cursor.execute(
+                    "ALTER TABLE public.loans ADD CONSTRAINT loans_loan_category_check "
+                    f"CHECK (loan_category IN {allowed});"
+                )
+            elif "UTILITY_VENDING" not in defn:
+                cursor.execute("ALTER TABLE public.loans DROP CONSTRAINT loans_loan_category_check;")
+                cursor.execute(
+                    "ALTER TABLE public.loans ADD CONSTRAINT loans_loan_category_check "
+                    f"CHECK (loan_category IN {allowed});"
+                )
+            for idx, col in (("idx_bill_payments_member", "member_id"),
+                             ("idx_bill_payments_status", "status"),
+                             ("idx_bill_payments_batch", "batch_reference")):
+                cursor.execute(f"CREATE INDEX IF NOT EXISTS {idx} ON bill_payments ({col});")
+        else:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS bill_payments (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    reference VARCHAR(64) NOT NULL UNIQUE,
+                    batch_reference VARCHAR(64) NULL,
+                    member_id INT NOT NULL,
+                    member_code VARCHAR(64) NULL,
+                    service VARCHAR(20) NOT NULL,
+                    provider VARCHAR(60) NULL,
+                    customer_identifier VARCHAR(80) NULL,
+                    recipient_label VARCHAR(80) NULL,
+                    customer_name VARCHAR(120) NULL,
+                    amount DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+                    status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+                    squad_reference VARCHAR(120) NULL,
+                    merchant_reference VARCHAR(120) NULL,
+                    validation_token VARCHAR(120) NULL,
+                    meta_json TEXT NULL,
+                    loan_id INT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            """)
+            try:
+                cursor.execute("ALTER TABLE loans ADD COLUMN source_vending_ref VARCHAR(100) NULL;")
+            except Exception:
+                pass
+        self.__class__._bill_payments_ready = True
+
+    def get_loan_product_by_code(self, product_code: str) -> Optional[Dict[str, Any]]:
+        """Retrieves a single loan product row (active or not) by its product_code."""
+        code = str(product_code or "").strip().upper()
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT * FROM loan_products WHERE UPPER(product_code) = %s;", (code,))
+            row = cursor.fetchone()
+            if row:
+                row["max_multiplier_of_savings"] = float(row.get("max_multiplier_of_savings") or 0.0)
+                row["max_principal_ceiling"] = float(row.get("max_principal_ceiling") or 0.0)
+                row["admin_cost_fee_percent"] = float(row.get("admin_cost_fee_percent") or 0.0)
+                row["min_membership_months"] = int(row.get("min_membership_months") or 0)
+                row["is_active"] = bool(row.get("is_active"))
+            return row
+        finally:
+            cursor.close()
+            conn.close()
+
+    def get_member_savings_balance(self, member_id: int) -> float:
+        """Returns the member's total savings balance."""
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT total_balance FROM savings_accounts WHERE member_id = %s;", (member_id,))
+            row = cursor.fetchone()
+            return float(row["total_balance"]) if row else 0.0
+        finally:
+            cursor.close()
+            conn.close()
+
+    def _membership_months(self, member_row: Dict[str, Any]) -> int:
+        join_dt = member_row.get("admission_date") or member_row.get("created_at")
+        if not join_dt:
+            return 0
+        if isinstance(join_dt, datetime):
+            join_d = join_dt.date()
+        elif isinstance(join_dt, date):
+            join_d = join_dt
+        else:
+            try:
+                join_d = datetime.strptime(str(join_dt)[:10], "%Y-%m-%d").date()
+            except Exception:
+                return 0
+        today_d = date.today()
+        months = (today_d.year - join_d.year) * 12 + (today_d.month - join_d.month)
+        if today_d.day < join_d.day:
+            months -= 1
+        return max(0, months)
+
+    def get_member_utility_eligibility(self, member_id: int) -> Dict[str, Any]:
+        """
+        Computes the member's live Bill Payments envelope from the DATA_UTILITY_LOAN
+        product: limit = min(max_multiplier_of_savings × savings, max_principal_ceiling)
+        (default 5% of savings capped at ₦50,000). Fully dynamic — re-read every call.
+
+        The cap is a REVOLVING line measured against the member's UNPAID utility
+        debt (sum of outstanding Data/Utility Loan balances), not a monthly bucket.
+        A member may keep buying until cumulative unpaid utility debt reaches the
+        limit; headroom frees up again as those loans are repaid. There is no
+        per-purchase lock-out.
+        """
+        product = self.get_loan_product_by_code("DATA_UTILITY_LOAN")
+        savings = self.get_member_savings_balance(member_id)
+        if not product:
+            return {"status": "disabled", "enabled": False, "member_savings": savings,
+                    "limit": 0.0, "remaining": 0.0, "outstanding_utility_debt": 0.0,
+                    "message": "Data/Utility Loan is not configured. Please contact the cooperative."}
+        if not product.get("is_active"):
+            return {"status": "disabled", "enabled": False, "member_savings": savings,
+                    "limit": 0.0, "remaining": 0.0, "outstanding_utility_debt": 0.0,
+                    "message": "Bill Payments is currently disabled by the cooperative."}
+        multiplier = float(product.get("max_multiplier_of_savings") or 0.0)
+        ceiling = float(product.get("max_principal_ceiling") or 0.0)
+        limit = savings * multiplier if multiplier > 0 else ceiling
+        if ceiling > 0:
+            limit = min(limit, ceiling)
+        limit = round(max(0.0, limit), 2)
+
+        # Membership gate + live outstanding utility debt. Headroom is a revolving
+        # line: remaining = limit − unpaid Data/Utility Loan balances. A purchase
+        # only reduces headroom; it never locks out the next purchase, and headroom
+        # returns as each utility loan is repaid.
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT admission_date, created_at FROM members WHERE id = %s;", (member_id,))
+            member_row = cursor.fetchone() or {}
+            membership_months = self._membership_months(member_row)
+            cursor.execute("""
+                SELECT COALESCE(SUM(outstanding_balance), 0) AS outstanding
+                FROM loans
+                WHERE member_id = %s AND loan_category = 'UTILITY_VENDING'
+                  AND outstanding_balance > 0;
+            """, (member_id,))
+            outstanding = float((cursor.fetchone() or {}).get("outstanding") or 0.0)
+        finally:
+            cursor.close()
+            conn.close()
+
+        remaining = round(max(0.0, limit - outstanding), 2)
+        min_mem = int(product.get("min_membership_months") or 0)
+        eligible = membership_months >= min_mem
+        return {
+            "status": "success",
+            "enabled": True,
+            "member_savings": round(savings, 2),
+            "limit": limit,
+            "remaining": remaining,
+            "outstanding_utility_debt": round(outstanding, 2),
+            "max_multiplier_of_savings": multiplier,
+            "max_principal_ceiling": ceiling,
+            "min_membership_months": min_mem,
+            "membership_months": membership_months,
+            "eligible": eligible,
+            "product_name": product.get("product_name"),
+            "message": "" if eligible else f"Bill Payments requires at least {min_mem} month(s) of membership.",
+        }
+
+    def create_active_utility_loan(self, member_id: int, amount: float, ref: str,
+                                   source_vending_ref: Optional[str] = None,
+                                   narration: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Books an immediately-ACTIVE 'Data/Utility Loan' for a vending purchase.
+        No approval pipeline: status=ACTIVE, 100%, one bullet installment due the
+        next cycle. Idempotent on `source_vending_ref` (one loan per vend/batch).
+        """
+        amount_dec = Decimal(str(amount))
+        if amount_dec <= 0:
+            raise ValueError("Utility loan amount must be greater than zero.")
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            self._ensure_bill_payments_readiness(cursor)
+            conn.commit()
+            cursor.execute("SELECT * FROM loan_products WHERE UPPER(product_code) = %s;", ("DATA_UTILITY_LOAN",))
+            product = cursor.fetchone()
+            if not product:
+                raise ValueError("The Data/Utility Loan product is not configured. Enable it in the Loans settings desk.")
+            if source_vending_ref:
+                cursor.execute("SELECT id, loan_reference FROM loans WHERE source_vending_ref = %s;", (source_vending_ref,))
+                existing = cursor.fetchone()
+                if existing:
+                    return {"status": "success", "id": existing["id"],
+                            "loan_reference": existing["loan_reference"], "deduplicated": True, "mutated": 0}
+            profit_pct = Decimal(str(product.get("admin_cost_fee_percent") or 0)) / Decimal("100")
+            admin_fee = round(amount_dec * profit_pct, 2)
+            total_payable = amount_dec + admin_fee
+            anchor = date.today()
+            m_idx = anchor.month + 1
+            y_off = (m_idx - 1) // 12
+            month_val = ((m_idx - 1) % 12) + 1
+            year_val = anchor.year + y_off
+            due_d = date(year_val, month_val, min(anchor.day, 28))
+            loan_ref = f"L-WMC-{anchor.year}-{secrets.token_hex(4).upper()}"
+            purpose = narration or f"Data/Utility pay-later purchase ({ref})"
+            cursor.execute("""
+                INSERT INTO loans (
+                    loan_reference, member_id, product_id, principal_amount,
+                    admin_cost_fee, total_amount_payable, tenure_months,
+                    monthly_installment, total_paid, outstanding_balance,
+                    status, approval_level_percent, current_approval_stage,
+                    purpose_narration, application_date, approval_date,
+                    disbursement_date, next_due_date, maturity_date,
+                    loan_category, source_vending_ref
+                ) VALUES (
+                    %s, %s, %s, %s,
+                    %s, %s, 1,
+                    %s, 0.00, %s,
+                    'ACTIVE', 100, 'AUTO',
+                    %s, CURRENT_DATE, CURRENT_DATE,
+                    CURRENT_DATE, %s, %s,
+                    'UTILITY_VENDING', %s
+                );
+            """, (loan_ref, member_id, product.get("id"), amount_dec, admin_fee, total_payable,
+                  total_payable, total_payable, purpose, due_d, due_d, source_vending_ref))
+            cursor.execute("SELECT id FROM loans WHERE loan_reference = %s;", (loan_ref,))
+            row = cursor.fetchone()
+            loan_id = row["id"] if isinstance(row, dict) else row[0]
+            loan_doc = {"id": loan_id, "tenure_months": 1, "total_amount_payable": total_payable,
+                        "principal_amount": amount_dec, "admin_cost_fee": admin_fee}
+            self._generate_loan_repayment_schedule(cursor, loan_doc, anchor)
+            conn.commit()
+            return {"status": "success", "id": loan_id, "loan_reference": loan_ref,
+                    "principal_amount": float(amount_dec), "total_amount_payable": float(total_payable),
+                    "due_date": str(due_d), "mutated": 1}
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            cursor.close()
+            conn.close()
+
+    def create_bill_payment(self, reference: str, member_id: int, service: str,
+                            provider: Optional[str] = None, customer_identifier: Optional[str] = None,
+                            recipient_label: Optional[str] = None, customer_name: Optional[str] = None,
+                            amount: float = 0.0, status: str = "PENDING",
+                            batch_reference: Optional[str] = None, merchant_reference: Optional[str] = None,
+                            validation_token: Optional[str] = None, squad_reference: Optional[str] = None,
+                            meta_json: Optional[str] = None, member_code: Optional[str] = None) -> Dict[str, Any]:
+        """Idempotently records a bill_payment row (keyed on `reference`)."""
+        ref = str(reference or "").strip()
+        if not ref:
+            raise ValueError("A bill payment reference is required.")
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            self._ensure_bill_payments_readiness(cursor)
+            conn.commit()
+            cursor.execute("SELECT id, status FROM bill_payments WHERE reference = %s;", (ref,))
+            existing = cursor.fetchone()
+            if existing:
+                return {"status": "EXISTS", "reference": ref, "id": existing["id"],
+                        "payment_status": existing["status"], "mutated": 0}
+            cursor.execute("""
+                INSERT INTO bill_payments
+                    (reference, batch_reference, member_id, member_code, service, provider,
+                     customer_identifier, recipient_label, customer_name, amount, status,
+                     squad_reference, merchant_reference, validation_token, meta_json, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP);
+            """, (ref, batch_reference, member_id, member_code, str(service).upper(), provider,
+                  customer_identifier, recipient_label, customer_name, Decimal(str(amount)), str(status).upper(),
+                  squad_reference, merchant_reference, validation_token, meta_json))
+            conn.commit()
+            return {"status": "SUCCESS", "reference": ref, "mutated": 1}
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            cursor.close()
+            conn.close()
+
+    def finalize_bill_payment(self, reference: str, status: str, squad_reference: Optional[str] = None,
+                              merchant_reference: Optional[str] = None, meta_json: Optional[str] = None,
+                              loan_id: Optional[int] = None) -> Dict[str, Any]:
+        """Updates a bill_payment row to its final status and links its loan."""
+        ref = str(reference or "").strip()
+        if not ref:
+            raise ValueError("A bill payment reference is required.")
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            self._ensure_bill_payments_readiness(cursor)
+            cursor.execute("""
+                UPDATE bill_payments
+                SET status = %s,
+                    squad_reference = COALESCE(%s, squad_reference),
+                    merchant_reference = COALESCE(%s, merchant_reference),
+                    meta_json = COALESCE(%s, meta_json),
+                    loan_id = COALESCE(%s, loan_id),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE reference = %s;
+            """, (str(status).upper(), squad_reference, merchant_reference, meta_json, loan_id, ref))
+            mutated = cursor.rowcount
+            conn.commit()
+            return {"status": "SUCCESS", "reference": ref, "mutated": mutated}
+        finally:
+            cursor.close()
+            conn.close()
+
+    def list_member_bill_payments(self, member_id: int, limit: int = 200) -> List[Dict[str, Any]]:
+        """Returns a member's own utility purchase history."""
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            cursor.execute("""
+                SELECT id, reference, batch_reference, service, provider, customer_identifier,
+                       recipient_label, customer_name, amount, status, squad_reference,
+                       merchant_reference, meta_json, loan_id, created_at
+                FROM bill_payments
+                WHERE member_id = %s
+                ORDER BY id DESC LIMIT %s;
+            """, (member_id, int(limit)))
+            rows = cursor.fetchall()
+            for r in rows:
+                r["amount"] = float(r.get("amount") or 0.0)
+                if r.get("created_at"):
+                    r["created_at"] = str(r["created_at"])
+            return rows
+        finally:
+            cursor.close()
+            conn.close()
+
+    def list_all_bill_payments(self, service: Optional[str] = None, status: Optional[str] = None,
+                               member_query: Optional[str] = None, date_from: Optional[str] = None,
+                               date_to: Optional[str] = None, page: int = 1, per_page: int = 50) -> Dict[str, Any]:
+        """Executive monitoring: paginated, filterable list of every utility purchase."""
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            clauses = ["1=1"]
+            params: List[Any] = []
+            if service:
+                clauses.append("bp.service = %s")
+                params.append(str(service).upper())
+            if status:
+                clauses.append("bp.status = %s")
+                params.append(str(status).upper())
+            if member_query:
+                like = f"%{member_query}%"
+                clauses.append("(m.first_name LIKE %s OR m.last_name LIKE %s OR m.member_code LIKE %s OR CONCAT(m.first_name,' ',m.last_name) LIKE %s)")
+                params.extend([like, like, like, like])
+            if date_from:
+                clauses.append("bp.created_at >= %s")
+                params.append(date_from)
+            if date_to:
+                clauses.append("bp.created_at <= %s")
+                params.append(date_to)
+            where = " AND ".join(clauses)
+            cursor.execute(f"SELECT COUNT(*) AS total FROM bill_payments bp LEFT JOIN members m ON bp.member_id = m.id WHERE {where};", tuple(params))
+            total = int((cursor.fetchone() or {}).get("total") or 0)
+            offset = max(0, (int(page) - 1) * int(per_page))
+            cursor.execute(f"""
+                SELECT bp.id, bp.reference, bp.batch_reference, bp.member_id, bp.member_code,
+                       CONCAT(COALESCE(m.first_name,''), ' ', COALESCE(m.last_name,'')) AS member_name,
+                       bp.service, bp.provider, bp.customer_identifier, bp.recipient_label,
+                       bp.customer_name, bp.amount, bp.status, bp.squad_reference,
+                       bp.merchant_reference, bp.loan_id, l.loan_reference, bp.created_at
+                FROM bill_payments bp
+                LEFT JOIN members m ON bp.member_id = m.id
+                LEFT JOIN loans l ON bp.loan_id = l.id
+                WHERE {where}
+                ORDER BY bp.id DESC LIMIT %s OFFSET %s;
+            """, tuple(params + [int(per_page), offset]))
+            rows = cursor.fetchall()
+            for r in rows:
+                r["amount"] = float(r.get("amount") or 0.0)
+                if r.get("created_at"):
+                    r["created_at"] = str(r["created_at"])
+            return {"status": "success", "total": total, "page": int(page),
+                    "per_page": int(per_page), "data": rows}
+        finally:
+            cursor.close()
+            conn.close()
+
+    def get_vending_summary(self, date_from: Optional[str] = None, date_to: Optional[str] = None) -> Dict[str, Any]:
+        """Executive summary: period totals, spend by service, utility-loan exposure."""
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            clauses = ["status = 'SUCCESS'"]
+            params: List[Any] = []
+            if date_from:
+                clauses.append("created_at >= %s")
+                params.append(date_from)
+            if date_to:
+                clauses.append("created_at <= %s")
+                params.append(date_to)
+            where = " AND ".join(clauses)
+            cursor.execute(f"SELECT COUNT(*) AS cnt, COALESCE(SUM(amount),0) AS total FROM bill_payments WHERE {where};", tuple(params))
+            overall = cursor.fetchone() or {}
+            cursor.execute(f"SELECT service, COUNT(*) AS cnt, COALESCE(SUM(amount),0) AS total FROM bill_payments WHERE {where} GROUP BY service ORDER BY total DESC;", tuple(params))
+            by_service = cursor.fetchall()
+            for s in by_service:
+                s["total"] = float(s.get("total") or 0.0)
+                s["cnt"] = int(s.get("cnt") or 0)
+            cursor.execute("""
+                SELECT COUNT(*) AS cnt, COALESCE(SUM(outstanding_balance),0) AS exposure
+                FROM loans WHERE loan_category = 'UTILITY_VENDING' AND status = 'ACTIVE';
+            """)
+            exposure_row = cursor.fetchone() or {}
+            return {
+                "status": "success",
+                "period_count": int(overall.get("cnt") or 0),
+                "period_total": float(overall.get("total") or 0.0),
+                "by_service": by_service,
+                "loan_count": int(exposure_row.get("cnt") or 0),
+                "outstanding_exposure": float(exposure_row.get("exposure") or 0.0),
+            }
+        finally:
+            cursor.close()
+            conn.close()
+
+    def link_bill_payments_batch(self, batch_reference: str, loan_id: int, status: Optional[str] = None) -> Dict[str, Any]:
+        """Links every bill_payment row in a bulk batch to the batch's aggregated loan."""
+        ref = str(batch_reference or "").strip()
+        if not ref:
+            raise ValueError("A batch reference is required.")
+        conn = self.get_connection()
+        cursor = conn.cursor(dictionary=True)
+        try:
+            self._ensure_bill_payments_readiness(cursor)
+            if status:
+                cursor.execute("""
+                    UPDATE bill_payments
+                    SET loan_id = %s, status = %s, updated_at = CURRENT_TIMESTAMP
+                    WHERE batch_reference = %s;
+                """, (loan_id, str(status).upper(), ref))
+            else:
+                cursor.execute("""
+                    UPDATE bill_payments
+                    SET loan_id = %s, updated_at = CURRENT_TIMESTAMP
+                    WHERE batch_reference = %s;
+                """, (loan_id, ref))
+            mutated = cursor.rowcount
+            conn.commit()
+            return {"status": "SUCCESS", "batch_reference": ref, "mutated": mutated}
+        finally:
+            cursor.close()
+            conn.close()
+
     def get_active_guarantor_candidates(self, exclude_member_id: int = None) -> List[Dict[str, Any]]:
         """Returns list of active members eligible to act as loan guarantors (savings hidden for privacy)."""
         conn = self.get_connection()
@@ -11259,6 +11760,7 @@ class WealthbridgeDB:
             conn.close()
 
     _remittance_gl_ready = False
+    _bill_payments_ready = False
 
     def ensure_remittance_gl_readiness(self, cursor=None) -> None:
         """

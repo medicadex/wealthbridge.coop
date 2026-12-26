@@ -693,3 +693,274 @@ class SquadService:
             return resp.json() if resp.content else {"status": resp.status_code, "success": resp.ok}
         except Exception as e:
             return {"status": 500, "success": False, "message": str(e)}
+
+    # =========================================================================
+    # BILLS & UTILITIES VENDING SUITE (Airtime, Data, Electricity, Cable TV)
+    # --------------------------------------------------------------------------
+    # Squad debits the cooperative merchant wallet and delivers value instantly
+    # to the beneficiary. Amounts are submitted in KOBO and normalised to NAIRA
+    # on the way out. Read endpoints (catalogues, lookups) degrade gracefully to
+    # sandbox simulations so the platform stays testable; purchase endpoints do
+    # the same ONLY in non-live mode, tagged `simulated: True`, and never fake a
+    # success with production credentials.
+    # =========================================================================
+
+    NETWORKS = ("MTN", "AIRTEL", "GLO", "9MOBILE")
+
+    @classmethod
+    def _squad_http(cls, method: str, path: str, params: Optional[Dict[str, Any]] = None,
+                    body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Thin transport helper returning a normalised {ok, http_status, body} envelope."""
+        url = f"{SQUAD_BASE_URL}{path}"
+        try:
+            if method.upper() == "GET":
+                resp = requests.get(url, params=params, headers=_get_headers(), timeout=TIMEOUT)
+            else:
+                resp = requests.post(url, json=body or {}, headers=_get_headers(), timeout=TIMEOUT)
+            try:
+                payload = resp.json()
+            except Exception:
+                payload = {}
+            return {"ok": resp.ok, "http_status": resp.status_code, "body": payload}
+        except Exception as e:
+            return {"ok": False, "http_status": 0, "body": {}, "error": str(e)}
+
+    @staticmethod
+    def _to_kobo(amount: Any) -> int:
+        return int(round(float(amount or 0) * 100))
+
+    @staticmethod
+    def _normalise_network(network: str) -> str:
+        n = str(network or "").strip().upper().replace(" ", "")
+        mapping = {"9MOBILE": "9MOBILE", "ETISALAT": "9MOBILE", "AIRTEL": "AIRTEL",
+                   "MTN": "MTN", "GLO": "GLO"}
+        return mapping.get(n, n)
+
+    @classmethod
+    def _fallback_data_bundles(cls, network: str) -> List[Dict[str, Any]]:
+        net = cls._normalise_network(network)
+        common = [
+            {"bundle_code": f"{net}_500MB_1D", "name": "500MB — 1 Day", "amount": 150.0, "validity": "1 day"},
+            {"bundle_code": f"{net}_1GB_1D", "name": "1GB — 1 Day", "amount": 300.0, "validity": "1 day"},
+            {"bundle_code": f"{net}_1.5GB_30D", "name": "1.5GB — 30 Days", "amount": 1000.0, "validity": "30 days"},
+            {"bundle_code": f"{net}_3GB_30D", "name": "3GB — 30 Days", "amount": 1500.0, "validity": "30 days"},
+            {"bundle_code": f"{net}_6GB_30D", "name": "6GB — 30 Days", "amount": 2500.0, "validity": "30 days"},
+            {"bundle_code": f"{net}_10GB_30D", "name": "10GB — 30 Days", "amount": 4000.0, "validity": "30 days"},
+        ]
+        return common
+
+    @classmethod
+    def list_data_bundles(cls, network: str) -> Dict[str, Any]:
+        """GET /vending/data-bundles?network=MTN — data bundle catalogue."""
+        net = cls._normalise_network(network)
+        res = cls._squad_http("GET", "/vending/data-bundles", params={"network": net})
+        body = res.get("body") or {}
+        if res.get("ok") and (body.get("success") or str(body.get("status")) in ("200", "success")):
+            return {"status": "success", "network": net, "data": body.get("data") or [], "source": "GTSQUAD_LIVE"}
+        return {"status": "success", "network": net, "data": cls._fallback_data_bundles(net),
+                "source": "GTSQUAD_SANDBOX_SIMULATOR",
+                "note": "Live data catalogue activates with production credentials."}
+
+    @classmethod
+    def list_electricity_providers(cls) -> Dict[str, Any]:
+        """GET /vending/utilities/electricity/service-providers — electricity discos."""
+        res = cls._squad_http("GET", "/vending/utilities/electricity/service-providers")
+        body = res.get("body") or {}
+        if res.get("ok") and (body.get("success") or str(body.get("status")) in ("200", "success")):
+            data = body.get("data") or []
+            return {"status": "success", "data": data, "source": "GTSQUAD_LIVE"}
+        fallback = [
+            {"name": "Ikeja Electric", "provider": "IKEDC", "code": "ikeja-electric"},
+            {"name": "Eko Electricity", "provider": "EKEDC", "code": "eko-electric"},
+            {"name": "Abuja Electricity (AEDC)", "provider": "AEDC", "code": "abuja-electric"},
+            {"name": "Port Harcourt Electric", "provider": "PHED", "code": "portharcourt-electric"},
+            {"name": "Kano Electricity (KEDCO)", "provider": "KEDCO", "code": "kano-electric"},
+            {"name": "Kaduna Electricity (KAEDCO)", "provider": "KAEDCO", "code": "kaduna-electric"},
+            {"name": "Enugu Electricity (EEDC)", "provider": "EEDC", "code": "enugu-electric"},
+            {"name": "Jos Electricity (JED)", "provider": "JED", "code": "jos-electric"},
+            {"name": "Benin Electricity (BEDC)", "provider": "BEDC", "code": "benin-electric"},
+            {"name": "Ibadan Electricity (IBEDC)", "provider": "IBEDC", "code": "ibadan-electric"},
+            {"name": "Yola Electricity (YEDC)", "provider": "YEDC", "code": "yola-electric"},
+            {"name": "Aba Power", "provider": "ABA", "code": "aba-electric"},
+        ]
+        return {"status": "success", "data": fallback, "source": "GTSQUAD_SANDBOX_SIMULATOR"}
+
+    @classmethod
+    def list_bill_products(cls, service: str, provider: str) -> Dict[str, Any]:
+        """GET /vending/bills/products?service=&provider= — cable bouquets / electricity plans."""
+        svc = str(service or "").strip().lower()
+        res = cls._squad_http("GET", "/vending/bills/products", params={"service": svc, "provider": provider})
+        body = res.get("body") or {}
+        if res.get("ok") and (body.get("success") or str(body.get("status")) in ("200", "success")):
+            return {"status": "success", "data": body.get("data") or [], "source": "GTSQUAD_LIVE"}
+        fallback: List[Dict[str, Any]] = []
+        if svc in ("cabletv", "cable", "tv"):
+            p = str(provider or "").strip().upper()
+            if p == "GOTV":
+                fallback = [
+                    {"product_code": "GOTV_SMALLIE", "name": "GOtv Smallie", "amount": 1575.0},
+                    {"product_code": "GOTV_JINJA", "name": "GOtv Jinja", "amount": 3900.0},
+                    {"product_code": "GOTV_Jolli", "name": "GOtv Jolli", "amount": 5800.0},
+                    {"product_code": "GOTV_MAX", "name": "GOtv Max", "amount": 8500.0},
+                ]
+            elif p == "STARTIMES":
+                fallback = [
+                    {"product_code": "STARTIMES_BASIC", "name": "Startimes Basic", "amount": 2100.0},
+                    {"product_code": "STARTIMES_SMART", "name": "Startimes Smart", "amount": 2900.0},
+                    {"product_code": "STARTIMES_CLASSIC", "name": "Startimes Classic", "amount": 4000.0},
+                    {"product_code": "STARTIMES_SUPER", "name": "Startimes Super", "amount": 9000.0},
+                ]
+            else:  # default DSTV
+                fallback = [
+                    {"product_code": "DSTV_PADI", "name": "DStv Padi", "amount": 4400.0},
+                    {"product_code": "DSTV_YANGA", "name": "DStv Yanga", "amount": 6000.0},
+                    {"product_code": "DSTV_CONFAM", "name": "DStv Confam", "amount": 11000.0},
+                    {"product_code": "DSTV_COMPACT", "name": "DStv Compact", "amount": 19000.0},
+                    {"product_code": "DSTV_PREMIUM", "name": "DStv Premium", "amount": 44500.0},
+                ]
+        return {"status": "success", "data": fallback, "source": "GTSQUAD_SANDBOX_SIMULATOR"}
+
+    @classmethod
+    def lookup_bill_customer(cls, service_path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        POST /vending/bills/lookup/{cabletv|electricity|betting} — validates a
+        customer/meter/smartcard and returns the account holder name plus a
+        single-use `validation_token` required to complete the purchase.
+        """
+        svc = str(service_path or "").strip().strip("/")
+        res = cls._squad_http("POST", f"/vending/bills/lookup/{svc}", body=payload)
+        body = res.get("body") or {}
+        if res.get("ok") and (body.get("success") or str(body.get("status")) in ("200", "success")):
+            data = body.get("data") or {}
+            return {"status": "success", "data": data, "source": "GTSQUAD_LIVE"}
+        if not cls.is_live_mode():
+            ident = str(payload.get("customer_identifier") or payload.get("phone_number") or "").strip()
+            return {
+                "status": "success",
+                "simulated": True,
+                "data": {
+                    "customer_name": f"COOPERATOR BENEFICIARY ({ident[-4:] if ident else '0000'})",
+                    "customer_identifier": ident,
+                    "validation_token": f"SBX-{int(time.time() * 1000)}",
+                    "minimum_vend": 500.0 if svc == "electricity" else None,
+                },
+                "source": "GTSQUAD_SANDBOX_SIMULATOR",
+            }
+        return {"status": "error", "message": body.get("message") or "Customer lookup failed.",
+                "http_status": res.get("http_status")}
+
+    @classmethod
+    def vend_bill(cls, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        POST /vending/bills/vend — completes a cable/electricity purchase using
+        the single-use `validation_token`. A 202/PENDING response must be polled
+        via get_vending_transaction(merchant_reference) — never re-vended.
+        """
+        res = cls._squad_http("POST", "/vending/bills/vend", body=payload)
+        body = res.get("body") or {}
+        if res.get("ok") and (body.get("success") or str(body.get("status")) in ("200", "success")):
+            return {"status": "success", "data": body.get("data") or body, "source": "GTSQUAD_LIVE"}
+        if not cls.is_live_mode():
+            ref = str(payload.get("merchant_reference") or f"SBX-VEND-{int(time.time()*1000)}")
+            return {
+                "status": "success", "simulated": True,
+                "data": {
+                    "merchant_reference": ref,
+                    "transaction_status": "SUCCESS",
+                    "receipt_number": ref,
+                    "units": "0.0",
+                    "token": f"1234-5678-9012-3456-{ident_tail(payload)}",
+                },
+                "source": "GTSQUAD_SANDBOX_SIMULATOR",
+            }
+        return {"status": "error", "message": body.get("message") or "Bill vending failed.",
+                "http_status": res.get("http_status")}
+
+    @classmethod
+    def purchase_airtime(cls, network: str, phone: str, amount_naira: Any, ref: str) -> Dict[str, Any]:
+        """POST /vending/purchase/airtime — vends airtime to `phone` (may be a third party)."""
+        net = cls._normalise_network(network)
+        body = {
+            "amount": cls._to_kobo(amount_naira),
+            "phone_number": str(phone).strip(),
+            "network": net,
+            "merchant_reference": ref,
+        }
+        res = cls._squad_http("POST", "/vending/purchase/airtime", body=body)
+        rbody = res.get("body") or {}
+        if res.get("ok") and (rbody.get("success") or str(rbody.get("status")) in ("200", "success")):
+            return {"status": "success", "data": rbody.get("data") or rbody, "source": "GTSQUAD_LIVE"}
+        if not cls.is_live_mode():
+            return {"status": "success", "simulated": True,
+                    "data": {"merchant_reference": ref, "transaction_status": "SUCCESS",
+                             "amount": float(amount_naira or 0), "phone_number": body["phone_number"]},
+                    "source": "GTSQUAD_SANDBOX_SIMULATOR"}
+        return {"status": "error", "message": rbody.get("message") or "Airtime purchase failed.",
+                "http_status": res.get("http_status")}
+
+    @classmethod
+    def purchase_data(cls, network: str, phone: str, bundle_code: str, ref: str) -> Dict[str, Any]:
+        """POST /vending/purchase/data — vends a data bundle to `phone` (may be a third party)."""
+        net = cls._normalise_network(network)
+        body = {
+            "phone_number": str(phone).strip(),
+            "network": net,
+            "bundle_code": str(bundle_code).strip(),
+            "merchant_reference": ref,
+        }
+        res = cls._squad_http("POST", "/vending/purchase/data", body=body)
+        rbody = res.get("body") or {}
+        if res.get("ok") and (rbody.get("success") or str(rbody.get("status")) in ("200", "success")):
+            return {"status": "success", "data": rbody.get("data") or rbody, "source": "GTSQUAD_LIVE"}
+        if not cls.is_live_mode():
+            return {"status": "success", "simulated": True,
+                    "data": {"merchant_reference": ref, "transaction_status": "SUCCESS",
+                             "bundle_code": body["bundle_code"], "phone_number": body["phone_number"]},
+                    "source": "GTSQUAD_SANDBOX_SIMULATOR"}
+        return {"status": "error", "message": rbody.get("message") or "Data purchase failed.",
+                "http_status": res.get("http_status")}
+
+    @classmethod
+    def get_vending_transaction(cls, merchant_reference: str) -> Dict[str, Any]:
+        """GET /vending/transactions/{merchant_reference} — poll a PENDING/202 vend to finality."""
+        ref = str(merchant_reference or "").strip()
+        res = cls._squad_http("GET", f"/vending/transactions/{ref}")
+        body = res.get("body") or {}
+        if res.get("ok") and (body.get("success") or str(body.get("status")) in ("200", "success")):
+            return {"status": "success", "data": body.get("data") or body, "source": "GTSQUAD_LIVE"}
+        return {"status": "error", "message": body.get("message") or "Could not retrieve vending transaction.",
+                "http_status": res.get("http_status")}
+
+    @classmethod
+    def get_vending_history(cls, page: int = 1, per_page: int = 20, action: str = "debit") -> Dict[str, Any]:
+        """GET /vending/transactions?page=&perPage=&action= — vendor-side vending history."""
+        res = cls._squad_http("GET", "/vending/transactions",
+                              params={"page": page, "perPage": per_page, "action": action})
+        body = res.get("body") or {}
+        if res.get("ok") and (body.get("success") or str(body.get("status")) in ("200", "success")):
+            return {"status": "success", "data": body.get("data") or [], "source": "GTSQUAD_LIVE"}
+        return {"status": "success", "data": [], "source": "GTSQUAD_SANDBOX_SIMULATOR"}
+
+    @classmethod
+    def get_merchant_balance(cls) -> Dict[str, Any]:
+        """GET /merchant/balance — cooperative Squad wallet balance (returned in KOBO)."""
+        res = cls._squad_http("GET", "/merchant/balance")
+        body = res.get("body") or {}
+        if res.get("ok") and (body.get("success") or str(body.get("status")) in ("200", "success")):
+            data = body.get("data") or {}
+            raw = data.get("balance") if isinstance(data, dict) else data
+            kobo = float(raw or 0)
+            return {"status": "success", "balance_kobo": kobo, "balance_naira": round(kobo / 100.0, 2),
+                    "currency": "NGN", "source": "GTSQUAD_LIVE"}
+        return {"status": "error", "message": body.get("message") or "Could not retrieve Squad merchant balance.",
+                "http_status": res.get("http_status")}
+
+    @classmethod
+    def lookup_payout_account(cls, bank_code: str, account_number: str) -> Dict[str, Any]:
+        """Thin alias of resolve_account_number for the KYC / bank-desk flow."""
+        return cls.resolve_account_number(account_number=account_number, bank_code=bank_code)
+
+
+def ident_tail(payload: Dict[str, Any]) -> str:
+    ident = str(payload.get("customer_identifier") or payload.get("phone_number") or "").strip()
+    return ident[-4:] if ident else "0000"

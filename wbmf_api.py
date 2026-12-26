@@ -1196,6 +1196,38 @@ class SquadDirectUssdRequest(BaseModel):
     customer_email: str
     transaction_reference: Optional[str] = None
 
+# ── Bill Payments / Utilities vending ────────────────────────────────────────
+class VendingLookupRequest(BaseModel):
+    service: str = Field(..., description="AIRTIME | DATA | ELECTRICITY | CABLE")
+    provider: Optional[str] = Field(default=None, description="Disco (electricity) or cable provider code")
+    customer_identifier: str = Field(..., description="Meter / smartcard / phone number")
+    meter_type: Optional[str] = Field(default=None, description="prepaid | postpaid (electricity only)")
+
+class VendingPurchaseRequest(BaseModel):
+    service: str = Field(..., description="AIRTIME | DATA | ELECTRICITY | CABLE")
+    provider: Optional[str] = Field(default=None, description="Disco (electricity) or cable provider code")
+    network: Optional[str] = Field(default=None, description="MTN | AIRTEL | GLO | 9MOBILE (airtime/data)")
+    customer_identifier: str = Field(..., description="Recipient phone / meter / smartcard (may be a third party)")
+    recipient_label: Optional[str] = Field(default=None, description="Optional friendly label, e.g. 'My MTN line'")
+    bundle_code: Optional[str] = Field(default=None, description="Data bundle code (data only)")
+    product_code: Optional[str] = Field(default=None, description="Bouquet/product code (cable only)")
+    meter_type: Optional[str] = Field(default=None, description="prepaid | postpaid (electricity only)")
+    amount: Optional[float] = Field(default=None, description="Amount in Naira (airtime/electricity; data/cable priced by code)")
+    reference: Optional[str] = Field(default=None, description="Client idempotency reference")
+
+class VendingBulkItem(BaseModel):
+    customer_identifier: str = Field(..., description="Recipient phone / meter / smartcard")
+    recipient_label: Optional[str] = Field(default=None, description="Optional friendly label")
+    amount: Optional[float] = Field(default=None, description="Amount in Naira (airtime) — or derived from bundle_code")
+    bundle_code: Optional[str] = Field(default=None, description="Data bundle code (data only)")
+
+class VendingBulkRequest(BaseModel):
+    service: str = Field(..., description="AIRTIME | DATA")
+    network: Optional[str] = Field(default=None, description="MTN | AIRTEL | GLO | 9MOBILE")
+    provider: Optional[str] = Field(default=None, description="Reserved for extension")
+    items: List[VendingBulkItem] = Field(..., description="One entry per recipient")
+    reference: Optional[str] = Field(default=None, description="Client idempotency reference for the batch")
+
 class DistributePaymentRequest(BaseModel):
     amount: float = Field(..., gt=0, description="Amount in Naira to distribute")
     payment_method: Optional[str] = Field(default="POLARIS_BANK_TRANSFER", description="Payment channel")
@@ -3133,6 +3165,352 @@ def resolve_squad_account(
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# -----------------------------------------------------------------------------
+# BILL PAYMENTS (UTILITIES) — VENDING + PAY-LATER ("DATA_UTILITY_LOAN")
+# -----------------------------------------------------------------------------
+_VENDING_SERVICES = {"AIRTIME", "DATA", "ELECTRICITY", "CABLE"}
+_VENDING_REF_PREFIX = {"AIRTIME": "WB-BP-AIR", "DATA": "WB-BP-DAT",
+                       "ELECTRICITY": "WB-BP-ELE", "CABLE": "WB-BP-CAB"}
+
+
+def _vending_reference(service: str) -> str:
+    prefix = _VENDING_REF_PREFIX.get(str(service or "").upper(), "WB-BP")
+    return f"{prefix}-{datetime.now().year}-{secrets.token_hex(4).upper()}"
+
+
+def _vending_status(data: Any) -> str:
+    """Normalises a Squad vending payload to SUCCESS | FAILED | PENDING."""
+    if not isinstance(data, dict):
+        return "PENDING"
+    s = str(data.get("transaction_status") or data.get("status") or "").upper()
+    if "SUCCESS" in s:
+        return "SUCCESS"
+    if "FAIL" in s or "REVERS" in s or "DECLIN" in s:
+        return "FAILED"
+    return "PENDING"
+
+
+def _vending_poll_final(merchant_reference: str, attempts: int = 5, delay: float = 2.0) -> Dict[str, Any]:
+    """Polls a PENDING/202 vend to finality. Never re-vends."""
+    last: Dict[str, Any] = {}
+    for _ in range(max(1, attempts)):
+        res = SquadService.get_vending_transaction(merchant_reference)
+        if res.get("status") != "success":
+            break
+        last = res
+        if _vending_status(res.get("data")) != "PENDING":
+            return res
+        time.sleep(delay)
+    return last
+
+
+def _resolve_data_bundle_amount(network: Optional[str], bundle_code: Optional[str]) -> float:
+    """Looks up a data bundle's price from Squad's catalogue."""
+    try:
+        bundles = SquadService.list_data_bundles(network or "").get("data") or []
+        for b in bundles:
+            code = str(b.get("bundle_code") or b.get("code") or b.get("id") or "")
+            if code == str(bundle_code):
+                return float(b.get("amount") or b.get("price") or 0)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _vending_execute_line(service: str, line: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Executes Squad vending for ONE line. Returns
+    {status: SUCCESS|PENDING|FAILED|ERROR, data, merchant_reference, customer_name}.
+    Electricity/Cable perform a lookup first to obtain the single-use validation_token.
+    """
+    service = str(service or "").upper()
+    ref = line.get("ref")
+    cust = str(line.get("customer_identifier") or "").strip()
+    customer_name = None
+    try:
+        if service == "AIRTIME":
+            res = SquadService.purchase_airtime(line.get("network"), cust, line.get("amount"), ref)
+        elif service == "DATA":
+            res = SquadService.purchase_data(line.get("network"), cust, line.get("bundle_code"), ref)
+        else:
+            svc_path = "electricity" if service == "ELECTRICITY" else "cabletv"
+            look_body = {"provider": line.get("provider"), "customer_identifier": cust}
+            if service == "ELECTRICITY":
+                look_body["meter_type"] = line.get("meter_type") or "prepaid"
+            look = SquadService.lookup_bill_customer(svc_path, look_body)
+            if look.get("status") != "success":
+                return {"status": "ERROR", "message": look.get("message") or "Customer lookup failed.", "data": {}}
+            ldata = look.get("data") or {}
+            customer_name = ldata.get("customer_name")
+            vend_body = {
+                "validation_token": ldata.get("validation_token"),
+                "merchant_reference": ref,
+                "customer_identifier": cust,
+                "provider": line.get("provider"),
+            }
+            if service == "ELECTRICITY":
+                vend_body["meter_type"] = line.get("meter_type") or "prepaid"
+                vend_body["amount"] = int(round(float(line.get("amount") or 0) * 100))
+            else:
+                vend_body["product_code"] = line.get("product_code")
+            res = SquadService.vend_bill(vend_body)
+
+        if res.get("status") != "success":
+            return {"status": "ERROR", "message": res.get("message") or "Vending failed.", "data": {}}
+        data = res.get("data") or {}
+        st = _vending_status(data)
+        merchant_ref = str(data.get("merchant_reference") or ref)
+        if st == "PENDING":
+            polled = _vending_poll_final(merchant_ref)
+            if polled.get("status") == "success":
+                data = polled.get("data") or data
+                st = _vending_status(data)
+        if st == "SUCCESS":
+            return {"status": "SUCCESS", "data": data, "merchant_reference": merchant_ref, "customer_name": customer_name}
+        if st == "PENDING":
+            return {"status": "PENDING", "data": data, "merchant_reference": merchant_ref, "customer_name": customer_name}
+        return {"status": "FAILED", "message": data.get("message") or "Vending failed.", "data": data}
+    except Exception as e:
+        return {"status": "ERROR", "message": str(e)[:200], "data": {}}
+
+
+@app.get("/api/vending/data-bundles")
+def vending_data_bundles(network: str = Query(..., description="MTN | AIRTEL | GLO | 9MOBILE"),
+                         user: Dict[str, Any] = Depends(get_current_user)):
+    """Data bundle catalogue for a given network."""
+    return SquadService.list_data_bundles(network)
+
+
+@app.get("/api/vending/electricity-providers")
+def vending_electricity_providers(user: Dict[str, Any] = Depends(get_current_user)):
+    """List of electricity distribution companies (discos)."""
+    return SquadService.list_electricity_providers()
+
+
+@app.get("/api/vending/products")
+def vending_products(service: str = Query(..., description="cabletv | electricity"),
+                     provider: str = Query(..., description="DSTV | GOTV | STARTIMES | disco code"),
+                     user: Dict[str, Any] = Depends(get_current_user)):
+    """Cable bouquet / electricity product catalogue."""
+    return SquadService.list_bill_products(service, provider)
+
+
+@app.post("/api/vending/lookup")
+def vending_lookup(payload: VendingLookupRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """Validates a meter/smartcard and returns the customer name + validation_token."""
+    service = str(payload.service or "").upper()
+    if service not in _VENDING_SERVICES:
+        raise HTTPException(status_code=400, detail="Unsupported service.")
+    if service in ("AIRTIME", "DATA"):
+        return {"status": "success", "data": {"customer_identifier": payload.customer_identifier,
+                                              "customer_name": None, "validation_token": None}}
+    svc_path = "electricity" if service == "ELECTRICITY" else "cabletv"
+    body = {"provider": payload.provider, "customer_identifier": payload.customer_identifier}
+    if service == "ELECTRICITY":
+        body["meter_type"] = payload.meter_type or "prepaid"
+    return SquadService.lookup_bill_customer(svc_path, body)
+
+
+@app.get("/api/vending/eligibility")
+def vending_eligibility(user: Dict[str, Any] = Depends(get_current_user)):
+    """The member's live Bill Payments envelope (limit = min(5% savings, ₦50,000))."""
+    return {"status": "success", "data": db.get_member_utility_eligibility(user["id"])}
+
+
+@app.get("/api/vending/history")
+def vending_history(user: Dict[str, Any] = Depends(get_current_user)):
+    """The member's own utility purchase history."""
+    return {"status": "success", "data": db.list_member_bill_payments(user["id"])}
+
+
+@app.post("/api/vending/purchase")
+def vending_purchase(payload: VendingPurchaseRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """
+    Single utility purchase. Enforces the vending envelope BEFORE any Squad call,
+    books the amount as an immediately-ACTIVE Data/Utility Loan on SUCCESS, and
+    is idempotent on the client reference.
+    """
+    service = str(payload.service or "").upper()
+    if service not in _VENDING_SERVICES:
+        raise HTTPException(status_code=400, detail="Unsupported service.")
+    if not str(payload.customer_identifier or "").strip():
+        raise HTTPException(status_code=400, detail="A recipient phone / meter / smartcard number is required.")
+    if service == "DATA" and not payload.bundle_code:
+        raise HTTPException(status_code=400, detail="A data bundle must be selected.")
+
+    amount = float(payload.amount or 0)
+    if service == "DATA" and amount <= 0:
+        amount = _resolve_data_bundle_amount(payload.network, payload.bundle_code)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="A valid amount is required.")
+
+    elig = db.get_member_utility_eligibility(user["id"])
+    if not elig.get("enabled"):
+        raise HTTPException(status_code=400, detail=elig.get("message") or "Bill Payments is unavailable.")
+    if not elig.get("eligible"):
+        raise HTTPException(status_code=400, detail=elig.get("message") or "You are not yet eligible for Bill Payments.")
+    if amount > float(elig.get("remaining") or 0) + 0.001:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Amount (NGN {amount:,.2f}) exceeds your available Bill Payments headroom of "
+                   f"NGN {float(elig.get('remaining') or 0):,.2f}. Repay your outstanding Data/Utility "
+                   f"Loan to free up more.",
+        )
+
+    ref = (payload.reference or _vending_reference(service)).strip()
+    created = db.create_bill_payment(
+        reference=ref, member_id=user["id"], service=service, provider=payload.provider,
+        customer_identifier=payload.customer_identifier, recipient_label=payload.recipient_label,
+        amount=amount, status="PENDING", merchant_reference=ref, member_code=user.get("member_code"),
+    )
+    if created.get("status") == "EXISTS":
+        return {"status": "success", "idempotent": True, "reference": ref,
+                "message": "This purchase was already submitted."}
+
+    exec_res = _vending_execute_line(service, {
+        "ref": ref, "network": payload.network, "provider": payload.provider,
+        "customer_identifier": payload.customer_identifier, "meter_type": payload.meter_type,
+        "bundle_code": payload.bundle_code, "product_code": payload.product_code, "amount": amount,
+    })
+    vstatus = exec_res.get("status")
+    data = exec_res.get("data") or {}
+    meta_json = json.dumps(data, default=str)
+
+    if vstatus == "SUCCESS":
+        loan = db.create_active_utility_loan(
+            user["id"], amount, ref, source_vending_ref=ref,
+            narration=f"{service.title()} purchase — {payload.customer_identifier}",
+        )
+        db.finalize_bill_payment(ref, "SUCCESS",
+                                 squad_reference=str(exec_res.get("merchant_reference") or ref),
+                                 merchant_reference=ref, meta_json=meta_json, loan_id=loan.get("id"))
+        return {"status": "success", "data": {**data, "reference": ref, "service": service,
+                                              "recipient": payload.customer_identifier,
+                                              "customer_name": exec_res.get("customer_name"),
+                                              "amount": amount},
+                "loan": loan, "eligibility": db.get_member_utility_eligibility(user["id"])}
+    if vstatus == "PENDING":
+        db.finalize_bill_payment(ref, "PENDING", meta_json=meta_json)
+        return {"status": "pending", "reference": ref,
+                "message": "Your purchase is being processed. It will complete shortly."}
+    db.finalize_bill_payment(ref, "FAILED", meta_json=meta_json)
+    raise HTTPException(status_code=400, detail=exec_res.get("message") or "Vending failed.")
+
+
+@app.post("/api/vending/purchase-bulk")
+def vending_purchase_bulk(payload: VendingBulkRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    """
+    Bulk Airtime/Data purchase. Validates the batch TOTAL against the envelope,
+    vends each line, groups them under one batch_reference and books ONE
+    aggregated Data/Utility Loan for the batch.
+    """
+    service = str(payload.service or "").upper()
+    if service not in ("AIRTIME", "DATA"):
+        raise HTTPException(status_code=400, detail="Bulk purchase is available for Airtime and Data only.")
+    items = payload.items or []
+    if not items:
+        raise HTTPException(status_code=400, detail="At least one recipient is required.")
+
+    line_amounts: List[float] = []
+    total = 0.0
+    for it in items:
+        if not str(it.customer_identifier or "").strip():
+            raise HTTPException(status_code=400, detail="Every line requires a recipient number.")
+        amt = float(it.amount or 0)
+        if service == "DATA" and amt <= 0:
+            amt = _resolve_data_bundle_amount(payload.network, it.bundle_code)
+        if amt <= 0:
+            raise HTTPException(status_code=400, detail="Every line requires a valid amount.")
+        line_amounts.append(amt)
+        total += amt
+
+    elig = db.get_member_utility_eligibility(user["id"])
+    if not elig.get("enabled") or not elig.get("eligible"):
+        raise HTTPException(status_code=400, detail=elig.get("message") or "You are not eligible for Bill Payments.")
+    if total > float(elig.get("remaining") or 0) + 0.001:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Batch total (NGN {total:,.2f}) exceeds your available Bill Payments headroom of "
+                   f"NGN {float(elig.get('remaining') or 0):,.2f}. Repay your outstanding Data/Utility "
+                   f"Loan to free up more.",
+        )
+
+    batch_ref = (payload.reference or f"WB-BPB-{datetime.now().year}-{secrets.token_hex(4).upper()}").strip()
+    results: List[Dict[str, Any]] = []
+    success_total = 0.0
+    for idx, it in enumerate(items):
+        line_ref = f"{batch_ref}-{idx + 1}"
+        db.create_bill_payment(
+            reference=line_ref, member_id=user["id"], service=service, provider=payload.provider,
+            customer_identifier=it.customer_identifier, recipient_label=it.recipient_label,
+            amount=line_amounts[idx], status="PENDING", batch_reference=batch_ref,
+            merchant_reference=line_ref, member_code=user.get("member_code"),
+        )
+        exec_res = _vending_execute_line(service, {
+            "ref": line_ref, "network": payload.network, "provider": payload.provider,
+            "customer_identifier": it.customer_identifier, "bundle_code": it.bundle_code,
+            "amount": line_amounts[idx],
+        })
+        vstatus = exec_res.get("status")
+        meta_json = json.dumps(exec_res.get("data") or {}, default=str)
+        if vstatus == "SUCCESS":
+            success_total += line_amounts[idx]
+            db.finalize_bill_payment(line_ref, "SUCCESS",
+                                     squad_reference=str(exec_res.get("merchant_reference") or line_ref),
+                                     merchant_reference=line_ref, meta_json=meta_json)
+        elif vstatus == "PENDING":
+            db.finalize_bill_payment(line_ref, "PENDING", meta_json=meta_json)
+        else:
+            db.finalize_bill_payment(line_ref, "FAILED", meta_json=meta_json)
+        results.append({"reference": line_ref, "recipient": it.customer_identifier,
+                        "amount": line_amounts[idx], "status": vstatus,
+                        "message": exec_res.get("message")})
+
+    loan = None
+    if success_total > 0:
+        loan = db.create_active_utility_loan(
+            user["id"], round(success_total, 2), batch_ref, source_vending_ref=batch_ref,
+            narration=f"Bulk {service.title()} purchase — {sum(1 for r in results if r['status'] == 'SUCCESS')} line(s)",
+        )
+        db.link_bill_payments_batch(batch_ref, loan.get("id"))
+    return {"status": "success", "batch_reference": batch_ref, "results": results,
+            "batch_total": round(success_total, 2), "loan": loan,
+            "eligibility": db.get_member_utility_eligibility(user["id"])}
+
+
+# ── Executive utility monitoring desk (exec-only) ────────────────────────────
+@app.get("/api/admin/squad/balance")
+def admin_squad_balance(user: Dict[str, Any] = Depends(require_permission("view_executive_console"))):
+    """Cooperative Squad merchant wallet balance (amounts in KOBO + naira)."""
+    res = SquadService.get_merchant_balance()
+    if res.get("status") != "success":
+        raise HTTPException(status_code=502, detail=res.get("message") or "Could not reach Squad.")
+    return {"status": "success", "data": res}
+
+
+@app.get("/api/admin/vending/transactions")
+def admin_vending_transactions(
+    service: Optional[str] = None,
+    status_filter: Optional[str] = Query(None, alias="status"),
+    member: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    page: int = 1,
+    per_page: int = 50,
+    user: Dict[str, Any] = Depends(require_permission("view_executive_console")),
+):
+    """Paginated, filterable list of every utility purchase for the monitoring desk."""
+    return db.list_all_bill_payments(service=service, status=status_filter, member_query=member,
+                                     date_from=date_from, date_to=date_to, page=page, per_page=per_page)
+
+
+@app.get("/api/admin/vending/summary")
+def admin_vending_summary(date_from: Optional[str] = None, date_to: Optional[str] = None,
+                          user: Dict[str, Any] = Depends(require_permission("view_executive_console"))):
+    """Period totals, spend by service, and outstanding utility-loan exposure."""
+    return db.get_vending_summary(date_from=date_from, date_to=date_to)
 
 
 @app.post("/api/squad/initialize")

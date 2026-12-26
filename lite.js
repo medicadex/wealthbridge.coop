@@ -1263,6 +1263,371 @@
     });
   }
 
+  // ══════════════════════ BILL PAYMENTS (UTILITIES / PAY-LATER) ══════════════════════
+  // Backed by /api/vending/* (Squad). Every purchase books an immediately-ACTIVE
+  // Data/Utility Loan repaid next cycle. Credit line = min(5% of savings, ₦50,000),
+  // measured against the member's UNPAID utility debt (a revolving line).
+  var LITE_NETWORKS = ["MTN", "AIRTEL", "GLO", "9MOBILE"];
+  var LITE_CABLE_PROVIDERS = ["DSTV", "GOTV", "STARTIMES"];
+  var liteVendingInit = false;
+
+  function liteFillSelect(id, values, placeholder) {
+    var sel = $(id);
+    if (!sel) return;
+    var html = '<option value="">' + esc(placeholder || "Select…") + "</option>";
+    values.forEach(function (v) { html += '<option value="' + esc(v) + '">' + esc(v) + "</option>"; });
+    sel.innerHTML = html;
+  }
+
+  function openBills() {
+    showView("bills");
+    if (!liteVendingInit) {
+      liteFillSelect("lite-airtime-network", LITE_NETWORKS, "Select network…");
+      liteFillSelect("lite-data-network", LITE_NETWORKS, "Select network…");
+      liteFillSelect("lite-bulk-network", LITE_NETWORKS, "Select network…");
+      liteFillSelect("lite-cable-provider", LITE_CABLE_PROVIDERS, "Select provider…");
+      var ph = (state.user && (state.user.phone || state.user.phone_number)) || "";
+      if (ph) {
+        ["lite-airtime-recipient", "lite-data-recipient"].forEach(function (id) {
+          var e = $(id); if (e && !e.value) e.value = ph;
+        });
+      }
+      liteVendingInit = true;
+    }
+    liteVendingTab("airtime");
+    liteBillsEligibility();
+    liteVendingElectricityProviders();
+    liteVendingCableProducts();
+    liteVendingDataBundles();
+    liteBillsHistory();
+  }
+
+  function liteVendingTab(name) {
+    ["airtime", "data", "electricity", "cable", "bulk"].forEach(function (t) {
+      var btn = document.querySelector('#lite-bills-tabs .tab[data-tab="' + t + '"]');
+      if (btn) btn.classList.toggle("active", t === name);
+      var panel = document.querySelector('.vpanel[data-panel="' + t + '"]');
+      if (panel) panel.classList.toggle("active", t === name);
+    });
+    if (name === "bulk") {
+      var rows = $("lite-bulk-rows");
+      if (rows && !rows.children.length) liteVendingAddBulkRow();
+    }
+  }
+
+  async function liteBillsEligibility() {
+    var pill = $("lite-bills-elig-pill");
+    var limitEl = $("lite-bills-elig-limit");
+    var bodyEl = $("lite-bills-elig-body");
+    try {
+      var res = await api("/api/vending/eligibility");
+      var d = (res && res.data) || {};
+      if (!d.enabled) {
+        if (pill) { pill.textContent = "UNAVAILABLE"; pill.className = "pill due"; }
+        if (limitEl) limitEl.textContent = "—";
+        if (bodyEl) bodyEl.textContent = d.message || "Bill Payments is currently unavailable.";
+        return;
+      }
+      if (pill) {
+        pill.textContent = d.eligible ? "ELIGIBLE" : "NOT ELIGIBLE";
+        pill.className = "pill " + (d.eligible ? "paid" : "due");
+      }
+      if (limitEl) limitEl.textContent = ngn(d.remaining) + " left of " + ngn(d.limit);
+      var pct = (Number(d.max_multiplier_of_savings || 0) * 100).toFixed(0);
+      if (bodyEl) {
+        bodyEl.textContent = "Outstanding " + ngn(d.outstanding_utility_debt) +
+          " · Envelope " + pct + "% of savings, capped at " + ngn(d.max_principal_ceiling) +
+          ". Headroom frees up as you repay.";
+      }
+    } catch (e) {
+      if (bodyEl) bodyEl.textContent = "Could not load your credit line. " + (e.message || "");
+    }
+  }
+
+  async function liteVendingDataBundles() {
+    var net = val("lite-data-network") || "MTN";
+    var sel = $("lite-data-bundle");
+    if (!sel) return;
+    sel.innerHTML = '<option value="">Loading bundles…</option>';
+    try {
+      var res = await api("/api/vending/data-bundles?network=" + encodeURIComponent(net));
+      var bundles = (res && res.data) || [];
+      var html = '<option value="">Select a bundle…</option>';
+      bundles.forEach(function (b) {
+        var code = b.bundle_code || b.code || b.id || "";
+        var nm = b.name || b.bundle_name || code;
+        var amt = Number(b.amount || b.price || 0);
+        html += '<option value="' + esc(code) + '" data-amount="' + amt + '">' + esc(nm) + " — " + ngn(amt) + "</option>";
+      });
+      sel.innerHTML = bundles.length ? html : '<option value="">No bundles available</option>';
+    } catch (e) {
+      sel.innerHTML = '<option value="">Could not load bundles</option>';
+    }
+  }
+
+  async function liteVendingElectricityProviders() {
+    var sel = $("lite-elec-provider");
+    if (!sel) return;
+    sel.innerHTML = '<option value="">Loading providers…</option>';
+    try {
+      var res = await api("/api/vending/electricity-providers");
+      var provs = (res && res.data) || [];
+      var html = '<option value="">Select a disco…</option>';
+      provs.forEach(function (p) {
+        var code = p.provider || p.code || p.name || "";
+        var label = p.name || p.provider || code;
+        html += '<option value="' + esc(code) + '">' + esc(label) + "</option>";
+      });
+      sel.innerHTML = provs.length ? html : '<option value="">No providers available</option>';
+    } catch (e) {
+      sel.innerHTML = '<option value="">Could not load providers</option>';
+    }
+  }
+
+  async function liteVendingCableProducts() {
+    var prov = val("lite-cable-provider") || "DSTV";
+    var sel = $("lite-cable-product");
+    if (!sel) return;
+    sel.innerHTML = '<option value="">Loading bouquets…</option>';
+    try {
+      var res = await api("/api/vending/products?service=cabletv&provider=" + encodeURIComponent(prov));
+      var prods = (res && res.data) || [];
+      var html = '<option value="">Select a bouquet…</option>';
+      prods.forEach(function (p) {
+        var code = p.product_code || p.code || p.id || "";
+        var nm = p.name || p.product_name || code;
+        var amt = Number(p.amount || p.price || 0);
+        html += '<option value="' + esc(code) + '" data-amount="' + amt + '">' + esc(nm) + " — " + ngn(amt) + "</option>";
+      });
+      sel.innerHTML = prods.length ? html : '<option value="">No bouquets available</option>';
+    } catch (e) {
+      sel.innerHTML = '<option value="">Could not load bouquets</option>';
+    }
+  }
+
+  async function liteVendingLookup(service) {
+    service = String(service).toUpperCase();
+    var body = { service: service };
+    var el;
+    if (service === "ELECTRICITY") {
+      body.provider = val("lite-elec-provider");
+      body.customer_identifier = val("lite-elec-meter");
+      body.meter_type = val("lite-elec-type") || "prepaid";
+      el = $("lite-elec-lookup");
+      if (!body.provider) { toast("Select a distribution company first."); return; }
+      if (!body.customer_identifier) { toast("Enter the meter / account number."); return; }
+    } else if (service === "CABLE") {
+      body.provider = val("lite-cable-provider") || "DSTV";
+      body.customer_identifier = val("lite-cable-smartcard");
+      el = $("lite-cable-lookup");
+      if (!body.customer_identifier) { toast("Enter the smartcard / IUC number."); return; }
+      liteVendingCableProducts();
+    } else {
+      return;
+    }
+    if (el) el.innerHTML = '<span class="muted">Validating\u2026</span>';
+    try {
+      var js = await api("/api/vending/lookup", { method: "POST", body: body });
+      if (!js || js.status !== "success") throw new Error((js && (js.detail || js.message)) || "Lookup failed.");
+      var d = js.data || {};
+      if (el) {
+        el.innerHTML = '<span class="good">' + esc(d.customer_name || "Customer verified") + "</span>" +
+          (d.minimum_vend ? '<span class="hint" style="display:block">Minimum vend: ' + ngn(d.minimum_vend) + "</span>" : "");
+      }
+    } catch (e) {
+      if (el) el.innerHTML = '<span class="bad">' + esc(e.message) + "</span>";
+    }
+  }
+
+  function liteVendingSuccessCard(js) {
+    var d = js.data || {};
+    var loan = js.loan || {};
+    var token = d.token || d.receipt_number || d.receipt || d.units || "";
+    return '<div class="card" style="border-color:#17502f;background:#0f2c22">' +
+      '<div class="good">Purchase Successful</div>' +
+      '<div class="hint" style="margin-top:6px">Recipient: <strong>' + esc(d.customer_name || d.recipient || "") + "</strong> · Amount: <strong>" + ngn(d.amount) + "</strong></div>" +
+      (token ? '<div class="hint">Token / Receipt: <strong style="font-family:monospace">' + esc(String(token)) + "</strong></div>" : "") +
+      '<div class="hint">Added to your <strong>Data/Utility Loan</strong>' + (loan.loan_reference ? " (" + esc(loan.loan_reference) + ")" : "") + " — due next payment cycle" + (loan.due_date ? " on " + esc(String(loan.due_date).slice(0, 10)) : "") + ".</div>" +
+      "</div>";
+  }
+
+  async function liteVendingPurchase(service) {
+    service = String(service).toUpperCase();
+    var body = { service: service, reference: "WB-BP-" + service.slice(0, 3) + "-" + Date.now().toString(36).toUpperCase() };
+    var resultId;
+    if (service === "AIRTIME") {
+      body.network = val("lite-airtime-network");
+      body.customer_identifier = val("lite-airtime-recipient");
+      body.recipient_label = val("lite-airtime-label") || null;
+      body.amount = Number(val("lite-airtime-amount") || 0);
+      resultId = "lite-airtime-result";
+      if (!body.customer_identifier) { toast("Enter the recipient phone number."); return; }
+      if (body.amount <= 0) { toast("Enter a valid airtime amount."); return; }
+    } else if (service === "DATA") {
+      var bs = $("lite-data-bundle");
+      body.network = val("lite-data-network");
+      body.customer_identifier = val("lite-data-recipient");
+      body.recipient_label = val("lite-data-label") || null;
+      body.bundle_code = bs ? bs.value : "";
+      body.amount = bs && bs.selectedOptions && bs.selectedOptions[0] ? Number(bs.selectedOptions[0].getAttribute("data-amount") || 0) : 0;
+      resultId = "lite-data-result";
+      if (!body.customer_identifier) { toast("Enter the recipient phone number."); return; }
+      if (!body.bundle_code) { toast("Select a data bundle."); return; }
+    } else if (service === "ELECTRICITY") {
+      body.provider = val("lite-elec-provider");
+      body.customer_identifier = val("lite-elec-meter");
+      body.meter_type = val("lite-elec-type") || "prepaid";
+      body.amount = Number(val("lite-elec-amount") || 0);
+      resultId = "lite-elec-result";
+      if (!body.provider) { toast("Select a distribution company."); return; }
+      if (!body.customer_identifier) { toast("Enter the meter / account number."); return; }
+      if (body.amount <= 0) { toast("Enter a valid amount."); return; }
+    } else if (service === "CABLE") {
+      var cs = $("lite-cable-product");
+      body.provider = val("lite-cable-provider") || "DSTV";
+      body.customer_identifier = val("lite-cable-smartcard");
+      body.product_code = cs ? cs.value : "";
+      body.amount = cs && cs.selectedOptions && cs.selectedOptions[0] ? Number(cs.selectedOptions[0].getAttribute("data-amount") || 0) : 0;
+      resultId = "lite-cable-result";
+      if (!body.customer_identifier) { toast("Enter the smartcard / IUC number."); return; }
+      if (!body.product_code) { toast("Select a bouquet."); return; }
+    } else {
+      return;
+    }
+    var el = $(resultId);
+    if (el) el.innerHTML = '<span class="muted">Processing purchase… please wait.</span>';
+    try {
+      var js = await api("/api/vending/purchase", { method: "POST", body: body });
+      if (js && js.idempotent) { if (el) el.innerHTML = '<span class="warn">' + esc(js.message || "This purchase was already submitted.") + "</span>"; return; }
+      if (js && js.status === "pending") { if (el) el.innerHTML = '<span class="warn">' + esc(js.message || "Processing — we will confirm shortly.") + "</span>"; return; }
+      if (el) el.innerHTML = liteVendingSuccessCard(js);
+      liteBillsEligibility();
+      liteBillsHistory();
+    } catch (e) {
+      if (el) el.innerHTML = '<span class="bad">' + esc(e.message) + "</span>";
+    }
+  }
+
+  function liteVendingAddBulkRow() {
+    var wrap = $("lite-bulk-rows");
+    if (!wrap) return;
+    var isData = (val("lite-bulk-service") || "AIRTIME") === "DATA";
+    var div = document.createElement("div");
+    div.className = "bulkrow";
+    var html = '<div style="display:flex;gap:8px">' +
+      '<input type="tel" class="lite-bulk-phone" inputmode="numeric" placeholder="Recipient phone" style="flex:1">';
+    if (!isData) html += '<input type="number" class="lite-bulk-amount" inputmode="decimal" min="0" placeholder="NGN" style="width:100px">';
+    html += '<button type="button" class="btn sm ghost lite-bulk-remove">Remove</button></div>' +
+      '<input type="text" class="lite-bulk-label" placeholder="Label (optional)" style="margin-top:8px">';
+    div.innerHTML = html;
+    var rm = div.querySelector(".lite-bulk-remove");
+    if (rm) rm.onclick = function () { if (wrap.contains(div)) wrap.removeChild(div); };
+    wrap.appendChild(div);
+  }
+
+  function liteVendingBulkServiceChange() {
+    var svc = val("lite-bulk-service") || "AIRTIME";
+    var wrap = $("lite-bulk-bundle-wrap");
+    if (wrap) wrap.classList.toggle("hidden", svc !== "DATA");
+    if (svc === "DATA") liteVendingBulkBundles();
+    var rows = $("lite-bulk-rows");
+    if (rows) rows.innerHTML = "";
+    liteVendingAddBulkRow();
+  }
+
+  async function liteVendingBulkBundles() {
+    var net = val("lite-bulk-network") || "MTN";
+    var sel = $("lite-bulk-bundle");
+    if (!sel) return;
+    sel.innerHTML = '<option value="">Loading bundles…</option>';
+    try {
+      var res = await api("/api/vending/data-bundles?network=" + encodeURIComponent(net));
+      var bundles = (res && res.data) || [];
+      var html = '<option value="">Select a bundle…</option>';
+      bundles.forEach(function (b) {
+        var code = b.bundle_code || b.code || b.id || "";
+        var nm = b.name || b.bundle_name || code;
+        var amt = Number(b.amount || b.price || 0);
+        html += '<option value="' + esc(code) + '">' + esc(nm) + " — " + ngn(amt) + "</option>";
+      });
+      sel.innerHTML = bundles.length ? html : '<option value="">No bundles available</option>';
+    } catch (e) {
+      sel.innerHTML = '<option value="">Could not load bundles</option>';
+    }
+  }
+
+  function liteVendingBulkResultCard(js) {
+    var loan = js.loan || {};
+    var rows = (js.results || []).map(function (r) {
+      var cls = r.status === "SUCCESS" ? "good" : (r.status === "PENDING" ? "warn" : "bad");
+      return '<div class="txn" style="margin-bottom:8px"><div style="min-width:0"><div style="font-weight:700">' + esc(r.recipient || "") + '</div><div class="d ' + cls + '">' + esc(String(r.status || "").toUpperCase()) + (r.message ? " · " + esc(r.message) : "") + '</div></div><div class="amt">' + ngn(r.amount) + "</div></div>";
+    }).join("");
+    return '<div class="card" style="border-color:#17502f;background:#0f2c22">' +
+      '<div class="good">Batch Submitted</div>' +
+      '<div class="hint">Batch ref: <strong>' + esc(js.batch_reference || "") + "</strong> · Successful value: <strong>" + ngn(js.batch_total) + "</strong></div>" +
+      (loan.loan_reference ? '<div class="hint">Added to your <strong>Data/Utility Loan</strong> (' + esc(loan.loan_reference) + ") — due next cycle.</div>" : "") +
+      '<div style="margin-top:10px">' + rows + "</div></div>";
+  }
+
+  async function liteVendingPurchaseBulk() {
+    var svc = val("lite-bulk-service") || "AIRTIME";
+    var network = val("lite-bulk-network");
+    var rows = document.querySelectorAll("#lite-bulk-rows .bulkrow");
+    if (!rows.length) { toast("Add at least one recipient."); return; }
+    var isData = svc === "DATA";
+    var bundle_code = isData ? (val("lite-bulk-bundle") || "") : null;
+    if (isData && !bundle_code) { toast("Select a data bundle for the batch."); return; }
+    var items = [];
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var phoneEl = row.querySelector(".lite-bulk-phone");
+      var amtEl = row.querySelector(".lite-bulk-amount");
+      var lblEl = row.querySelector(".lite-bulk-label");
+      var phone = phoneEl ? String(phoneEl.value || "").trim() : "";
+      if (!phone) { toast("Every row needs a recipient phone number."); return; }
+      var amount = isData ? 0 : Number(amtEl ? amtEl.value : 0);
+      if (!isData && amount <= 0) { toast("Every row needs a valid amount."); return; }
+      var item = { customer_identifier: phone, recipient_label: (lblEl ? lblEl.value : "").trim() || null };
+      if (isData) item.bundle_code = bundle_code;
+      else item.amount = amount;
+      items.push(item);
+    }
+    var el = $("lite-bulk-result");
+    if (el) el.innerHTML = '<span class="muted">Submitting batch… please wait.</span>';
+    try {
+      var js = await api("/api/vending/purchase-bulk", { method: "POST", body: {
+        service: svc, network: network, items: items,
+        reference: "WB-BPB-" + Date.now().toString(36).toUpperCase()
+      } });
+      if (el) el.innerHTML = liteVendingBulkResultCard(js);
+      liteBillsEligibility();
+      liteBillsHistory();
+    } catch (e) {
+      if (el) el.innerHTML = '<span class="bad">' + esc(e.message) + "</span>";
+    }
+  }
+
+  async function liteBillsHistory() {
+    var el = $("lite-bills-history");
+    if (!el) return;
+    try {
+      var res = await api("/api/vending/history");
+      var rows = (res && res.data) || [];
+      if (!rows.length) { el.innerHTML = '<div class="card"><p class="hint">No bill payments yet.</p></div>'; return; }
+      el.innerHTML = rows.map(function (r) {
+        var cls = r.status === "SUCCESS" ? "good" : (r.status === "PENDING" ? "warn" : "bad");
+        var title = esc(r.service || "") + " · " + esc(r.customer_identifier || "") +
+          (r.recipient_label ? ' <span class="muted">(' + esc(r.recipient_label) + ")</span>" : "");
+        return '<div class="txn"><div style="min-width:0"><div style="font-size:13.5px;font-weight:700">' + title + "</div>" +
+          '<div class="d">' + esc(String(r.created_at || "").slice(0, 16)) + '</div>' +
+          '<div class="d ' + cls + '">' + esc(String(r.status || "").toUpperCase()) + (r.loan_id ? " · Loan #" + esc(String(r.loan_id)) : "") + "</div></div>" +
+          '<div class="amt">' + ngn(r.amount) + "</div></div>";
+      }).join("");
+    } catch (e) {
+      el.innerHTML = '<div class="card"><p class="hint">Could not load history. ' + esc(e.message) + "</p></div>";
+    }
+  }
+
   // ══════════════════════ WIRING ══════════════════════
   function wire() {
     // Connectivity awareness: reflect state in the banner and refresh live data
@@ -1338,6 +1703,7 @@
         closeDrawer();
         if (nav === "dashboard") openDashboard();
         else if (nav === "payment") openPayment();
+        else if (nav === "bills") openBills();
         else if (nav === "transactions") openTransactions();
         else if (nav === "notifications") openNotifications();
         else if (nav === "health") openHealth();
@@ -1349,6 +1715,24 @@
     document.querySelectorAll("[data-ext]").forEach(function (b) {
       b.onclick = function () { goExternal(b.getAttribute("data-ext")); };
     });
+
+    // Bill Payments (utilities) controls
+    document.querySelectorAll("#lite-bills-tabs .tab").forEach(function (t) {
+      t.onclick = function () { liteVendingTab(t.getAttribute("data-tab")); };
+    });
+    var ab = $("lite-airtime-buy"); if (ab) ab.onclick = function () { liteVendingPurchase("AIRTIME"); };
+    var db = $("lite-data-buy"); if (db) db.onclick = function () { liteVendingPurchase("DATA"); };
+    var ev = $("lite-elec-verify"); if (ev) ev.onclick = function () { liteVendingLookup("ELECTRICITY"); };
+    var eb = $("lite-elec-buy"); if (eb) eb.onclick = function () { liteVendingPurchase("ELECTRICITY"); };
+    var clb = $("lite-cable-load"); if (clb) clb.onclick = function () { liteVendingLookup("CABLE"); };
+    var cb = $("lite-cable-buy"); if (cb) cb.onclick = function () { liteVendingPurchase("CABLE"); };
+    var bar = $("lite-bulk-addrow"); if (bar) bar.onclick = liteVendingAddBulkRow;
+    var bb = $("lite-bulk-buy"); if (bb) bb.onclick = liteVendingPurchaseBulk;
+    var bhr = $("lite-bills-history-refresh"); if (bhr) bhr.onclick = liteBillsHistory;
+    var dn = $("lite-data-network"); if (dn) dn.onchange = liteVendingDataBundles;
+    var cpn = $("lite-cable-provider"); if (cpn) cpn.onchange = liteVendingCableProducts;
+    var bsn = $("lite-bulk-service"); if (bsn) bsn.onchange = liteVendingBulkServiceChange;
+    var bnn = $("lite-bulk-network"); if (bnn) bnn.onchange = function () { if ((val("lite-bulk-service") || "AIRTIME") === "DATA") liteVendingBulkBundles(); };
 
     // Notification actions + copy-to-clipboard for account numbers
     document.addEventListener("click", function (e) {
