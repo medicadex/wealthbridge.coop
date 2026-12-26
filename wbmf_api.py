@@ -3236,9 +3236,14 @@ def _vending_execute_line(service: str, line: Dict[str, Any]) -> Dict[str, Any]:
             res = SquadService.purchase_data(line.get("network"), cust, line.get("bundle_code"), ref, amount_naira=line.get("amount"))
         else:
             svc_path = "electricity" if service == "ELECTRICITY" else "cabletv"
-            look_body = {"provider": line.get("provider"), "customer_identifier": cust}
+            squad_svc = "ELECTRICITY" if service == "ELECTRICITY" else "CABLE"
+            look_body = {
+                "service": squad_svc,
+                "provider": line.get("provider"),
+                "customer_identifier": cust,
+            }
             if service == "ELECTRICITY":
-                look_body["meter_type"] = line.get("meter_type") or "prepaid"
+                look_body["context"] = {"meter_type": line.get("meter_type") or "prepaid"}
             look = SquadService.lookup_bill_customer(svc_path, look_body)
             if look.get("status") != "success":
                 return {"status": "ERROR", "message": look.get("message") or "Customer lookup failed.", "data": {}}
@@ -3246,15 +3251,15 @@ def _vending_execute_line(service: str, line: Dict[str, Any]) -> Dict[str, Any]:
             customer_name = ldata.get("customer_name")
             vend_body = {
                 "validation_token": ldata.get("validation_token"),
-                "merchant_reference": ref,
-                "customer_identifier": cust,
-                "provider": line.get("provider"),
+                "service": squad_svc,
+                "amount": int(round(float(line.get("amount") or 0) * 100)),
+                "customer": {
+                    "phone_number": str(line.get("customer_phone") or "08000000000").strip(),
+                    "email": str(line.get("customer_email") or "wealthbridge.coopsociety@gmail.com").strip(),
+                },
             }
-            if service == "ELECTRICITY":
-                vend_body["meter_type"] = line.get("meter_type") or "prepaid"
-                vend_body["amount"] = int(round(float(line.get("amount") or 0) * 100))
-            else:
-                vend_body["product_code"] = line.get("product_code")
+            if line.get("product_code"):
+                vend_body["products"] = [{"code": line.get("product_code")}]
             res = SquadService.vend_bill(vend_body)
 
         if res.get("status") != "success":
@@ -3307,9 +3312,14 @@ def vending_lookup(payload: VendingLookupRequest, user: Dict[str, Any] = Depends
         return {"status": "success", "data": {"customer_identifier": payload.customer_identifier,
                                               "customer_name": None, "validation_token": None}}
     svc_path = "electricity" if service == "ELECTRICITY" else "cabletv"
-    body = {"provider": payload.provider, "customer_identifier": payload.customer_identifier}
+    squad_svc = "ELECTRICITY" if service == "ELECTRICITY" else "CABLE"
+    body = {
+        "service": squad_svc,
+        "provider": payload.provider,
+        "customer_identifier": payload.customer_identifier,
+    }
     if service == "ELECTRICITY":
-        body["meter_type"] = payload.meter_type or "prepaid"
+        body["context"] = {"meter_type": payload.meter_type or "prepaid"}
     return SquadService.lookup_bill_customer(svc_path, body)
 
 
@@ -3373,6 +3383,8 @@ def vending_purchase(payload: VendingPurchaseRequest, user: Dict[str, Any] = Dep
         "ref": ref, "network": payload.network, "provider": payload.provider,
         "customer_identifier": payload.customer_identifier, "meter_type": payload.meter_type,
         "bundle_code": payload.bundle_code, "product_code": payload.product_code, "amount": amount,
+        "customer_phone": user.get("phone") or "08000000000",
+        "customer_email": user.get("email") or "wealthbridge.coopsociety@gmail.com",
     })
     vstatus = exec_res.get("status")
     data = exec_res.get("data") or {}

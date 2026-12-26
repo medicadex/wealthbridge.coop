@@ -770,7 +770,7 @@ class SquadService:
             data = body.get("data") or []
             return {"status": "success", "data": data, "source": "GTSQUAD_LIVE"}
         fallback = [
-            {"name": "Ikeja Electric", "provider": "IKEDC", "code": "ikeja-electric"},
+            {"name": "Ikeja Electric", "provider": "IE", "code": "ikeja-electric"},
             {"name": "Eko Electricity", "provider": "EKEDC", "code": "eko-electric"},
             {"name": "Abuja Electricity (AEDC)", "provider": "AEDC", "code": "abuja-electric"},
             {"name": "Port Harcourt Electric", "provider": "PHED", "code": "portharcourt-electric"},
@@ -826,6 +826,7 @@ class SquadService:
         POST /vending/bills/lookup/{cabletv|electricity|betting} — validates a
         customer/meter/smartcard and returns the account holder name plus a
         single-use `validation_token` required to complete the purchase.
+        For electricity, falls back to POST /vending/utilities/electricity/lookup on 404.
         """
         svc = str(service_path or "").strip().strip("/")
         res = cls._squad_http("POST", f"/vending/bills/lookup/{svc}", body=payload)
@@ -833,6 +834,17 @@ class SquadService:
         if res.get("ok") and (body.get("success") or str(body.get("status")) in ("200", "success")):
             data = body.get("data") or {}
             return {"status": "success", "data": data, "source": "GTSQUAD_LIVE"}
+        if svc == "electricity" and res.get("http_status") == 404 and cls.is_live_mode():
+            ctx = payload.get("context") or {}
+            legacy_body = {
+                "meter_no": str(payload.get("customer_identifier") or "").strip(),
+                "meter_type": ctx.get("meter_type") or payload.get("meter_type") or "prepaid",
+                "provider": payload.get("provider"),
+            }
+            leg = cls._squad_http("POST", "/vending/utilities/electricity/lookup", body=legacy_body)
+            lbody = leg.get("body") or {}
+            if leg.get("ok") and (lbody.get("success") or str(lbody.get("status")) in ("200", "success")):
+                return {"status": "success", "data": lbody.get("data") or {}, "source": "GTSQUAD_LIVE_LEGACY"}
         if not cls.is_live_mode():
             ident = str(payload.get("customer_identifier") or payload.get("phone_number") or "").strip()
             return {
@@ -846,8 +858,10 @@ class SquadService:
                 },
                 "source": "GTSQUAD_SANDBOX_SIMULATOR",
             }
-        return {"status": "error", "message": body.get("message") or "Customer lookup failed.",
-                "http_status": res.get("http_status")}
+        msg = body.get("message") or res.get("error") or "Customer lookup failed."
+        if res.get("http_status") == 404:
+            msg = f"{msg} (Squad 404 on /vending/bills/lookup/{svc} — ensure VAS/Vending is enabled on your live Squad merchant account)"
+        return {"status": "error", "message": msg, "http_status": res.get("http_status")}
 
     @classmethod
     def vend_bill(cls, payload: Dict[str, Any]) -> Dict[str, Any]:
