@@ -1899,6 +1899,7 @@ class FirestoreTreasuryMixin:
 
     def update_transaction_details(self, transaction_id: int, officer_id: Any = None, officer_name: str = "",
                                    new_amount: Optional[float] = None, new_narration: Optional[str] = None,
+                                   new_payment_method: Optional[str] = None, new_bank_name: Optional[str] = None,
                                    **kwargs) -> Dict[str, Any]:
         """Adjust a posted ledger line's amount/narration and reconcile the balance variance."""
         txn = self.fs.get_doc("transactions", str(transaction_id))
@@ -1916,6 +1917,15 @@ class FirestoreTreasuryMixin:
         patch: Dict[str, Any] = {}
         if new_narration is not None:
             patch["narration"] = str(new_narration).strip()
+        if new_bank_name is not None:
+            _bn = str(new_bank_name).strip()
+            patch["bank_name"] = _bn or None
+            if new_payment_method is None and _bn:
+                patch["payment_method"] = f"DIRECT_TRANSFER: {_bn}"
+        if new_payment_method is not None:
+            _pm = str(new_payment_method).strip()
+            if _pm:
+                patch["payment_method"] = _pm
         balance_writes: List[Dict[str, Any]] = []
 
         diff = round(float(new_amount) - old_amount, 2) if new_amount is not None else 0.0

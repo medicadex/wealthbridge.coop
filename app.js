@@ -15147,7 +15147,8 @@ async function openSimplifiedRemittanceModal(prefillData = null) {
     if (prefillData && prefillData.source) {
       const srcSel = document.getElementById("remit-source");
       if (srcSel) {
-        const match = Array.from(srcSel.options).find(o => o.value === prefillData.source || o.value.startsWith(prefillData.source));
+        const srcNorm = String(prefillData.source).toLowerCase();
+        const match = Array.from(srcSel.options).find(o => o.value === prefillData.source || o.value.startsWith(prefillData.source) || o.value.toLowerCase().includes(srcNorm) || o.textContent.toLowerCase().includes(srcNorm));
         if (match) srcSel.value = match.value;
       }
     }
@@ -22454,8 +22455,13 @@ function openEditGroupedTxnModal(idx) {
   });
 
   let source = "Polaris Bank Limited - 1140591312";
-  if ((t.payment_method || "").toUpperCase().includes("INTERNAL")) {
+  const pmUpper = String(t.payment_method || "").toUpperCase();
+  if (pmUpper.includes("INTERNAL")) {
     source = "INTERNAL_TRANSFER";
+  } else if (t.bank_name) {
+    source = String(t.bank_name).trim();
+  } else if (pmUpper.startsWith("DIRECT_TRANSFER:")) {
+    source = String(t.payment_method).split(":").slice(1).join(":").trim();
   }
 
   const groupRef = t.channel_reference || t.group_key || `TXN-${t.id}`;

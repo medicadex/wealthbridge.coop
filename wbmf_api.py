@@ -1440,6 +1440,8 @@ class RedistributeRemittanceRequest(BaseModel):
 class ModifyTransactionRequest(BaseModel):
     amount: Optional[float] = Field(default=None, description="Corrected transaction amount")
     narration: Optional[str] = Field(default=None, description="Updated narration note")
+    payment_method: Optional[str] = Field(default=None, description="Updated payment channel / method")
+    bank_name: Optional[str] = Field(default=None, description="Updated cooperative bank name")
 
 class ReverseTransactionRequest(BaseModel):
     reason: str = Field(..., min_length=3, description="Mandatory audit reason for reversal/deletion")
@@ -2632,7 +2634,9 @@ def modify_transaction(
             officer_id=user["id"],
             officer_name=officer_name,
             new_amount=payload.amount,
-            new_narration=payload.narration
+            new_narration=payload.narration,
+            new_payment_method=payload.payment_method,
+            new_bank_name=payload.bank_name,
         ), "Transaction modification")
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
