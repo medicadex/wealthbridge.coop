@@ -708,28 +708,45 @@
 
   async function launchSquadCheckoutInApp(opts) {
     var amt = Number(opts.amount || 0);
-    var ref = opts.ref || "";
-    var checkoutUrl = opts.checkoutUrl || "";
-    var email = (state.user && state.user.email) || "wealthbridge.coopsociety@gmail.com";
+    var purpose = opts.purpose || "Monthly Contribution";
+    var pendingPurpose = opts.pendingPurpose || "";
+    var u = state.user || {};
+    var email = u.email || "wealthbridge.coopsociety@gmail.com";
     var SquadCtor = (typeof window.squad !== "undefined" && window.squad)
       || (typeof Squad !== "undefined" && Squad)
       || (typeof SquadWidget !== "undefined" && SquadWidget)
       || null;
 
-    if (SquadCtor && ref) {
+    // 1. If Squad inline widget is loaded, open it directly with a fresh client ref.
+    //    Do NOT call /api/squad/initialize first, as that pre-registers the same ref
+    //    on Squad and causes "unable to initiate transaction [duplicate reference]".
+    if (SquadCtor) {
       try {
         var pkRes = await api("/api/squad/public-key", { auth: false, cache: false });
         var pubKey = (pkRes && pkRes.public_key) || "";
         if (pubKey) {
+          var freshRef = "WMC-SQD-" + (u.id || "M") + "-" + Date.now() + "-" + Math.floor(1000 + Math.random() * 9000);
+          setPendingSquadRef(freshRef, pendingPurpose);
           var inst = new SquadCtor({
             key: pubKey,
             email: email,
             amount: Math.round(amt * 100),
             currency_code: "NGN",
-            transaction_ref: ref,
+            transaction_ref: freshRef,
+            pass_charge: true,
+            metadata: {
+              member_id: u.id,
+              member_code: u.member_code,
+              purpose: purpose
+            },
             onLoad: function () {},
             onClose: function () { verifyPendingSquad(); },
-            onSuccess: function () { verifyPendingSquad(); }
+            onSuccess: function (tx) {
+              if (tx && (tx.transaction_ref || tx.reference)) {
+                setPendingSquadRef(tx.transaction_ref || tx.reference, pendingPurpose);
+              }
+              verifyPendingSquad();
+            }
           });
           inst.setup();
           inst.open();
@@ -738,6 +755,15 @@
       } catch (_) {}
     }
 
+    // 2. Fallback: initialize server-side and open checkout_url in the in-app iframe modal.
+    var res = await api("/api/squad/initialize", {
+      method: "POST",
+      body: { amount: amt, purpose: purpose, callback_url: MAIN_APP_URL + "/lite" }
+    });
+    var d = (res && res.data) || {};
+    var checkoutUrl = d.checkout_url || d.checkoutUrl || d.url;
+    var initRef = d.transaction_ref || d.reference || "";
+    if (initRef) setPendingSquadRef(initRef, pendingPurpose);
     if (checkoutUrl) {
       var frame = $("squad-checkout-frame");
       if (frame) {
@@ -757,15 +783,7 @@
     var btn = $("btn-squad");
     if (btn) { btn.disabled = true; btn.textContent = "Starting checkout\u2026"; }
     try {
-      var res = await api("/api/squad/initialize", {
-        method: "POST",
-        body: { amount: amt, purpose: "Monthly Contribution", callback_url: MAIN_APP_URL + "/lite" }
-      });
-      var d = (res && res.data) || {};
-      var url = d.checkout_url || d.checkoutUrl || d.url;
-      var ref = d.transaction_ref || d.reference || "";
-      if (ref) setPendingSquadRef(ref, "");
-      await launchSquadCheckoutInApp({ amount: amt, purpose: "Monthly Contribution", ref: ref, checkoutUrl: url });
+      await launchSquadCheckoutInApp({ amount: amt, purpose: "Monthly Contribution", pendingPurpose: "" });
     } catch (e) {
       toast(e.message || "Squad checkout failed.");
     } finally {
@@ -1937,15 +1955,7 @@
     var btn = $("btn-onb-squad");
     if (btn) { btn.disabled = true; btn.textContent = "Starting checkout\u2026"; }
     try {
-      var res = await api("/api/squad/initialize", {
-        method: "POST",
-        body: { amount: _onbTotalFee || 3000.0, purpose: "Registration Fee", callback_url: MAIN_APP_URL + "/lite" }
-      });
-      var d = (res && res.data) || {};
-      var url = d.checkout_url || d.checkoutUrl || d.url;
-      var ref = d.transaction_ref || d.reference || "";
-      if (ref) setPendingSquadRef(ref, "REGISTRATION");
-      await launchSquadCheckoutInApp({ amount: _onbTotalFee || 3000.0, purpose: "Registration Fee", ref: ref, checkoutUrl: url });
+      await launchSquadCheckoutInApp({ amount: _onbTotalFee || 3000.0, purpose: "Registration Fee", pendingPurpose: "REGISTRATION" });
     } catch (e) {
       toast(e.message || "Squad checkout failed.");
     } finally {

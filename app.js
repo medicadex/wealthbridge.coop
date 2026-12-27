@@ -21380,7 +21380,8 @@ async function launchSquadRegistrationPayment() {
       email: email,
       amount: amountKobo,
       currency_code: "NGN",
-      transaction_ref: txRef
+      transaction_ref: txRef,
+      pass_charge: true
     });
     squadInstance.setup();
     squadInstance.open();

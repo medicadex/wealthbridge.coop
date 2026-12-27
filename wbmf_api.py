@@ -3633,6 +3633,23 @@ def verify_squad_payment(reference: str, member_id: Optional[str] = None, user: 
                     )
             
             crediting_member_id = target_member_id if target_member_id is not None else user.get("id")
+            meta_purpose = raw_meta.get("purpose", "SAVINGS") if isinstance(raw_meta, dict) else "SAVINGS"
+            if str(meta_purpose or "").strip().upper() in ("REGISTRATION FEE", "REGISTRATION"):
+                reg_res = db.confirm_squad_registration_payment(
+                    member_id=int(crediting_member_id),
+                    transaction_ref=reference,
+                    amount_paid=round(float(net_kobo) / 100.0, 2),
+                )
+                return {
+                    "status": "success",
+                    "data": res,
+                    "credit_result": {
+                        "status": "SUCCESS",
+                        "member_id": crediting_member_id,
+                        "purpose": "REGISTRATION",
+                        "registration": reg_res,
+                    },
+                }
             event_data = {
                 "reference": reference,
                 "amount": net_kobo,
@@ -3642,7 +3659,7 @@ def verify_squad_payment(reference: str, member_id: Optional[str] = None, user: 
                 "customer": {"email": user.get("email")},
                 "metadata": {
                     "member_id": crediting_member_id,
-                    "purpose": raw_meta.get("purpose", "SAVINGS") if isinstance(raw_meta, dict) else "SAVINGS"
+                    "purpose": meta_purpose
                 }
             }
             credit_res = db.record_squad_webhook_credit("charge.success", event_data)
