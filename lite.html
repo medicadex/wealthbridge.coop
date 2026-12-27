@@ -165,6 +165,18 @@
   .good{color:var(--ok);font-weight:800}
   .bad{color:var(--danger);font-weight:700}
   .warn{color:var(--gold);font-weight:700}
+  .cred-box{background:#091426;border:1px solid var(--gold);border-radius:14px;padding:14px;margin-top:6px}
+  .cred-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+  .cred-row:last-child{border-bottom:none}
+  .cred-val{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:16px;font-weight:900;color:var(--gold);letter-spacing:.6px;word-break:break-all}
+  .bank-wrap{position:relative}
+  .bank-dd{position:absolute;left:0;right:0;top:100%;margin-top:4px;z-index:45;max-height:210px;overflow-y:auto;
+    background:#0e1f38;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 28px rgba(0,0,0,.45)}
+  .bank-dd-item{padding:11px 12px;font-size:13px;font-weight:600;border-bottom:1px solid var(--line);cursor:pointer;text-align:left;width:100%;background:none;color:var(--ink)}
+  .bank-dd-item:last-child{border-bottom:none}
+  .bank-dd-item:active{background:rgba(212,175,55,.15)}
+  .avatar-row{display:flex;align-items:center;gap:12px}
+  .avatar-prev{width:64px;height:64px;border-radius:14px;object-fit:cover;border:1px solid var(--line);background:#091426;flex-shrink:0}
 
 </style>
 </head>
@@ -194,8 +206,89 @@
     </div>
     <div class="err" id="login-err"></div>
     <button class="btn" id="login-btn" type="button">Sign in</button>
+    <button class="btn ghost" id="btn-open-register" type="button">New member? Create an account</button>
   </div>
   <p class="footnote">Secure member access · Wealthbridge Multipurpose Cooperative Society</p>
+</section>
+
+<!-- ══════════════ MEMBER SIGNUP ══════════════ -->
+<section class="view" data-view="register">
+  <div class="topbar">
+    <button class="icon-btn" id="btn-reg-back" type="button" aria-label="Back">&#8249;</button>
+    <div class="who">Create Member Account</div>
+  </div>
+
+  <div id="reg-form-card" class="card stack">
+    <p class="hint">Register to receive your Member Code and a secure temporary password.</p>
+    <div class="grid2">
+      <div>
+        <label for="reg-first-name">First name *</label>
+        <input id="reg-first-name" type="text" autocomplete="given-name" placeholder="e.g. Adebayo">
+      </div>
+      <div>
+        <label for="reg-last-name">Last name *</label>
+        <input id="reg-last-name" type="text" autocomplete="family-name" placeholder="e.g. Ogunlesi">
+      </div>
+    </div>
+    <div>
+      <label for="reg-email">Email address *</label>
+      <input id="reg-email" type="email" autocomplete="email" placeholder="you@example.com">
+    </div>
+    <div>
+      <label for="reg-phone">Phone / WhatsApp *</label>
+      <input id="reg-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="e.g. 08031234567">
+    </div>
+    <div>
+      <label for="reg-address">Residential address *</label>
+      <input id="reg-address" type="text" autocomplete="street-address" placeholder="House no, street, Lagos">
+    </div>
+    <div class="grid2">
+      <div>
+        <label for="reg-employment">Employment</label>
+        <select id="reg-employment">
+          <option value="SALARY_EARNER">Salary Earner</option>
+          <option value="SELF_EMPLOYED">Self-Employed</option>
+          <option value="BUSINESS_OWNER">Business Owner</option>
+          <option value="PROFESSIONAL">Professional</option>
+        </select>
+      </div>
+      <div>
+        <label for="reg-preferred-savings">Monthly savings (&#8358;, opt.)</label>
+        <input id="reg-preferred-savings" type="number" inputmode="decimal" min="0" placeholder="e.g. 10000">
+      </div>
+    </div>
+    <div class="err" id="reg-err"></div>
+    <button class="btn" id="btn-reg-submit" type="button">Create account</button>
+    <div class="center">
+      <button class="link" id="btn-reg-to-login" type="button">Already have an account? Sign in</button>
+    </div>
+  </div>
+
+  <div id="reg-success-card" class="card stack hidden">
+    <div class="row">
+      <div style="font-size:16px;font-weight:900;color:var(--ok)">Account Created!</div>
+      <span class="pill paid">PENDING KYC</span>
+    </div>
+    <p class="hint" id="reg-success-msg">Save your login details below. You will be asked to change this temporary password on your first sign-in.</p>
+    <div class="cred-box">
+      <div class="cred-row">
+        <div>
+          <div class="kpi">MEMBER CODE</div>
+          <div class="cred-val" id="reg-out-code">—</div>
+        </div>
+        <button class="copy" id="btn-copy-reg-code" type="button">Copy</button>
+      </div>
+      <div class="cred-row">
+        <div>
+          <div class="kpi">TEMPORARY PASSWORD</div>
+          <div class="cred-val" id="reg-out-password">—</div>
+        </div>
+        <button class="copy" id="btn-copy-reg-password" type="button">Copy</button>
+      </div>
+    </div>
+    <div id="reg-bank-box" class="hidden"></div>
+    <button class="btn teal" id="btn-reg-proceed-login" type="button">Proceed to Sign In</button>
+  </div>
 </section>
 
 <!-- ══════════════ FORCED PASSWORD CHANGE ══════════════ -->
@@ -594,6 +687,221 @@
         <div class="kpad" id="kpad-chg"></div>
       </div>
     </div>
+
+    <div class="settingitem">
+      <div>
+        <div class="lbl">Change login password</div>
+        <div class="desc">Update your account password anytime</div>
+      </div>
+      <button class="btn sm ghost" id="btn-open-pw-settings" type="button">Change</button>
+    </div>
+
+    <div id="change-pw-panel" class="hidden">
+      <div class="card stack">
+        <div>
+          <label for="spw-old">Current password</label>
+          <input id="spw-old" type="password" autocomplete="current-password" placeholder="Current password">
+        </div>
+        <div>
+          <label for="spw-new">New password</label>
+          <input id="spw-new" type="password" autocomplete="new-password" placeholder="At least 8 characters">
+        </div>
+        <div>
+          <label for="spw-confirm">Confirm new password</label>
+          <input id="spw-confirm" type="password" autocomplete="new-password" placeholder="Re-enter new password">
+        </div>
+        <div class="err" id="spw-err"></div>
+        <button class="btn teal" id="btn-spw-submit" type="button">Update password</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ ONBOARDING & FEE SETTLEMENT ══════════════ -->
+<section class="view" data-view="onboarding">
+  <div class="topbar">
+    <div class="who">Complete Onboarding</div>
+    <div class="spacer"></div>
+    <span class="pill" id="onb-status-pill">PENDING</span>
+  </div>
+
+  <div class="stack">
+    <div class="card stack">
+      <div class="row">
+        <div class="kpi">STATUTORY ONBOARDING FEE</div>
+        <span class="pill" id="onb-fee-total">&#8358;3,000.00</span>
+      </div>
+      <p class="hint" id="onb-status-text">Pay your Entrance &amp; Passbook/ID fee to unlock all cooperative features, or upload your bank transfer receipt.</p>
+      <div id="onb-fee-breakdown" class="muted" style="font-size:12px"></div>
+      <button class="btn teal" id="btn-onb-squad" type="button">Pay Onboarding Fee with Squad</button>
+    </div>
+
+    <div class="card stack" id="onb-bank-card">
+      <div class="kpi">COOPERATIVE BANK ACCOUNT (MANUAL TRANSFER)</div>
+      <div id="onb-bank-body"><div class="skel" style="width:80%"></div></div>
+    </div>
+
+    <div class="card stack" id="onb-receipt-card">
+      <div class="kpi">UPLOAD ONBOARDING TRANSFER RECEIPT</div>
+      <div>
+        <label for="onb-rcpt-ref">Transfer reference / teller no.</label>
+        <input id="onb-rcpt-ref" type="text" placeholder="e.g. TRF-928374">
+      </div>
+      <div>
+        <label for="onb-rcpt-date">Transfer date</label>
+        <input id="onb-rcpt-date" type="date">
+      </div>
+      <div>
+        <label for="onb-rcpt-file">Receipt image or PDF</label>
+        <input id="onb-rcpt-file" type="file" accept="image/*,.pdf">
+      </div>
+      <div class="err" id="onb-rcpt-err"></div>
+      <button class="btn" id="btn-onb-upload" type="button">Submit onboarding receipt</button>
+    </div>
+
+    <div class="card stack">
+      <div class="row">
+        <div>
+          <div style="font-size:14px;font-weight:800">Profile &amp; KYC Details</div>
+          <div class="hint" style="margin-top:4px">Complete your biodata, NIN/BVN, passport photo, bank &amp; next of kin.</div>
+        </div>
+        <button class="btn sm ghost" id="btn-onb-open-kyc" type="button">Update KYC</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ PROFILE & FULL KYC ══════════════ -->
+<section class="view" data-view="profile">
+  <div class="topbar">
+    <button class="icon-btn" id="btn-prof-back" type="button" aria-label="Back">&#8249;</button>
+    <div class="who">Profile &amp; KYC</div>
+    <div class="spacer"></div>
+    <span class="pill" id="prof-kyc-pill">0%</span>
+  </div>
+
+  <div class="stack">
+    <div id="prof-pending-notice" class="card hidden" style="border-color:var(--gold)">
+      <div style="font-size:12.5px;font-weight:800;color:var(--gold)">Pending Executive Sign-Off</div>
+      <div class="hint" id="prof-pending-text" style="margin-top:4px"></div>
+    </div>
+
+    <div class="card stack">
+      <div class="kpi">PASSPORT PHOTOGRAPH</div>
+      <div class="avatar-row">
+        <img id="prof-photo-preview" class="avatar-prev" alt="Passport" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><rect width='64' height='64' fill='%23091426'/><text x='50%' y='54%' dominant-baseline='middle' text-anchor='middle' fill='%239FB2CA' font-size='11' font-family='sans-serif'>PHOTO</text></svg>">
+        <div style="flex:1;min-width:0">
+          <input id="prof-photo-file" type="file" accept="image/*">
+          <input id="prof-photo-base64" type="hidden">
+          <p class="hint" style="margin-top:6px">Clear headshot (auto-compressed).</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="card stack">
+      <div class="kpi">PERSONAL BIODATA &amp; IDENTITY</div>
+      <div class="grid2">
+        <div>
+          <label for="prof-gender">Gender</label>
+          <select id="prof-gender">
+            <option value="">Select…</option>
+            <option value="MALE">Male</option>
+            <option value="FEMALE">Female</option>
+          </select>
+        </div>
+        <div>
+          <label for="prof-marital">Marital status</label>
+          <select id="prof-marital">
+            <option value="">Select…</option>
+            <option value="SINGLE">Single</option>
+            <option value="MARRIED">Married</option>
+            <option value="DIVORCED">Divorced</option>
+            <option value="WIDOWED">Widowed</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid2">
+        <div>
+          <label for="prof-dob">Date of birth</label>
+          <input id="prof-dob" type="date">
+        </div>
+        <div>
+          <label for="prof-occupation">Occupation</label>
+          <input id="prof-occupation" type="text" placeholder="e.g. Software Engineer">
+        </div>
+      </div>
+      <div class="grid2">
+        <div>
+          <label for="prof-nin">NIN (11 digits)</label>
+          <input id="prof-nin" type="text" inputmode="numeric" maxlength="11" placeholder="11-digit NIN">
+        </div>
+        <div>
+          <label for="prof-bvn">BVN (11 digits)</label>
+          <input id="prof-bvn" type="text" inputmode="numeric" maxlength="11" placeholder="11-digit BVN">
+        </div>
+      </div>
+    </div>
+
+    <div class="card stack">
+      <div class="kpi">CONTACT &amp; ADDRESS (DUAL SIGN-OFF ON CHANGE)</div>
+      <div>
+        <label for="prof-email">Email</label>
+        <input id="prof-email" type="email" placeholder="you@example.com">
+      </div>
+      <div>
+        <label for="prof-phone">Phone / WhatsApp</label>
+        <input id="prof-phone" type="tel" inputmode="tel" placeholder="08031234567">
+      </div>
+      <div>
+        <label for="prof-address">Residential address</label>
+        <input id="prof-address" type="text" placeholder="House no, street, city">
+      </div>
+    </div>
+
+    <div class="card stack">
+      <div class="kpi">PAYOUT BANK ACCOUNT</div>
+      <div class="bank-wrap">
+        <label for="prof-bank-name">Commercial bank (search)</label>
+        <input id="prof-bank-name" type="text" autocomplete="off" placeholder="Type to search banks…">
+        <input id="prof-bank-code" type="hidden">
+        <div id="prof-bank-list" class="bank-dd hidden"></div>
+      </div>
+      <div>
+        <label for="prof-bank-acc-num">NUBAN account number (10 digits)</label>
+        <input id="prof-bank-acc-num" type="text" inputmode="numeric" maxlength="10" placeholder="10-digit account number">
+      </div>
+      <div>
+        <label for="prof-bank-acc-name">Account holder name</label>
+        <input id="prof-bank-acc-name" type="text" placeholder="Auto-filled after verification">
+        <div id="prof-bank-status" class="hint" style="margin-top:6px"></div>
+      </div>
+    </div>
+
+    <div class="card stack">
+      <div class="kpi">NEXT OF KIN</div>
+      <div>
+        <label for="prof-nok-name">Full name</label>
+        <input id="prof-nok-name" type="text" placeholder="Next of kin full name">
+      </div>
+      <div class="grid2">
+        <div>
+          <label for="prof-nok-rel">Relationship</label>
+          <input id="prof-nok-rel" type="text" placeholder="e.g. Spouse, Sibling">
+        </div>
+        <div>
+          <label for="prof-nok-phone">Phone number</label>
+          <input id="prof-nok-phone" type="tel" inputmode="tel" placeholder="08031234567">
+        </div>
+      </div>
+      <div>
+        <label for="prof-nok-address">Address</label>
+        <input id="prof-nok-address" type="text" placeholder="Residential address">
+      </div>
+    </div>
+
+    <div class="err" id="prof-err"></div>
+    <button class="btn teal" id="btn-prof-save" type="button">Save Profile &amp; KYC</button>
+    <div id="prof-save-msg" class="hint center"></div>
   </div>
 </section>
 
@@ -672,8 +980,10 @@
   </div>
   <nav>
     <button class="navitem" data-nav="dashboard" type="button"><span class="ic">&#127968;</span> Dashboard</button>
+    <button class="navitem hidden" id="drawer-nav-onboarding" data-nav="onboarding" type="button"><span class="ic">&#9989;</span> Complete Onboarding</button>
+    <button class="navitem" data-nav="profile" type="button"><span class="ic">&#128100;</span> Profile &amp; KYC</button>
     <button class="navitem" data-nav="payment" type="button"><span class="ic">&#128179;</span> Make Payment</button>
-    <button class="navitem" data-nav="bills" type="button"><span class="ic">&#129534;</span> Bill Payments <span class="pill paid" style="margin-left:6px">NEW</span></button>
+    <button class="navitem hidden" data-nav="bills" type="button"><span class="ic">&#129534;</span> Bill Payments <span class="pill paid" style="margin-left:6px">NEW</span></button>
     <button class="navitem" data-nav="transactions" type="button"><span class="ic">&#128220;</span> Transaction History</button>
     <button class="navitem" data-nav="notifications" type="button"><span class="ic">&#128276;</span> Notifications <span class="ext-arrow hidden" id="drawer-notif-count"></span></button>
     <button class="navitem" data-nav="health" type="button"><span class="ic">&#128200;</span> Financial Health</button>
@@ -683,7 +993,6 @@
     <button class="navitem ext" data-ext="marketplace" type="button"><span class="ic">&#128722;</span> Marketplace <span class="ext-arrow">&#8599;</span></button>
     <button class="navitem ext" data-ext="targets" type="button"><span class="ic">&#127919;</span> Target Savings <span class="ext-arrow">&#8599;</span></button>
     <button class="navitem ext" data-ext="dues" type="button"><span class="ic">&#128203;</span> Dues &amp; Statement <span class="ext-arrow">&#8599;</span></button>
-    <button class="navitem ext" data-ext="profile" type="button"><span class="ic">&#128100;</span> My Profile <span class="ext-arrow">&#8599;</span></button>
     <button class="navitem ext" data-ext="" type="button"><span class="ic">&#127760;</span> Open Full App <span class="ext-arrow">&#8599;</span></button>
     <div class="sect-title" style="margin:14px 10px 4px">SESSION</div>
     <button class="navitem" data-nav="lock" type="button"><span class="ic">&#128274;</span> Lock app</button>

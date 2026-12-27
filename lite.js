@@ -41,6 +41,35 @@
     _toastTimer = setTimeout(function () { t.classList.remove("show"); }, 3200);
   }
 
+  function copyText(text, label) {
+    var valStr = String(text || "").trim();
+    if (!valStr) return;
+    var okMsg = (label || "Text") + " copied.";
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(valStr).then(function () { toast(okMsg); }).catch(function () {
+        fallbackCopy(valStr, okMsg);
+      });
+    } else {
+      fallbackCopy(valStr, okMsg);
+    }
+  }
+  function fallbackCopy(valStr, okMsg) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = valStr;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      toast(okMsg);
+    } catch (_) {
+      toast(valStr);
+    }
+  }
+
   function ngn(v) {
     var n = Number(v || 0);
     if (!isFinite(n)) n = 0;
@@ -318,7 +347,7 @@
       if (state.user && state.user.must_change_password) { openPasswordChange("password"); return; }
       await ensureDeviceToken();
       var existingPin = await Store.get(K_PIN_HASH);
-      if (existingPin) { openDashboard(); }
+      if (existingPin) { await routeAfterAuth(); }
       else { startPinSetup(); }
     } catch (e) {
       setText("login-err", e.message || "Sign-in failed.");
@@ -367,7 +396,7 @@
       await Store.set(K_PIN_SALT, salt);
       await Store.set(K_PIN_HASH, hash);
       toast("PIN created. Use it to sign in next time.");
-      openDashboard();
+      routeAfterAuth();
     });
   }
 
@@ -393,7 +422,7 @@
       state.token = data.token;
       state.user = data.user;
       if (state.user && state.user.must_change_password) { openPasswordChange("device"); return; }
-      openDashboard();
+      await routeAfterAuth();
     } catch (e) {
       if (e.status === 401 && (e.code === "PASSWORD_CHANGED" || e.code === "PASSWORD_RESET")) {
         // The member changed (or an admin reset) their password on another device.
@@ -465,7 +494,7 @@
       }
       await ensureDeviceToken();
       var existingPin = await Store.get(K_PIN_HASH);
-      if (existingPin) openDashboard();
+      if (existingPin) await routeAfterAuth();
       else startPinSetup();
     } catch (e) {
       if (errEl) errEl.textContent = e.message || "Could not update your password.";
@@ -619,12 +648,20 @@
   }
 
   var K_PENDING_SQD = "wmc_pending_squad_ref";
+  var K_PENDING_SQD_PURPOSE = "wmc_pending_squad_purpose";
 
-  function setPendingSquadRef(ref) {
-    try { if (ref) localStorage.setItem(K_PENDING_SQD, String(ref)); } catch (_) {}
+  function setPendingSquadRef(ref, purpose) {
+    try {
+      if (ref) localStorage.setItem(K_PENDING_SQD, String(ref));
+      if (purpose) localStorage.setItem(K_PENDING_SQD_PURPOSE, String(purpose));
+      else localStorage.removeItem(K_PENDING_SQD_PURPOSE);
+    } catch (_) {}
   }
   function clearPendingSquadRef() {
-    try { localStorage.removeItem(K_PENDING_SQD); } catch (_) {}
+    try {
+      localStorage.removeItem(K_PENDING_SQD);
+      localStorage.removeItem(K_PENDING_SQD_PURPOSE);
+    } catch (_) {}
   }
 
   async function squadPay() {
@@ -673,12 +710,26 @@
       // silently stranded.
       var credited = cr && (cr.status === "ALREADY_PROCESSED" || (cr.status === "SUCCESS" && cr.member_id));
       if (credited) {
+        var sqPurpose = "";
+        try { sqPurpose = localStorage.getItem(K_PENDING_SQD_PURPOSE) || ""; } catch (_) {}
         clearPendingSquadRef();
         try {
           if (window.history && window.history.replaceState) {
             window.history.replaceState({}, "", window.location.pathname);
           }
         } catch (_) {}
+        if (sqPurpose === "REGISTRATION" && state.user && state.user.id) {
+          try {
+            await api("/api/members/" + state.user.id + "/squad-registration-success", {
+              method: "POST",
+              body: { transaction_ref: ref }
+            });
+          } catch (_) {}
+          state.user.registration_fee_paid = true;
+          toast("Onboarding fee confirmed! All cooperative features are now active.");
+          openDashboard();
+          return;
+        }
         toast("Payment received. Your account has been credited.");
         loadDashboard();
       } else if (cr && cr.status === "UNMATCHED") {
@@ -1148,6 +1199,9 @@
   async function openSettings() {
     showView("settings");
     show("change-pin-panel", false);
+    show("change-pw-panel", false);
+    ["spw-old", "spw-new", "spw-confirm"].forEach(function (id) { var e = $(id); if (e) e.value = ""; });
+    setText("spw-err", "");
     var toggle = $("fp-toggle");
     var avail = await Bio.available();
     if (toggle) {
@@ -1628,6 +1682,486 @@
     }
   }
 
+  // ══════════════════════ SIGNUP, ONBOARDING & FULL KYC ══════════════════════
+  var liteBanks = [];
+  var liteBanksLoaded = false;
+  var lastRegisteredCode = "";
+
+  function openRegister() {
+    ["reg-first-name", "reg-last-name", "reg-email", "reg-phone", "reg-address", "reg-preferred-savings"].forEach(function (id) {
+      var e = $(id); if (e) e.value = "";
+    });
+    setText("reg-err", "");
+    show("reg-form-card", true);
+    show("reg-success-card", false);
+    show("reg-bank-box", false);
+    showView("register");
+  }
+
+  async function submitRegistration() {
+    var errEl = $("reg-err");
+    if (errEl) errEl.textContent = "";
+    var first = val("reg-first-name");
+    var last = val("reg-last-name");
+    var email = val("reg-email");
+    var phone = val("reg-phone");
+    var address = val("reg-address");
+    var employment = val("reg-employment") || "SALARY_EARNER";
+    var prefRaw = val("reg-preferred-savings");
+    var prefSavings = prefRaw ? parseFloat(prefRaw) : null;
+
+    if (!first || !last || !email || !phone || !address) {
+      if (errEl) errEl.textContent = "Please fill in all required fields (*).";
+      return;
+    }
+
+    var btn = $("btn-reg-submit");
+    if (btn) { btn.disabled = true; btn.textContent = "Creating account\u2026"; }
+    try {
+      var data = await api("/api/register", {
+        method: "POST",
+        auth: false,
+        body: {
+          first_name: first,
+          last_name: last,
+          email: email,
+          phone: phone,
+          employment_status: employment,
+          contribution_tier: "STANDARD",
+          residential_address: address,
+          identification_type: "NIN",
+          password: null,
+          preferred_monthly_savings: (prefSavings && isFinite(prefSavings) && prefSavings > 0) ? prefSavings : null
+        }
+      });
+      var code = data.member_code || "";
+      var pwd = data.default_password || "";
+      lastRegisteredCode = code;
+      setText("reg-out-code", code || "\u2014");
+      setText("reg-out-password", pwd || "\u2014");
+      if (data.message) setText("reg-success-msg", data.message);
+      var bankBox = $("reg-bank-box");
+      if (bankBox && data.bank_details && data.bank_details.account_number) {
+        bankBox.innerHTML = acctHtml(data.bank_details.bank_name || "Cooperative Bank", data.bank_details.account_number, data.bank_details.account_name);
+        show("reg-bank-box", true);
+      } else if (bankBox) {
+        show("reg-bank-box", false);
+      }
+      show("reg-form-card", false);
+      show("reg-success-card", true);
+      toast("Account created! Copy your temporary password.");
+    } catch (e) {
+      if (errEl) errEl.textContent = e.message || "Could not complete registration.";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Create account"; }
+    }
+  }
+
+  function updateOnboardingNavVisibility() {
+    var paid = !!(state.user && state.user.registration_fee_paid);
+    show("drawer-nav-onboarding", !paid);
+  }
+
+  async function routeAfterAuth() {
+    var u = state.user || {};
+    var mid = u.id;
+    var paid = Boolean(u.registration_fee_paid);
+    if (mid && !u.is_admin_only) {
+      try {
+        var onb = await api("/api/members/" + mid + "/onboarding-status");
+        if (onb && typeof onb.registration_fee_paid !== "undefined") {
+          paid = Boolean(onb.registration_fee_paid);
+          state.user.registration_fee_paid = paid;
+        }
+      } catch (_) {}
+    }
+    updateOnboardingNavVisibility();
+    if (!paid && !u.is_admin_only) {
+      openOnboarding();
+      return;
+    }
+    openDashboard();
+  }
+
+  var _onbTotalFee = 3000.0;
+  async function openOnboarding() {
+    showView("onboarding");
+    var mid = state.user && state.user.id;
+    if (!mid) return;
+    setText("onb-rcpt-err", "");
+    try {
+      var data = await api("/api/members/" + mid + "/onboarding-status");
+      var paid = Boolean(data.registration_fee_paid);
+      if (state.user) state.user.registration_fee_paid = paid;
+      updateOnboardingNavVisibility();
+
+      var fb = data.fee_breakdown || {};
+      _onbTotalFee = Number(fb.total_amount || 3000.0);
+      var ent = Number(fb.entrance_fee || 2000.0);
+      var pass = Number(fb.passbook_fee || 1000.0);
+      setText("onb-fee-total", ngn(_onbTotalFee));
+      setText("onb-fee-breakdown", "Entrance Fee: " + ngn(ent) + " \u00B7 Passbook & ID: " + ngn(pass));
+
+      var pill = $("onb-status-pill");
+      var vs = String(data.registration_verification_status || "PENDING").toUpperCase();
+      if (paid) {
+        if (pill) { pill.textContent = "CONFIRMED"; pill.className = "pill paid"; }
+        setText("onb-status-text", "Your onboarding fee is confirmed! Redirecting to dashboard\u2026");
+        setTimeout(openDashboard, 700);
+        return;
+      } else if (vs === "RECEIPT_UPLOADED") {
+        if (pill) { pill.textContent = "UNDER REVIEW"; pill.className = "pill part"; }
+        setText("onb-status-text", "Your transfer receipt has been uploaded and is awaiting Treasury verification, or you can pay instantly with Squad.");
+      } else {
+        if (pill) { pill.textContent = "AWAITING PAYMENT"; pill.className = "pill due"; }
+        setText("onb-status-text", "Pay your statutory onboarding fee via Squad for instant activation, or transfer to the cooperative bank account and upload your receipt.");
+      }
+
+      var bankBody = $("onb-bank-body");
+      if (bankBody) {
+        var bd = data.bank_details;
+        if (bd && bd.account_number) {
+          bankBody.innerHTML = acctHtml(bd.bank_name || "Polaris Bank", bd.account_number, bd.account_name);
+        } else {
+          bankBody.innerHTML = '<p class="hint">Cooperative bank details are currently unavailable. Use Squad Pay above.</p>';
+        }
+      }
+      var dtEl = $("onb-rcpt-date");
+      if (dtEl && !dtEl.value) dtEl.value = isoDate(new Date());
+    } catch (e) {
+      toast(e.message || "Could not load onboarding status.");
+    }
+  }
+
+  async function payOnboardingWithSquad() {
+    var btn = $("btn-onb-squad");
+    if (btn) { btn.disabled = true; btn.textContent = "Starting checkout\u2026"; }
+    try {
+      var res = await api("/api/squad/initialize", {
+        method: "POST",
+        body: { amount: _onbTotalFee || 3000.0, purpose: "Registration Fee", callback_url: MAIN_APP_URL + "/lite" }
+      });
+      var d = (res && res.data) || {};
+      var url = d.checkout_url || d.checkoutUrl || d.url;
+      if (url) {
+        setPendingSquadRef(d.transaction_ref || d.reference || "", "REGISTRATION");
+        window.location.href = url;
+      } else {
+        toast("Could not start Squad checkout. Please try again.");
+      }
+    } catch (e) {
+      toast(e.message || "Squad checkout failed.");
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Pay Onboarding Fee with Squad"; }
+    }
+  }
+
+  async function submitOnboardingReceipt() {
+    var ref = val("onb-rcpt-ref");
+    var dt = val("onb-rcpt-date") || isoDate(new Date());
+    var fileEl = $("onb-rcpt-file");
+    var file = fileEl && fileEl.files ? fileEl.files[0] : null;
+    var errEl = $("onb-rcpt-err");
+    if (errEl) errEl.textContent = "";
+    if (!ref || ref.length < 3) { if (errEl) errEl.textContent = "Enter the transfer reference (at least 3 characters)."; return; }
+    if (!file) { if (errEl) errEl.textContent = "Attach your payment receipt."; return; }
+
+    var btn = $("btn-onb-upload");
+    if (btn) { btn.disabled = true; btn.textContent = "Uploading\u2026"; }
+    try {
+      var fd = new FormData();
+      fd.append("file", file);
+      var up = await api("/api/upload", { method: "POST", body: fd });
+      var mid = state.user && state.user.id;
+      await api("/api/members/" + mid + "/upload-registration-receipt", {
+        method: "POST",
+        body: {
+          payment_reference: ref,
+          receipt_url: up.file_url,
+          receipt_filename: file.name || "receipt",
+          payment_method: "BANK_TRANSFER",
+          amount: _onbTotalFee || 3000.0,
+          payment_date: dt
+        }
+      });
+      toast("Onboarding receipt submitted for Treasury confirmation.");
+      ["onb-rcpt-ref"].forEach(function (id) { var e = $(id); if (e) e.value = ""; });
+      if (fileEl) fileEl.value = "";
+      openOnboarding();
+    } catch (e) {
+      if (errEl) errEl.textContent = e.message || "Could not submit onboarding receipt.";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Submit onboarding receipt"; }
+    }
+  }
+
+  async function submitSettingsPasswordChange() {
+    var errEl = $("spw-err");
+    var oldP = $("spw-old") ? $("spw-old").value : "";
+    var newP = $("spw-new") ? $("spw-new").value : "";
+    var confP = $("spw-confirm") ? $("spw-confirm").value : "";
+    if (errEl) errEl.textContent = "";
+    if (!oldP || !newP || !confP) { if (errEl) errEl.textContent = "Fill in all password fields."; return; }
+    if (newP.length < 8) { if (errEl) errEl.textContent = "Your new password must be at least 8 characters."; return; }
+    if (newP !== confP) { if (errEl) errEl.textContent = "The new passwords do not match."; return; }
+    if (oldP === newP) { if (errEl) errEl.textContent = "Choose a different password."; return; }
+
+    var btn = $("btn-spw-submit");
+    if (btn) { btn.disabled = true; btn.textContent = "Updating\u2026"; }
+    try {
+      await api("/api/auth/change-password", { method: "POST", body: { old_password: oldP, new_password: newP } });
+      await Store.del(K_DEVICE_TOKEN);
+      await ensureDeviceToken();
+      ["spw-old", "spw-new", "spw-confirm"].forEach(function (id) { var e = $(id); if (e) e.value = ""; });
+      show("change-pw-panel", false);
+      toast("Password updated successfully.");
+    } catch (e) {
+      if (errEl) errEl.textContent = e.message || "Could not update password.";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Update password"; }
+    }
+  }
+
+  // ── Profile & Full KYC ────────────────────────────────────────────────────
+  async function loadLiteBanks() {
+    if (liteBanksLoaded && liteBanks.length) return liteBanks;
+    var sources = ["/api/squad/banks", "/api/verifyme/banks"];
+    for (var i = 0; i < sources.length; i++) {
+      try {
+        var res = await api(sources[i], { auth: false });
+        if (res && Array.isArray(res.data) && res.data.length) {
+          liteBanks = res.data.slice().sort(function (a, b) {
+            return String(a.name || "").localeCompare(String(b.name || ""));
+          });
+          liteBanksLoaded = true;
+          return liteBanks;
+        }
+      } catch (_) {}
+    }
+    return liteBanks;
+  }
+
+  function renderLiteBankDropdown(filter) {
+    var listEl = $("prof-bank-list");
+    if (!listEl) return;
+    var q = String(filter || "").trim().toLowerCase();
+    var matches = liteBanks.filter(function (b) {
+      return !q || String(b.name || "").toLowerCase().indexOf(q) !== -1;
+    }).slice(0, 60);
+    if (!matches.length) {
+      listEl.innerHTML = '<div class="bank-dd-item" style="color:var(--muted)">No matching banks</div>';
+    } else {
+      listEl.innerHTML = matches.map(function (b) {
+        return '<button type="button" class="bank-dd-item" data-bname="' + esc(b.name || "") + '" data-bcode="' + esc(b.code || "") + '">' +
+          esc(b.name || "") + '</button>';
+      }).join("");
+    }
+    show("prof-bank-list", true);
+  }
+
+  function selectLiteBank(name, code) {
+    var nEl = $("prof-bank-name"), cEl = $("prof-bank-code");
+    if (nEl) nEl.value = name;
+    if (cEl) cEl.value = code;
+    show("prof-bank-list", false);
+    var acc = val("prof-bank-acc-num");
+    if (acc.length === 10 && /^\d+$/.test(acc)) verifyLiteAccountName();
+  }
+
+  async function verifyLiteAccountName() {
+    var bName = val("prof-bank-name");
+    var bCode = val("prof-bank-code");
+    var accNum = val("prof-bank-acc-num");
+    var accNameEl = $("prof-bank-acc-name");
+    var stEl = $("prof-bank-status");
+
+    if (!bName) { if (stEl) stEl.textContent = "Select a bank from the list first."; return; }
+    if (!bCode) {
+      var match = liteBanks.find(function (b) { return String(b.name || "").toLowerCase() === bName.toLowerCase(); });
+      if (match) { bCode = match.code; if ($("prof-bank-code")) $("prof-bank-code").value = bCode; }
+      else { if (stEl) stEl.textContent = "Pick a bank from the dropdown to get its code."; return; }
+    }
+    if (!accNum || accNum.length !== 10 || !/^\d+$/.test(accNum)) {
+      if (stEl) stEl.textContent = "Enter a valid 10-digit NUBAN account number.";
+      return;
+    }
+
+    if (stEl) { stEl.className = "hint warn"; stEl.textContent = "Verifying account name\u2026"; }
+    var qs = "bank_code=" + encodeURIComponent(bCode) + "&account_number=" + encodeURIComponent(accNum);
+    var resolved = "";
+    var paths = ["/api/squad/resolve-account", "/api/verifyme/account"];
+    for (var i = 0; i < paths.length; i++) {
+      try {
+        var r = await api(paths[i] + "?" + qs);
+        var nm = r && r.data && r.data.account_name;
+        if (nm) { resolved = String(nm).trim(); break; }
+      } catch (_) {}
+    }
+
+    if (resolved && accNameEl) {
+      accNameEl.value = resolved.toUpperCase();
+      accNameEl.readOnly = true;
+      accNameEl.dataset.autoFilled = "verified";
+      if (stEl) { stEl.className = "hint good"; stEl.textContent = "Account verified: " + resolved.toUpperCase(); }
+    } else {
+      var fallbackName = (state.user && state.user.full_name ? String(state.user.full_name).trim() : "").toUpperCase();
+      if (accNameEl) {
+        accNameEl.readOnly = false;
+        if (fallbackName) {
+          accNameEl.placeholder = fallbackName;
+          if (!accNameEl.value.trim() || accNameEl.dataset.autoFilled) {
+            accNameEl.value = fallbackName;
+            accNameEl.dataset.autoFilled = "fallback";
+          }
+        }
+      }
+      if (stEl) {
+        stEl.className = "hint warn";
+        stEl.textContent = fallbackName
+          ? "Pending live bank lookup \u2014 using member full name (" + fallbackName + "). You may edit if needed."
+          : "Could not verify account name automatically. Please enter it manually.";
+      }
+    }
+  }
+
+  function handleLitePassportPick(file) {
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function (ev) {
+      var img = new Image();
+      img.onload = function () {
+        var maxSide = 360;
+        var w = img.width, h = img.height;
+        if (w > maxSide || h > maxSide) {
+          if (w >= h) { h = Math.round(h * maxSide / w); w = maxSide; }
+          else { w = Math.round(w * maxSide / h); h = maxSide; }
+        }
+        var c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        c.getContext("2d").drawImage(img, 0, 0, w, h);
+        var b64 = c.toDataURL("image/jpeg", 0.78);
+        if ($("prof-photo-base64")) $("prof-photo-base64").value = b64;
+        if ($("prof-photo-preview")) $("prof-photo-preview").src = b64;
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function openProfile() {
+    showView("profile");
+    setText("prof-err", "");
+    setText("prof-save-msg", "");
+    var backBtn = $("btn-prof-back");
+    if (backBtn) {
+      backBtn.onclick = function () {
+        if (state.user && !state.user.registration_fee_paid && !state.user.is_admin_only) openOnboarding();
+        else openDashboard();
+      };
+    }
+    loadLiteBanks();
+    var mid = state.user && state.user.id;
+    if (!mid) return;
+    try {
+      var p = await api("/api/members/" + mid + "/profile");
+      var kyc = Number(p.kyc_completion_percent || 0);
+      var pill = $("prof-kyc-pill");
+      if (pill) {
+        pill.textContent = kyc + "%";
+        pill.className = "pill " + (kyc >= 100 ? "paid" : kyc >= 50 ? "part" : "due");
+      }
+      if (p.pending_contact_change && Array.isArray(p.pending_contact_change.fields) && p.pending_contact_change.fields.length) {
+        setText("prof-pending-text", "Changes to " + p.pending_contact_change.fields.join(", ") + " are awaiting President + General Secretary approval.");
+        show("prof-pending-notice", true);
+      } else {
+        show("prof-pending-notice", false);
+      }
+      var setVal = function (id, v) { var e = $(id); if (e) e.value = v || ""; };
+      setVal("prof-gender", (p.gender || "").toUpperCase());
+      setVal("prof-marital", (p.marital_status || "").toUpperCase());
+      setVal("prof-dob", p.date_of_birth ? String(p.date_of_birth).slice(0, 10) : "");
+      setVal("prof-occupation", p.occupation);
+      setVal("prof-nin", p.national_id_nin || p.identification_number);
+      setVal("prof-bvn", p.bvn);
+      setVal("prof-email", p.email);
+      setVal("prof-phone", p.phone || p.phone_number);
+      setVal("prof-address", p.residential_address);
+      setVal("prof-bank-name", p.bank_name);
+      setVal("prof-bank-acc-num", p.bank_account_number);
+      setVal("prof-bank-acc-name", p.bank_account_name);
+      if ($("prof-bank-acc-name")) {
+        $("prof-bank-acc-name").readOnly = false;
+        if (state.user && state.user.full_name) $("prof-bank-acc-name").placeholder = String(state.user.full_name).toUpperCase();
+      }
+      if (p.passport_photo) {
+        if ($("prof-photo-base64")) $("prof-photo-base64").value = p.passport_photo;
+        if ($("prof-photo-preview")) $("prof-photo-preview").src = p.passport_photo;
+      }
+      var nok = p.next_of_kin || {};
+      setVal("prof-nok-name", p.next_of_kin_name || nok.full_name || nok.name);
+      setVal("prof-nok-rel", p.next_of_kin_relationship || nok.relationship);
+      setVal("prof-nok-phone", p.next_of_kin_phone || nok.phone);
+      setVal("prof-nok-address", p.next_of_kin_address || nok.address);
+    } catch (e) {
+      setText("prof-err", e.message || "Could not load your profile.");
+    }
+  }
+
+  async function saveProfile() {
+    var errEl = $("prof-err");
+    var msgEl = $("prof-save-msg");
+    if (errEl) errEl.textContent = "";
+    if (msgEl) msgEl.textContent = "";
+    var mid = state.user && state.user.id;
+    if (!mid) return;
+
+    var nin = val("prof-nin");
+    var phone = val("prof-phone");
+    var payload = {
+      gender: val("prof-gender") || null,
+      marital_status: val("prof-marital") || null,
+      date_of_birth: val("prof-dob") || null,
+      occupation: val("prof-occupation") || null,
+      national_id_nin: nin || null,
+      identification_number: nin || null,
+      bvn: val("prof-bvn") || null,
+      email: val("prof-email") || null,
+      phone: phone || null,
+      phone_number: phone || null,
+      residential_address: val("prof-address") || null,
+      bank_name: val("prof-bank-name") || null,
+      bank_account_number: val("prof-bank-acc-num") || null,
+      bank_account_name: val("prof-bank-acc-name") || null,
+      passport_photo: ($("prof-photo-base64") && $("prof-photo-base64").value) || null,
+      next_of_kin_name: val("prof-nok-name") || null,
+      next_of_kin_relationship: val("prof-nok-rel") || null,
+      next_of_kin_phone: val("prof-nok-phone") || null,
+      next_of_kin_address: val("prof-nok-address") || null
+    };
+
+    var btn = $("btn-prof-save");
+    if (btn) { btn.disabled = true; btn.textContent = "Saving\u2026"; }
+    try {
+      var res = await api("/api/members/" + mid + "/profile", { method: "POST", body: payload });
+      var kyc = Number((res && res.kyc_completion_percent) || 0);
+      var pill = $("prof-kyc-pill");
+      if (pill) {
+        pill.textContent = kyc + "%";
+        pill.className = "pill " + (kyc >= 100 ? "paid" : kyc >= 50 ? "part" : "due");
+      }
+      var msg = "Profile & KYC saved (" + kyc + "% complete).";
+      if (res && res.contact_changes_pending && Array.isArray(res.pending_fields)) {
+        msg += " Changes to " + res.pending_fields.join(", ") + " queued for President & General Secretary approval.";
+      }
+      if (msgEl) msgEl.textContent = msg;
+      toast("Profile & KYC saved.");
+    } catch (e) {
+      if (errEl) errEl.textContent = e.message || "Could not save profile.";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Save Profile & KYC"; }
+    }
+  }
+
   // ══════════════════════ WIRING ══════════════════════
   function wire() {
     // Connectivity awareness: reflect state in the banner and refresh live data
@@ -1648,11 +2182,57 @@
 
     var lb = $("login-btn"); if (lb) lb.onclick = doPasswordLogin;
     var lp = $("login-password"); if (lp) lp.addEventListener("keydown", function (e) { if (e.key === "Enter") doPasswordLogin(); });
+    var obReg = $("btn-open-register"); if (obReg) obReg.onclick = openRegister;
+    var regBack = $("btn-reg-back"); if (regBack) regBack.onclick = function () { showLogin(""); };
+    var regToLog = $("btn-reg-to-login"); if (regToLog) regToLog.onclick = function () { showLogin(""); };
+    var regSub = $("btn-reg-submit"); if (regSub) regSub.onclick = submitRegistration;
+    var cpCode = $("btn-copy-reg-code"); if (cpCode) cpCode.onclick = function () { copyText(val("reg-out-code") || ($("reg-out-code") && $("reg-out-code").textContent), "Member Code"); };
+    var cpPwd = $("btn-copy-reg-password"); if (cpPwd) cpPwd.onclick = function () { copyText($("reg-out-password") && $("reg-out-password").textContent, "Temporary Password"); };
+    var regGo = $("btn-reg-proceed-login");
+    if (regGo) regGo.onclick = function () {
+      if (lastRegisteredCode) {
+        try { localStorage.setItem("wmc_lite_last_id", lastRegisteredCode); } catch (_) {}
+        if ($("login-identifier")) $("login-identifier").value = lastRegisteredCode;
+      }
+      if ($("login-password")) $("login-password").value = "";
+      showLogin("Enter your copied temporary password to sign in.");
+    };
+
+    var onbSq = $("btn-onb-squad"); if (onbSq) onbSq.onclick = payOnboardingWithSquad;
+    var onbUp = $("btn-onb-upload"); if (onbUp) onbUp.onclick = submitOnboardingReceipt;
+    var onbKyc = $("btn-onb-open-kyc"); if (onbKyc) onbKyc.onclick = openProfile;
+
+    var pFile = $("prof-photo-file"); if (pFile) pFile.onchange = function () { if (pFile.files && pFile.files[0]) handleLitePassportPick(pFile.files[0]); };
+    var pbName = $("prof-bank-name");
+    if (pbName) {
+      pbName.onfocus = function () { loadLiteBanks().then(function () { renderLiteBankDropdown(pbName.value); }); };
+      pbName.oninput = function () { if ($("prof-bank-code")) $("prof-bank-code").value = ""; renderLiteBankDropdown(pbName.value); };
+      pbName.onblur = function () { setTimeout(function () { show("prof-bank-list", false); }, 200); };
+    }
+    var pbList = $("prof-bank-list");
+    if (pbList) {
+      pbList.addEventListener("mousedown", function (e) {
+        var item = e.target.closest(".bank-dd-item");
+        if (item && item.getAttribute("data-bcode")) {
+          e.preventDefault();
+          selectLiteBank(item.getAttribute("data-bname"), item.getAttribute("data-bcode"));
+        }
+      });
+    }
+    var pbAcc = $("prof-bank-acc-num");
+    if (pbAcc) pbAcc.oninput = function () { if (pbAcc.value.trim().length === 10) verifyLiteAccountName(); };
+    var pSave = $("btn-prof-save"); if (pSave) pSave.onclick = saveProfile;
 
     var pws = $("btn-pwc-submit"); if (pws) pws.onclick = submitPasswordChange;
     ["pwc-old", "pwc-new", "pwc-confirm"].forEach(function (id) {
       var e = $(id); if (e) e.addEventListener("keydown", function (ev) { if (ev.key === "Enter") submitPasswordChange(); });
     });
+    var opw = $("btn-open-pw-settings");
+    if (opw) opw.onclick = function () {
+      var p = $("change-pw-panel");
+      if (p) p.classList.toggle("hidden");
+    };
+    var spwSub = $("btn-spw-submit"); if (spwSub) spwSub.onclick = submitSettingsPasswordChange;
 
     var fp = $("btn-fp-unlock"); if (fp) fp.onclick = fingerprintUnlock;
     var up = $("btn-use-password"); if (up) up.onclick = function () { showLogin(""); };
@@ -1701,7 +2281,15 @@
       b.onclick = function () {
         var nav = b.getAttribute("data-nav");
         closeDrawer();
+        var unpaid = state.user && !state.user.registration_fee_paid && !state.user.is_admin_only;
+        if (unpaid && ["dashboard", "payment", "transactions", "health", "bills"].indexOf(nav) !== -1) {
+          toast("Please complete your onboarding fee first.");
+          openOnboarding();
+          return;
+        }
         if (nav === "dashboard") openDashboard();
+        else if (nav === "onboarding") openOnboarding();
+        else if (nav === "profile") openProfile();
         else if (nav === "payment") openPayment();
         else if (nav === "bills") openBills();
         else if (nav === "transactions") openTransactions();

@@ -17,8 +17,9 @@ var EXECUTIVE_DESKS = {
     subtabs: [
       { key: "fin", label: "💰 Finance Desk" },
       { key: "polaris", label: "💳 Payments Desk", badgeId: "tab-polaris-badge" },
-      { key: "reconciliation", label: "📑 Bank Reconciliation", badgeId: "tab-reconciliation-badge" },
-      { key: "utilities", label: "🏦 Bill Payments" }
+      { key: "reconciliation", label: "📑 Bank Reconciliation", badgeId: "tab-reconciliation-badge" }
+      // Temporarily hidden pending Squad VAS/Wallet activation:
+      // , { key: "utilities", label: "🏦 Bill Payments" }
     ]
   },
   credit: {
@@ -10610,6 +10611,28 @@ function selectBank(prefix, bankName, bankCode) {
   }
 }
 
+function getMemberFallbackAccountName(prefix) {
+  if (prefix === "profile") {
+    return (currentUser && currentUser.full_name ? String(currentUser.full_name).trim() : "");
+  }
+  if (prefix === "admin-add" || prefix === "admin-edit") {
+    const fn = (document.getElementById(`${prefix}-first-name`)?.value || "").trim();
+    const on = (document.getElementById(`${prefix}-other-names`)?.value || "").trim();
+    const ln = (document.getElementById(`${prefix}-last-name`)?.value || "").trim();
+    const joined = [fn, on, ln].filter(Boolean).join(" ").trim();
+    if (joined) return joined;
+    if (prefix === "admin-edit") {
+      const disp = (document.getElementById("admin-edit-display-name")?.textContent || "").trim();
+      if (disp && disp !== "---") return disp;
+    }
+    return "";
+  }
+  if (prefix === "coop-add") {
+    return "Wealthbridge Multipurpose Cooperative Society Limited";
+  }
+  return "";
+}
+
 async function verifyAccountName(prefix) {
   const ids = getBankFormIds(prefix);
   if (!ids) return;
@@ -10669,11 +10692,28 @@ async function verifyAccountName(prefix) {
   if (accName && accNameInput) {
     accNameInput.value = accName.toUpperCase();
     accNameInput.readOnly = true;
+    accNameInput.dataset.autoFilled = "verified";
     setVerifyStatus(statusEl, `✅ Account verified: <strong>${escapeHtml(accName.toUpperCase())}</strong>`, "success");
   } else {
-    // Stay tolerant: leave the name editable so the user can type it manually.
-    if (accNameInput) accNameInput.readOnly = false;
-    setVerifyStatus(statusEl, `⚠️ ${lastError || "Account verification failed."}`, "error");
+    // Pending live Squad/VerifyMe resolution: dynamically fall back to the member's full name
+    // as placeholder (and pre-fill if blank or previously auto-filled), while keeping it editable.
+    const fallbackName = getMemberFallbackAccountName(prefix);
+    if (accNameInput) {
+      accNameInput.readOnly = false;
+      if (fallbackName) {
+        const upperFallback = fallbackName.toUpperCase();
+        accNameInput.placeholder = upperFallback;
+        if (!accNameInput.value.trim() || accNameInput.dataset.autoFilled) {
+          accNameInput.value = upperFallback;
+          accNameInput.dataset.autoFilled = "fallback";
+        }
+      }
+    }
+    if (fallbackName) {
+      setVerifyStatus(statusEl, `ℹ️ Pending live bank lookup — using member full name (<strong>${escapeHtml(fallbackName.toUpperCase())}</strong>). You may edit if needed.`, "info");
+    } else {
+      setVerifyStatus(statusEl, `⚠️ ${lastError || "Account verification failed."}`, "error");
+    }
   }
 }
 

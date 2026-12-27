@@ -3988,3 +3988,27 @@ Executive-only routes (`Depends(require_permission("view_executive_console"))`):
 - Verified with `python -m py_compile squad_service.py wbmf_db.py wbmf_api.py migrate_data_utility_loan.py`,
   `node --check app.js`, and `node --check lite.js`.
 ================================================================================
+SECTION 51: LITE / APK SELF-SERVICE SIGNUP, ONBOARDING, FULL KYC & PASSWORD MANAGEMENT
+================================================================================
+
+1. OVERVIEW
+-----------
+Added full member self-service lifecycle inside the Lite/APK WebView app
+(`/lite`, served from `lite.html` and `lite.js`), requiring no new APK binary:
+- Public Member Signup (`data-view="register"`) -> `POST /api/register`
+- On-screen random temporary password & Member Code display with one-tap Copy
+- Forced first-login password change (`data-view="password-change"`) + voluntary
+  "Change login password" in Settings (`data-view="settings"`)
+- Onboarding fee gate (`data-view="onboarding"`) with Squad checkout
+  (`purpose="Registration Fee"` + `squad-registration-success`) and bank transfer
+  receipt upload (`POST /api/upload` + `POST /api/members/{id}/upload-registration-receipt`)
+- Full Profile & KYC editor (`data-view="profile"`) with passport photo
+  compression, personal biodata, NIN/BVN, contact/address, searchable bank
+  dropdown + account lookup (with dynamic member full name fallback), and
+  Next of Kin (`GET/POST /api/members/{id}/profile`).
+
+2. VERIFICATION
+---------------
+- `node --check lite.js` -> OK (EXIT 0).
+- DOM ID alignment check between `lite.html` and `lite.js` -> 0 missing IDs.
+================================================================================
