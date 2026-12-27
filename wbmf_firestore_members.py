@@ -423,12 +423,15 @@ class FirestoreMembersMixin:
         return {"status": "SUCCESS", "message": f"Modification request rejected. Reason: {reason or 'Failed verification.'}"}
 
     def upload_registration_receipt(self, member_id: int, receipt_url: str, payment_reference: str = "", **kwargs) -> Dict[str, Any]:
-        self.fs.set_doc("members", str(member_id), {
+        reg_doc = {
             "registration_receipt_url": receipt_url,
             "registration_payment_reference": payment_reference,
             "registration_verification_status": "RECEIPT_UPLOADED",
             "updated_at": self._now_iso(),
-        })
+        }
+        if kwargs.get("bank_name"):
+            reg_doc["registration_bank_name"] = str(kwargs["bank_name"]).strip()
+        self.fs.set_doc("members", str(member_id), reg_doc)
         return {"status": "success", "registration_verification_status": "RECEIPT_UPLOADED"}
 
     def verify_registration_payment(self, member_id: int, admin_id: Any = None, action: str = None, notes: str = None, officer_id: Any = None, approved: Optional[bool] = None, **kwargs) -> Dict[str, Any]:

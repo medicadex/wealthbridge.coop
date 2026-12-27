@@ -22320,7 +22320,7 @@ async function loadVerifiedRemittancesTable() {
             <span class="font-mono text-[10px] text-slate-500">${memCode}</span>
           </td>
           <td class="p-3 text-slate-700 text-xs">
-            <span class="font-semibold block">${t.payment_method || 'BANK_TRANSFER'}</span>
+            <span class="font-semibold block">${(t.bank_name && (!t.payment_method || ['BANK_TRANSFER', 'POLARIS_BANK_TRANSFER', 'MANUAL_BANK_TRANSFER'].includes(String(t.payment_method).toUpperCase()))) ? `DIRECT_TRANSFER: ${t.bank_name}` : (t.payment_method || 'BANK_TRANSFER')}</span>
             <span class="text-[10px] font-bold uppercase tracking-wider ${isInflow ? 'text-emerald-700' : 'text-rose-700'}">${t.transaction_type}</span>
           </td>
           <td class="p-3 text-right font-mono font-black ${isInflow ? 'text-emerald-700' : 'text-rose-700'} text-sm">
@@ -22357,7 +22357,8 @@ function openTxnDistributionModal(idx) {
 
   document.getElementById("modal-dist-ref").textContent = t.channel_reference || t.group_key;
   document.getElementById("modal-dist-member").textContent = `${t.member_name} (${t.member_code})`;
-  document.getElementById("modal-dist-channel").textContent = `${t.payment_method} (${t.transaction_type})`;
+  const _ch = (t.bank_name && (!t.payment_method || ['BANK_TRANSFER', 'POLARIS_BANK_TRANSFER', 'MANUAL_BANK_TRANSFER'].includes(String(t.payment_method).toUpperCase()))) ? `DIRECT_TRANSFER: ${t.bank_name}` : (t.payment_method || 'BANK_TRANSFER');
+  document.getElementById("modal-dist-channel").textContent = `${_ch} (${t.transaction_type})`;
   document.getElementById("modal-dist-amount").textContent = formatNaira(t.amount);
 
   const tbody = document.getElementById("modal-dist-tbody");

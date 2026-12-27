@@ -952,6 +952,10 @@ class WealthbridgeFirestoreDB(
                 row["member_name"] = minfo.get("member_name") or (f"Member #{mid}" if mid else "Society")
             if not row.get("member_code"):
                 row["member_code"] = minfo.get("member_code") or (f"ID-{mid}" if mid else "-")
+            _pm = str(row.get("payment_method") or "").strip()
+            _bn = str(row.get("bank_name") or "").strip()
+            if _bn and _pm.upper() in ("", "BANK_TRANSFER", "POLARIS_BANK_TRANSFER", "MANUAL_BANK_TRANSFER"):
+                row["payment_method"] = f"DIRECT_TRANSFER: {_bn}"
             enriched.append(row)
 
         if since and since.strip():
@@ -1105,7 +1109,7 @@ class WealthbridgeFirestoreDB(
                 "phone": m.get("phone"),
                 "amount": reg_fee_total,
                 "payment_date": str(m.get("updated_at") or m.get("created_at") or "")[:10],
-                "bank_name": "Polaris Bank Limited (Registration)",
+                "bank_name": str(m.get("registration_bank_name") or "").strip() or "Polaris Bank Limited (Registration)",
                 "payment_reference": ref,
                 "narration": "Statutory Registration & Passbook Onboarding Fee",
                 "receipt_url": m.get("registration_receipt_url"),
