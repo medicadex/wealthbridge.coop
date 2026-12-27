@@ -2506,6 +2506,7 @@
         else if (nav === "transactions") openTransactions();
         else if (nav === "notifications") openNotifications();
         else if (nav === "health") openHealth();
+        else if (nav === "disputes") { setText("lite-dispute-err", ""); setText("lite-dispute-msg", ""); showView("disputes"); }
         else if (nav === "settings") openSettings();
         else if (nav === "lock") lockApp();
       };

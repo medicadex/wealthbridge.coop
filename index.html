@@ -2190,6 +2190,13 @@
               </div>
               <span id="sidebar-kyc-badge" class="px-2 py-0.5 rounded text-[10px] font-black bg-slate-800 text-amber-300">0%</span>
             </a>
+
+            <button type="button" onclick="openMemberDisputeModal()" id="sidebar-link-dispute" class="w-full sidebar-nav-item flex items-center justify-between px-3.5 py-3 rounded-xl transition text-slate-300 hover:text-white hover:bg-white/5 text-left">
+              <div class="flex items-center gap-3">
+                <span class="text-base">⚖️</span>
+                <span>Dispute / Complaint</span>
+              </div>
+            </button>
           </div>
 
           <!-- EXECUTIVE GOVERNANCE NAVIGATION (Strict Executive Console Mode) -->
@@ -2529,6 +2536,10 @@
 
           <button onclick="openLoginModal()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition flex items-center gap-1">
             <span>🔄 Switch User</span>
+          </button>
+
+          <button type="button" onclick="openMemberDisputeModal()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition flex items-center gap-1">
+            <span>⚖️ Dispute</span>
           </button>
 
           <button onclick="showPublicLanding()" class="px-3 py-2 text-xs font-bold rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 transition">

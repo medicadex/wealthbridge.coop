@@ -932,9 +932,18 @@
     <div class="err" id="prof-err"></div>
     <button class="btn teal" id="btn-prof-save" type="button">Save Profile &amp; KYC</button>
     <div id="prof-save-msg" class="hint center"></div>
+  </div>
+</section>
 
-    <div class="card stack" style="margin-top:14px">
-      <div class="kpi">DISPUTE / COMPLAINT (ART. 26)</div>
+<!-- ══════════════ DISPUTE / COMPLAINT (STANDALONE) ══════════════ -->
+<section class="view" data-view="disputes">
+  <div class="topbar">
+    <button class="icon-btn" data-back="dashboard" type="button" aria-label="Back">&#8249;</button>
+    <div class="who">Dispute &amp; Complaint</div>
+  </div>
+  <div class="stack">
+    <div class="card stack">
+      <div class="kpi">LODGE A DISPUTE / COMPLAINT (ART. 26)</div>
       <div class="hint">Submit a formal complaint or ledger dispute directly to the Secretariat (wealthbridge.coopsociety@gmail.com).</div>
       <div>
         <label for="lite-dispute-cat">Category</label>
@@ -957,7 +966,7 @@
       </div>
       <div>
         <label for="lite-dispute-desc">Details</label>
-        <textarea id="lite-dispute-desc" rows="3" placeholder="Explain the issue, dates, and expected resolution"></textarea>
+        <textarea id="lite-dispute-desc" rows="4" placeholder="Explain the issue, dates, and expected resolution"></textarea>
       </div>
       <div class="err" id="lite-dispute-err"></div>
       <button class="btn navy" id="btn-lite-dispute-submit" type="button">Submit Dispute &amp; Notify Secretariat</button>
@@ -1048,6 +1057,7 @@
     <button class="navitem" data-nav="transactions" type="button"><span class="ic">&#128220;</span> Transaction History</button>
     <button class="navitem" data-nav="notifications" type="button"><span class="ic">&#128276;</span> Notifications <span class="ext-arrow hidden" id="drawer-notif-count"></span></button>
     <button class="navitem" data-nav="health" type="button"><span class="ic">&#128200;</span> Financial Health</button>
+    <button class="navitem" data-nav="disputes" type="button"><span class="ic">&#9878;</span> Dispute / Complaint</button>
     <button class="navitem" data-nav="settings" type="button"><span class="ic">&#9881;</span> Settings</button>
     <div class="sect-title" style="margin:14px 10px 4px">MORE IN THE FULL APP</div>
     <button class="navitem ext" data-ext="loans" type="button"><span class="ic">&#128181;</span> Loan Request <span class="ext-arrow">&#8599;</span></button>
