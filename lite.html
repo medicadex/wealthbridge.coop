@@ -342,6 +342,9 @@
     <div style="margin-top:14px">
       <button class="link" id="btn-use-password" type="button">Sign in with password instead</button>
     </div>
+    <div style="margin-top:10px">
+      <button class="link" id="btn-switch-user" type="button" style="color:var(--muted)">Sign in as another user</button>
+    </div>
   </div>
 </section>
 
@@ -1012,8 +1015,22 @@
   </div>
 </div>
 
+<!-- In-app Squad Checkout Modal (WebView-safe fallback if inline widget is unavailable) -->
+<div id="squad-checkout-modal" class="modal hidden" style="padding:0">
+  <div style="width:100%;height:100%;display:flex;flex-direction:column;background:var(--navy)">
+    <div class="topbar" style="padding:12px 16px;margin:0;border-bottom:1px solid var(--line)">
+      <div class="who" style="font-size:15px">Squad Secure Checkout</div>
+      <div class="spacer"></div>
+      <button class="btn sm teal" id="btn-sq-done" type="button" style="margin-right:8px">Verify</button>
+      <button class="icon-btn" id="btn-sq-close" type="button" aria-label="Close">&times;</button>
+    </div>
+    <iframe id="squad-checkout-frame" src="about:blank" style="flex:1;width:100%;border:none;background:#fff" allow="payment"></iframe>
+  </div>
+</div>
+
 <div id="toast" class="toast"></div>
 
-<script src="/lite.js"></script>
+<script src="https://checkout.squadco.com/widget/squad.min.js" defer></script>
+<script src="/lite.js?v=20261227-security-v1"></script>
 </body>
 </html>

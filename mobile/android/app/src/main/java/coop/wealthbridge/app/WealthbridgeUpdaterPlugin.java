@@ -21,6 +21,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
 
 /**
  * Minimal first-party Capacitor plugin that powers in-app updates for the
@@ -99,6 +100,22 @@ public class WealthbridgeUpdaterPlugin extends Plugin {
             call.reject("A 'url' is required.");
             return;
         }
+        try {
+            Uri parsed = Uri.parse(url);
+            String scheme = parsed.getScheme() != null ? parsed.getScheme().toLowerCase() : "";
+            String host = parsed.getHost() != null ? parsed.getHost().toLowerCase() : "";
+            boolean allowedHost = host.equals("wealthbridge-app.onrender.com")
+                || host.equals("github.com")
+                || host.endsWith(".githubusercontent.com");
+            if (!"https".equals(scheme) || !allowedHost) {
+                call.reject("Update URL must use HTTPS from an authorized Wealthbridge host.");
+                return;
+            }
+        } catch (Exception ex) {
+            call.reject("Invalid update URL.");
+            return;
+        }
+        final String expectedSha256 = call.getString("sha256", "").trim().toLowerCase();
         final String fileName = call.getString("fileName", "wealthbridge-update.apk");
         if (!installsAllowed()) {
             call.reject("INSTALL_PERMISSION_REQUIRED");
@@ -128,16 +145,31 @@ public class WealthbridgeUpdaterPlugin extends Plugin {
                     }
                     InputStream in = conn.getInputStream();
                     FileOutputStream out = new FileOutputStream(apk);
+                    MessageDigest digest = MessageDigest.getInstance("SHA-256");
                     try {
                         byte[] buffer = new byte[16384];
                         int read;
                         while ((read = in.read(buffer)) > 0) {
                             out.write(buffer, 0, read);
+                            digest.update(buffer, 0, read);
                         }
                         out.flush();
                     } finally {
                         try { out.close(); } catch (Exception ignored) {}
                         try { in.close(); } catch (Exception ignored) {}
+                    }
+
+                    if (!expectedSha256.isEmpty()) {
+                        byte[] hashBytes = digest.digest();
+                        StringBuilder hex = new StringBuilder(hashBytes.length * 2);
+                        for (byte b : hashBytes) {
+                            hex.append(String.format("%02x", b & 0xff));
+                        }
+                        if (!expectedSha256.equals(hex.toString())) {
+                            apk.delete();
+                            call.reject("Update package failed SHA-256 integrity verification.");
+                            return;
+                        }
                     }
 
                     PackageManager pm = ctx.getPackageManager();

@@ -21425,15 +21425,35 @@ function openViewReceiptModal(fileUrl, filename, reference) {
   const isImg = ["jpg", "jpeg", "png", "webp", "gif"].includes(ext);
   const isPdf = ext === "pdf";
 
-  if (isImg && imgEl) {
-    imgEl.src = fileUrl;
-    imgEl.classList.remove("hidden");
-  } else if (isPdf && iframeEl) {
-    iframeEl.src = fileUrl;
-    iframeEl.classList.remove("hidden");
-  } else if (fallbackEl) {
-    if (dlLink) dlLink.href = fileUrl;
-    fallbackEl.classList.remove("hidden");
+  if (window._lastReceiptBlobUrl) {
+    try { URL.revokeObjectURL(window._lastReceiptBlobUrl); } catch (_) {}
+    window._lastReceiptBlobUrl = null;
+  }
+
+  const showTarget = (resolvedUrl) => {
+    if (isImg && imgEl) {
+      imgEl.src = resolvedUrl;
+      imgEl.classList.remove("hidden");
+    } else if (isPdf && iframeEl) {
+      iframeEl.src = resolvedUrl;
+      iframeEl.classList.remove("hidden");
+    } else if (fallbackEl) {
+      if (dlLink) dlLink.href = resolvedUrl;
+      fallbackEl.classList.remove("hidden");
+    }
+  };
+
+  if (fileUrl && String(fileUrl).startsWith("/uploads/")) {
+    fetch(fileUrl, { headers: { ...(typeof getAuthHeaders === "function" ? getAuthHeaders() : {}) } })
+      .then(r => { if (!r.ok) throw new Error("Failed to load receipt"); return r.blob(); })
+      .then(blob => {
+        const blobUrl = URL.createObjectURL(blob);
+        window._lastReceiptBlobUrl = blobUrl;
+        showTarget(blobUrl);
+      })
+      .catch(() => showTarget(fileUrl));
+  } else {
+    showTarget(fileUrl);
   }
 
   modal.classList.remove("hidden");

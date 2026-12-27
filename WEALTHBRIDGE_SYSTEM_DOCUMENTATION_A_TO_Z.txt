@@ -4012,3 +4012,49 @@ Added full member self-service lifecycle inside the Lite/APK WebView app
 - `node --check lite.js` -> OK (EXIT 0).
 - DOM ID alignment check between `lite.html` and `lite.js` -> 0 missing IDs.
 ================================================================================
+SECTION 52: LITE / APK SECURITY HARDENING, SWITCH USER & IN-APP SQUAD CHECKOUT
+================================================================================
+
+1. BACKEND SECURITY HARDENING (wbmf_api.py)
+-------------------------------------------
+- Upload Limits & Validation (`POST /api/upload`):
+  * Enforced `MAX_UPLOAD_BYTES = 1_000_000` (1 MB, matching Firestore 1 MiB limit),
+    returning HTTP 413 for oversized payloads.
+  * Added `_valid_upload_magic(ext, head)` to verify file header magic bytes
+    for PDF, JPG, PNG, WEBP, DOCX, DOC, and UTF-8 TXT.
+- Authenticated Receipt & KYC Access:
+  * Removed unauthenticated `app.mount("/uploads", StaticFiles(...))`.
+  * Added authenticated `@app.get("/uploads/{filename}")` and
+    `@app.get("/api/uploads/{filename}")` (`_serve_authenticated_upload`)
+    restricting access to the uploading member (`wmc_{id}_...`) or executive/
+    treasury officers (`app.js` `openViewReceiptModal` fetches `/uploads/...`
+    with Bearer auth and renders via `URL.createObjectURL`).
+- Public Signup Rate Limit:
+  * Added `_enforce_register_rate_limit(request)` on `POST /api/register`
+    (sliding window: max 5 attempts per IP per 15 minutes, HTTP 429).
+- No-Cache Mobile Delivery:
+  * `/lite` (`lite.html`) and `/lite.js` now return
+    `Cache-Control: no-cache, no-store, must-revalidate`.
+
+2. LITE / APK SECURITY & UX (lite.html, lite.js, mobile/android)
+----------------------------------------------------------------
+- Stored XSS Fix: `acctHtml()` and `renderDva()` now escape all dynamic values
+  via `esc(...)`.
+- PII Cache Exclusion & 401 Interceptor: `api()` excludes `/profile` and
+  `/onboarding-status` from `localStorage` caching, and clears `state.token` +
+  `clearReadCache()` on HTTP 401.
+- 4-Digit PIN Brute-Force Lockout: `unlockWithPin()` tracks failed attempts in
+  `Store` (`wmc_login_pin_fails`) and wipes device credentials (`forgetDevice()`)
+  after 5 wrong attempts.
+- Switch User on PIN Screen: Added "Sign in as another user" (`#btn-switch-user`,
+  `switchUser()`) below the PIN login UI to clear saved device credentials and
+  return to a clean password login screen.
+- In-App Squad Checkout: Added `squad.min.js` inline overlay + `#squad-checkout-modal`
+  iframe fallback (`launchSquadCheckoutInApp`) in `lite.html` / `lite.js` so
+  both Dues & Onboarding Squad payments stay inside the app instead of opening
+  the external browser.
+- Native Android Hardening:
+  * `AndroidManifest.xml`: set `android:allowBackup="false"`.
+  * `WealthbridgeUpdaterPlugin.java` & `lite.js`: enforce HTTPS + allowlisted
+    hosts on `apk_url` and verify optional `sha256` digest before APK install.
+================================================================================

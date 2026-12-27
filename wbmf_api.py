@@ -447,6 +447,22 @@ def _record_failed_login(request: Request, identifier: str) -> None:
     _persist_attempts(key, attempts)
 
 
+def _enforce_register_rate_limit(request: Request) -> None:
+    """Sliding-window IP rate limit on public /api/register (max 5 per 15 min)."""
+    ip = _client_ip(request)
+    key = f"reg|{ip}"
+    now = time.time()
+    with _auth_lock:
+        attempts = [s for s in _login_attempts.get(key, []) if now - s < LOGIN_WINDOW_SECONDS]
+        if len(attempts) >= MAX_LOGIN_ATTEMPTS:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many registration attempts from this network. Please wait 15 minutes and try again.",
+            )
+        attempts.append(now)
+        _login_attempts[key] = attempts
+
+
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -2016,11 +2032,12 @@ def issue_fine(payload: IssueFineRequest, _: Dict[str, Any] = Depends(require_pe
 # 4. REGISTRATION & PUBLIC SERVICES
 # -----------------------------------------------------------------------------
 @app.post("/api/register")
-def register_member(payload: RegistrationRequest):
+def register_member(payload: RegistrationRequest, request: Request):
     """
     Registers a new member into PENDING_KYC status.
     Validates incomplete entries and checks for duplicate emails or phone numbers.
     """
+    _enforce_register_rate_limit(request)
     try:
         data = payload.dict()
         result = db.register_new_member(data)
@@ -2138,7 +2155,19 @@ def root():
 @app.get("/lite")
 def lite_root():
     """Serves the lightweight member app (v2.0) used by the mobile shell."""
-    return FileResponse(os.path.join(os.path.dirname(__file__), "lite.html"))
+    return FileResponse(
+        os.path.join(os.path.dirname(__file__), "lite.html"),
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
+
+@app.get("/lite.js")
+def lite_script():
+    """Serves lite.js with no-cache headers so Android WebView picks up deploys immediately."""
+    return FileResponse(
+        os.path.join(os.path.dirname(__file__), "lite.js"),
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 
 @app.get("/api/config")
 def get_configuration(
@@ -4980,21 +5009,67 @@ def get_member_id_card_pdf(
 # =============================================================================
 
 # --- A. FILE UPLOAD HANDLER (Receipts & Evidence Documents) ---
+MAX_UPLOAD_BYTES = 1_000_000  # 1 MB (aligns with Firestore 1 MiB document/image limit)
+
+
+def _valid_upload_magic(ext: str, head: bytes) -> bool:
+    if ext == ".pdf":
+        return head.startswith(b"%PDF-")
+    if ext in (".jpg", ".jpeg"):
+        return head.startswith(b"\xff\xd8\xff")
+    if ext == ".png":
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext == ".webp":
+        return len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    if ext == ".docx":
+        return head.startswith(b"PK\x03\x04")
+    if ext == ".doc":
+        return head.startswith(b"\xd0\xcf\x11\xe0")
+    if ext == ".txt":
+        try:
+            head.decode("utf-8")
+            return True
+        except UnicodeDecodeError:
+            return False
+    return False
+
+
 @app.post("/api/upload")
 async def upload_file(
     file: UploadFile = File(...),
     user: Dict[str, Any] = Depends(get_current_user)
 ):
     """
-    Uploads supporting documentation (PDF, JPG, PNG, DOCX, TXT) for
+    Uploads supporting documentation (PDF, JPG, PNG, WEBP, DOCX, DOC, TXT) for
     loan appeals, manual bank payment receipts, or KYC verification.
+    Enforces a 1 MB size cap (Firestore limit) and magic-byte header validation.
     """
     allowed_extensions = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".docx", ".doc", ".txt"}
-    ext = os.path.splitext(file.filename)[1].lower()
+    ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in allowed_extensions:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file format '{ext}'. Allowed: {', '.join(allowed_extensions)}"
+            detail=f"Unsupported file format '{ext}'. Allowed: {', '.join(sorted(allowed_extensions))}"
+        )
+
+    chunks: List[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="File is too large. Maximum allowed upload size is 1 MB (Firestore limit)."
+            )
+        chunks.append(chunk)
+    raw_bytes = b"".join(chunks)
+    if not raw_bytes or not _valid_upload_magic(ext, raw_bytes[:32]):
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file contents do not match the declared file type."
         )
 
     upload_dir = os.path.join(os.path.dirname(__file__), "uploads")
@@ -5004,7 +5079,7 @@ async def upload_file(
     dest_path = os.path.join(upload_dir, safe_name)
 
     with open(dest_path, "wb") as f_out:
-        shutil.copyfileobj(file.file, f_out)
+        f_out.write(raw_bytes)
 
     # Non-blocking automated backup to Google Drive (no-op if unconfigured)
     gdrive_backup.backup_file_async(dest_path, safe_name, file.content_type)
@@ -5015,7 +5090,7 @@ async def upload_file(
         "file_url": rel_url,
         "filename": file.filename,
         "mime_type": file.content_type,
-        "size": os.path.getsize(dest_path)
+        "size": len(raw_bytes)
     }
 
 
@@ -7585,7 +7660,37 @@ def allocate_floating_suspense(
 
 
 os.makedirs(os.path.join(os.path.dirname(__file__), "uploads"), exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "uploads")), name="uploads")
+
+
+def _serve_authenticated_upload(filename: str, user: Dict[str, Any]) -> FileResponse:
+    safe = os.path.basename(filename or "")
+    if not safe or safe != filename or ".." in safe:
+        raise HTTPException(status_code=400, detail="Invalid filename.")
+    parts = safe.split("_")
+    owner_id = parts[1] if len(parts) >= 3 and parts[0] == "wmc" else None
+    is_exec = bool(
+        user.get("is_executive")
+        or user.get("is_admin_only")
+        or {"manage_members", "verify_contributions", "view_all_members", "executive_oversight"}.intersection(user.get("permissions", []))
+    )
+    if not is_exec and (not owner_id or str(user.get("id")) != str(owner_id)):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to view this file.")
+    path = os.path.join(os.path.dirname(__file__), "uploads", safe)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Uploaded file not found.")
+    return FileResponse(path)
+
+
+@app.get("/uploads/{filename}")
+def get_uploaded_file(filename: str, user: Dict[str, Any] = Depends(get_current_user)):
+    """Authenticated access to uploaded receipts and KYC documents."""
+    return _serve_authenticated_upload(filename, user)
+
+
+@app.get("/api/uploads/{filename}")
+def get_uploaded_file_api(filename: str, user: Dict[str, Any] = Depends(get_current_user)):
+    """Authenticated /api alias for uploaded receipts and KYC documents."""
+    return _serve_authenticated_upload(filename, user)
 
 
 # =============================================================================

@@ -14,7 +14,9 @@
   var K_DEVICE_TOKEN = "wmc_device_token";
   var K_PIN_HASH = "wmc_login_pin_hash";
   var K_PIN_SALT = "wmc_login_pin_salt";
+  var K_PIN_FAILS = "wmc_login_pin_fails";
   var K_FP_ENABLED = "wmc_fingerprint_enabled";
+  var MAX_PIN_ATTEMPTS = 5;
 
   var state = {
     token: null,
@@ -201,9 +203,12 @@
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(body);
     }
-    // Authenticated JSON reads are cached; auth/handshake routes never are.
-    var cacheable = method === "GET" && opts.auth !== false &&
-      path.indexOf("/api/") === 0 && path.indexOf("/api/auth/") !== 0;
+    // Authenticated JSON reads are cached; auth & sensitive PII routes never are.
+    var cacheable = method === "GET" && opts.auth !== false && opts.cache !== false &&
+      path.indexOf("/api/") === 0 &&
+      path.indexOf("/api/auth/") !== 0 &&
+      path.indexOf("/profile") === -1 &&
+      path.indexOf("/onboarding-status") !== -1 === false;
 
     var res;
     try {
@@ -219,6 +224,14 @@
     var data = {};
     try { data = await res.json(); } catch (_) {}
     if (!res.ok) {
+      if (res.status === 401 && opts.auth !== false) {
+        state.token = null;
+        clearReadCache();
+        Store.get(K_PIN_HASH).then(function (h) {
+          if (h) showUnlock();
+          else showLogin("Your session expired. Please sign in again.");
+        });
+      }
       var err = new Error(extractErr(data, "Request failed (" + res.status + ")."));
       err.status = res.status;
       err.code = data && data.code;
@@ -402,16 +415,37 @@
 
   function unlockWithPin(entered) {
     Store.get(K_PIN_SALT).then(function (salt) {
-      if (!salt) { showLogin(); return; }
+      if (!salt) { showLogin(""); return; }
       return sha256Hex(salt + entered).then(function (hash) {
-        return Store.get(K_PIN_HASH).then(function (stored) {
-          if (stored && hash === stored) { pinError("unlock", ""); return deviceLogin(); }
+        return Store.get(K_PIN_HASH).then(async function (stored) {
+          if (stored && hash === stored) {
+            await Store.del(K_PIN_FAILS);
+            pinError("unlock", "");
+            return deviceLogin();
+          }
+          var fails = parseInt((await Store.get(K_PIN_FAILS)) || "0", 10) + 1;
+          await Store.set(K_PIN_FAILS, String(fails));
           pin.buffer = "";
           renderDots();
-          pinError("unlock", "Incorrect PIN. Please try again.");
+          if (fails >= MAX_PIN_ATTEMPTS) {
+            await forgetDevice();
+            showLogin("Too many incorrect PIN attempts. Please sign in with your password.");
+            return;
+          }
+          pinError("unlock", "Incorrect PIN (" + (MAX_PIN_ATTEMPTS - fails) + " attempt" + (MAX_PIN_ATTEMPTS - fails === 1 ? "" : "s") + " left).");
         });
       });
     });
+  }
+
+  async function switchUser() {
+    state.token = null;
+    state.user = null;
+    await forgetDevice();
+    try { localStorage.removeItem("wmc_lite_last_id"); } catch (_) {}
+    if ($("login-identifier")) $("login-identifier").value = "";
+    if ($("login-password")) $("login-password").value = "";
+    showLogin("");
   }
 
   async function deviceLogin() {
@@ -455,6 +489,7 @@
     await Store.del(K_DEVICE_TOKEN);
     await Store.del(K_PIN_HASH);
     await Store.del(K_PIN_SALT);
+    await Store.del(K_PIN_FAILS);
     await Store.del(K_FP_ENABLED);
   }
 
@@ -617,10 +652,10 @@
 
   function acctHtml(bank, acct, name) {
     return '<div class="acct">' +
-      '<div class="kpi">' + (bank || "Bank") + '</div>' +
-      '<div class="acctno">' + (acct || "\u2014") + '</div>' +
-      '<div class="muted" style="font-size:12px">' + (name || "") + '</div>' +
-      (acct ? '<div style="text-align:right;margin-top:10px"><button type="button" class="copy" data-copy="' + acct + '">Copy account number</button></div>' : "") +
+      '<div class="kpi">' + esc(bank || "Bank") + '</div>' +
+      '<div class="acctno">' + esc(acct || "\u2014") + '</div>' +
+      '<div class="muted" style="font-size:12px">' + esc(name || "") + '</div>' +
+      (acct ? '<div style="text-align:right;margin-top:10px"><button type="button" class="copy" data-copy="' + esc(acct) + '">Copy account number</button></div>' : "") +
       '</div>';
   }
 
@@ -635,7 +670,7 @@
     var box = $("dva-body");
     if (!box) return;
     if (resp && resp.is_locked) {
-      box.innerHTML = '<p class="hint">' + (resp.message || "Your dedicated virtual account is not yet available. Complete your compulsory KYC to unlock it.") + '</p>';
+      box.innerHTML = '<p class="hint">' + esc(resp.message || "Your dedicated virtual account is not yet available. Complete your compulsory KYC to unlock it.") + '</p>';
       return;
     }
     var d = (resp && resp.data) || null;
@@ -664,6 +699,58 @@
     } catch (_) {}
   }
 
+  function closeSquadIframeModal(verify) {
+    var f = $("squad-checkout-frame");
+    if (f) f.src = "about:blank";
+    show("squad-checkout-modal", false);
+    if (verify) verifyPendingSquad();
+  }
+
+  async function launchSquadCheckoutInApp(opts) {
+    var amt = Number(opts.amount || 0);
+    var ref = opts.ref || "";
+    var checkoutUrl = opts.checkoutUrl || "";
+    var email = (state.user && state.user.email) || "wealthbridge.coopsociety@gmail.com";
+    var SquadCtor = (typeof window.squad !== "undefined" && window.squad)
+      || (typeof Squad !== "undefined" && Squad)
+      || (typeof SquadWidget !== "undefined" && SquadWidget)
+      || null;
+
+    if (SquadCtor && ref) {
+      try {
+        var pkRes = await api("/api/squad/public-key", { auth: false, cache: false });
+        var pubKey = (pkRes && pkRes.public_key) || "";
+        if (pubKey) {
+          var inst = new SquadCtor({
+            key: pubKey,
+            email: email,
+            amount: Math.round(amt * 100),
+            currency_code: "NGN",
+            transaction_ref: ref,
+            onLoad: function () {},
+            onClose: function () { verifyPendingSquad(); },
+            onSuccess: function () { verifyPendingSquad(); }
+          });
+          inst.setup();
+          inst.open();
+          return;
+        }
+      } catch (_) {}
+    }
+
+    if (checkoutUrl) {
+      var frame = $("squad-checkout-frame");
+      if (frame) {
+        frame.src = checkoutUrl;
+        show("squad-checkout-modal", true);
+        return;
+      }
+      window.location.href = checkoutUrl;
+    } else {
+      toast("Could not start Squad checkout. Please try again.");
+    }
+  }
+
   async function squadPay() {
     var amt = parseFloat(val("squad-amount"));
     if (!isFinite(amt) || amt <= 0) { toast("Enter a valid amount to pay."); return; }
@@ -676,12 +763,9 @@
       });
       var d = (res && res.data) || {};
       var url = d.checkout_url || d.checkoutUrl || d.url;
-      if (url) {
-        // Remember the reference so the payment is verified and credited automatically
-        // when checkout returns to the app — no PWA round-trip needed.
-        setPendingSquadRef(d.transaction_ref || d.reference || "");
-        window.location.href = url;
-      } else { toast("Could not start Squad checkout. Please try again."); }
+      var ref = d.transaction_ref || d.reference || "";
+      if (ref) setPendingSquadRef(ref, "");
+      await launchSquadCheckoutInApp({ amount: amt, purpose: "Monthly Contribution", ref: ref, checkoutUrl: url });
     } catch (e) {
       toast(e.message || "Squad checkout failed.");
     } finally {
@@ -1173,7 +1257,18 @@
           return;
         }
         if (!man.apk_url) throw new Error("No download link is configured.");
-        await p.installApk({ url: man.apk_url, fileName: "wealthbridge-" + man.versionName + ".apk" });
+        var parsedApkUrl;
+        try { parsedApkUrl = new URL(man.apk_url); } catch (_) { throw new Error("Invalid update download URL."); }
+        var h = parsedApkUrl.hostname.toLowerCase();
+        var allowedHost = (h === "wealthbridge-app.onrender.com" || h === "github.com" || h.slice(-18) === ".githubusercontent.com");
+        if (parsedApkUrl.protocol !== "https:" || !allowedHost) {
+          throw new Error("Update URL must use HTTPS from an authorized Wealthbridge host.");
+        }
+        await p.installApk({
+          url: man.apk_url,
+          fileName: "wealthbridge-" + man.versionName + ".apk",
+          sha256: man.sha256 || ""
+        });
         toast("Follow the prompts to install the update.");
         hideUpdateModal();
       } catch (e) {
@@ -1714,6 +1809,10 @@
       if (errEl) errEl.textContent = "Please fill in all required fields (*).";
       return;
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      if (errEl) errEl.textContent = "Please enter a valid email address.";
+      return;
+    }
 
     var btn = $("btn-reg-submit");
     if (btn) { btn.disabled = true; btn.textContent = "Creating account\u2026"; }
@@ -1778,6 +1877,7 @@
     updateOnboardingNavVisibility();
     if (!paid && !u.is_admin_only) {
       openOnboarding();
+      verifyPendingSquad();
       return;
     }
     openDashboard();
@@ -1843,12 +1943,9 @@
       });
       var d = (res && res.data) || {};
       var url = d.checkout_url || d.checkoutUrl || d.url;
-      if (url) {
-        setPendingSquadRef(d.transaction_ref || d.reference || "", "REGISTRATION");
-        window.location.href = url;
-      } else {
-        toast("Could not start Squad checkout. Please try again.");
-      }
+      var ref = d.transaction_ref || d.reference || "";
+      if (ref) setPendingSquadRef(ref, "REGISTRATION");
+      await launchSquadCheckoutInApp({ amount: _onbTotalFee || 3000.0, purpose: "Registration Fee", ref: ref, checkoutUrl: url });
     } catch (e) {
       toast(e.message || "Squad checkout failed.");
     } finally {
@@ -2116,7 +2213,16 @@
     if (!mid) return;
 
     var nin = val("prof-nin");
+    var bvn = val("prof-bvn");
     var phone = val("prof-phone");
+    if (nin && !/^\d{11}$/.test(nin)) {
+      if (errEl) errEl.textContent = "NIN must be exactly 11 digits.";
+      return;
+    }
+    if (bvn && !/^\d{11}$/.test(bvn)) {
+      if (errEl) errEl.textContent = "BVN must be exactly 11 digits.";
+      return;
+    }
     var payload = {
       gender: val("prof-gender") || null,
       marital_status: val("prof-marital") || null,
@@ -2124,7 +2230,7 @@
       occupation: val("prof-occupation") || null,
       national_id_nin: nin || null,
       identification_number: nin || null,
-      bvn: val("prof-bvn") || null,
+      bvn: bvn || null,
       email: val("prof-email") || null,
       phone: phone || null,
       phone_number: phone || null,
@@ -2194,6 +2300,7 @@
         try { localStorage.setItem("wmc_lite_last_id", lastRegisteredCode); } catch (_) {}
         if ($("login-identifier")) $("login-identifier").value = lastRegisteredCode;
       }
+      if ($("reg-out-password")) $("reg-out-password").textContent = "\u2014";
       if ($("login-password")) $("login-password").value = "";
       showLogin("Enter your copied temporary password to sign in.");
     };
@@ -2236,6 +2343,9 @@
 
     var fp = $("btn-fp-unlock"); if (fp) fp.onclick = fingerprintUnlock;
     var up = $("btn-use-password"); if (up) up.onclick = function () { showLogin(""); };
+    var su = $("btn-switch-user"); if (su) su.onclick = switchUser;
+    var sqDone = $("btn-sq-done"); if (sqDone) sqDone.onclick = function () { closeSquadIframeModal(true); };
+    var sqClose = $("btn-sq-close"); if (sqClose) sqClose.onclick = function () { closeSquadIframeModal(true); };
 
     var mp = $("btn-make-payment"); if (mp) mp.onclick = openPayment;
     var sq = $("btn-squad"); if (sq) sq.onclick = squadPay;
