@@ -569,6 +569,8 @@ class FirestoreCreditReportsMixin:
             cat = str(r.get("ledger_category") or "SAVINGS").upper()
             amt = round(float(r.get("amount") or 0.0), 2)
             pm = r.get("payment_method") or "POLARIS_BANK_TRANSFER"
+            if r.get("bank_name") and not str(pm).startswith("DIRECT_TRANSFER:"):
+                pm = f"DIRECT_TRANSFER: {r['bank_name']}"
             # Historical Squad/DVA credits were written with the generic Polaris
             # channel before per-channel tagging; recover the true channel from the
             # narration / reference so older rows correlate with new ones.

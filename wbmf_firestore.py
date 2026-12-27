@@ -1238,9 +1238,12 @@ class WealthbridgeFirestoreDB(
 
             # Derive the payment channel/method from the remittance source so that
             # every channel is reported accurately (Squad checkout, DVA inflow,
-            # manual bank transfer, internal transfer, suspense clearing, etc.).
+            # direct bank transfer with specific bank name, suspense clearing, etc.).
             _src_up = str(source or "").strip().upper()
-            if "SQUAD" in _src_up or _src_up in ("ONLINE_GATEWAY", "ONLINE", "GATEWAY", "CHECKOUT", "WEB"):
+            _bank_label = str(kwargs.get("bank_name") or "").strip()
+            if "DVA" in _src_up:
+                _pmethod = "SQUAD_DVA"
+            elif "SQUAD" in _src_up or _src_up in ("ONLINE_GATEWAY", "ONLINE", "GATEWAY", "CHECKOUT", "WEB"):
                 _pmethod = "SQUAD_ONLINE"
             elif _src_up in ("SUSPENSE_2040", "SUSPENSE"):
                 _pmethod = "SUSPENSE_2040"
@@ -1248,6 +1251,8 @@ class WealthbridgeFirestoreDB(
                 _pmethod = "INTERNAL_SET_OFF"
             elif _src_up.startswith("DIRECT_DEBIT"):
                 _pmethod = "DIRECT_DEBIT"
+            elif _bank_label:
+                _pmethod = f"DIRECT_TRANSFER: {_bank_label}"
             else:
                 _pmethod = "POLARIS_BANK_TRANSFER"
 
@@ -1264,6 +1269,7 @@ class WealthbridgeFirestoreDB(
                     "amount_kobo": amt_kobo,
                     "amount": kobo_to_naira(amt_kobo),
                     "payment_method": _pmethod,
+                    "bank_name": _bank_label or None,
                     "channel_reference": payment_ref,
                     "narration": str(narration or "")[:255],
                     "status": "VERIFIED",

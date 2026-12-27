@@ -832,7 +832,8 @@ class FirestoreTreasuryMixin:
 
         res = self.process_simplified_remittance(
             member_id=member_id,
-            source=kwargs.get("source") or "SQUAD_ONLINE",
+            source=kwargs.get("source") or "BANK_TRANSFER",
+            bank_name=kwargs.get("bank_name"),
             total_amount=float(total_amount),
             payment_date=kwargs.get("payment_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             payment_ref=payment_ref,
@@ -872,6 +873,8 @@ class FirestoreTreasuryMixin:
         alloc = distribution_override or {"SAVINGS": float(pmt["amount"])}
         return self.process_simplified_remittance(
             member_id=int(pmt["member_id"]),
+            source="BANK_TRANSFER",
+            bank_name=pmt.get("bank_name") or "Polaris Bank Limited",
             total_amount=float(pmt["amount"]),
             payment_date=str(pmt.get("payment_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d")),
             payment_ref=pmt["payment_reference"],
@@ -913,6 +916,8 @@ class FirestoreTreasuryMixin:
     def record_direct_member_credit(self, member_id: int, amount: float, category: str = "SAVINGS", narration: str = "", officer_id: Any = None, **kwargs) -> Dict[str, Any]:
         return self.process_simplified_remittance(
             member_id=member_id,
+            source=kwargs.get("source") or "BANK_TRANSFER",
+            bank_name=kwargs.get("bank_name"),
             total_amount=amount,
             payment_date=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             payment_ref=kwargs.get("payment_ref") or f"CR-{secrets.token_hex(4).upper()}",
@@ -1057,12 +1062,14 @@ class FirestoreTreasuryMixin:
 
         dist_res = None
         if member_id is not None and amount_ngn > 0:
+            is_dva = bool(dva_num)
             fee_note = f" (Gross NGN {gross_ngn:,.2f}, Squad Fee NGN {fee_ngn:,.2f})" if fee_ngn > 0 else ""
             dist_res = self.distribute_payment_by_advice(
                 member_id=member_id,
                 total_amount=amount_ngn,
                 payment_ref=ref,
-                narration=f"Squad Online Settlement: {ref}{fee_note}",
+                source="SQUAD_DVA" if is_dva else "SQUAD_ONLINE",
+                narration=f"Squad {'DVA Inward' if is_dva else 'Online'} Settlement: {ref}{fee_note}",
                 idempotency_key=f"squad_{ref}",
             )
 
