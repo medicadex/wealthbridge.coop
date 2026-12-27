@@ -2221,6 +2221,13 @@
                 <span>Governance &amp; Config</span>
               </div>
             </button>
+
+            <button type="button" onclick="navigateTo('executive'); switchExecutiveDesk('email')" id="sidebar-exec-desk-email" class="w-full sidebar-nav-item flex items-center justify-between px-3.5 py-3 rounded-xl transition text-slate-300 hover:text-white hover:bg-white/5 text-left">
+              <div class="flex items-center gap-3">
+                <span class="text-base">📧</span>
+                <span>Email &amp; Broadcasts</span>
+              </div>
+            </button>
           </div>
 
         </div>
@@ -4651,6 +4658,12 @@
               <span>System</span>
             </button>
 
+            <!-- 6. Email & Broadcasts -->
+            <button id="tab-btn-exec-email" onclick="switchExecutiveDesk('email')" class="px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition flex items-center gap-2 active:scale-95">
+              <span>📧</span>
+              <span>Email &amp; Broadcasts</span>
+            </button>
+
           </div>
 
           <!-- Sub-Desk Pill Selector Bar (Dynamically changes based on active Desk) -->
@@ -5292,149 +5305,6 @@
             </div>
 
             <!-- =================================================================
-                 EMAIL & NOTIFICATION MANAGEMENT (ADMIN SETTINGS)
-                 ================================================================= -->
-            <div id="admin-email-management-card" class="glass-panel p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
-              <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200">
-                <div>
-                  <div class="flex items-center gap-2 mb-1">
-                    <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-blue-100 text-blue-900 border border-blue-200">
-                      Email &amp; Alerts
-                    </span>
-                    <span id="admin-email-provider-badge" class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600">Checking provider...</span>
-                  </div>
-                  <h4 class="text-base font-bold text-wmcNavy-950">Email Notification Controls &amp; Broadcasts</h4>
-                  <p class="text-xs text-slate-500 mt-0.5">
-                    Pause or enable automated emails by category, test delivery, or send a custom announcement to members.
-                  </p>
-                </div>
-                <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" id="btn-admin-email-pause" onclick="togglePauseAllEmails()" class="px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-extrabold transition">
-                    ⏸️ Pause All Emails
-                  </button>
-                  <button type="button" id="btn-admin-email-test" onclick="sendAdminTestEmail()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition">
-                    🧪 Send Test Email
-                  </button>
-                </div>
-              </div>
-
-              <!-- Category Toggles -->
-              <div class="space-y-3">
-                <div class="text-xs font-bold text-slate-700 uppercase tracking-wider">Automated Email Categories</div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
-                    <input type="checkbox" id="email-cat-welcome" class="rounded text-wmcNavy-900" checked />
-                    <span><strong>Welcome &amp; Onboarding</strong><span class="block text-[10px] text-slate-500">Member code &amp; KYC guide</span></span>
-                  </label>
-                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
-                    <input type="checkbox" id="email-cat-dva" class="rounded text-wmcNavy-900" checked />
-                    <span><strong>DVA Generated</strong><span class="block text-[10px] text-slate-500">GTBank virtual NUBAN</span></span>
-                  </label>
-                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
-                    <input type="checkbox" id="email-cat-login" class="rounded text-wmcNavy-900" checked />
-                    <span><strong>Sign-In Alerts</strong><span class="block text-[10px] text-slate-500">Login security notice</span></span>
-                  </label>
-                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
-                    <input type="checkbox" id="email-cat-transactions" class="rounded text-wmcNavy-900" checked />
-                    <span><strong>Credits &amp; Debits</strong><span class="block text-[10px] text-slate-500">Breakdown &amp; balances</span></span>
-                  </label>
-                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
-                    <input type="checkbox" id="email-cat-kyc" class="rounded text-wmcNavy-900" checked />
-                    <span><strong>KYC &amp; Sensitive Edits</strong><span class="block text-[10px] text-slate-500">Approvals &amp; rejections</span></span>
-                  </label>
-                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
-                    <input type="checkbox" id="email-cat-loans" class="rounded text-wmcNavy-900" checked />
-                    <span><strong>Loans &amp; Guarantors</strong><span class="block text-[10px] text-slate-500">Stages &amp; consent alerts</span></span>
-                  </label>
-                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
-                    <input type="checkbox" id="email-cat-marketplace" class="rounded text-wmcNavy-900" checked />
-                    <span><strong>Marketplace Alerts</strong><span class="block text-[10px] text-slate-500">New goods &amp; orders</span></span>
-                  </label>
-                  <div class="flex items-center">
-                    <button type="button" onclick="saveAdminEmailSettings()" class="w-full py-3 px-4 rounded-xl bg-wmcNavy-900 hover:bg-wmcNavy-800 text-amber-300 font-bold text-xs shadow-sm transition">
-                      💾 Save Email Settings
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Create & Send Custom Broadcast -->
-              <div class="pt-4 border-t border-slate-200 space-y-3">
-                <style>
-                  #email-broadcast-editor:empty::before { content: attr(data-placeholder); color: #94a3b8; pointer-events: none; }
-                  #email-broadcast-editor a { color: #065f46; text-decoration: underline; }
-                  #email-broadcast-editor blockquote { border-left: 3px solid #cbd5e1; margin: 8px 0; padding: 2px 12px; color: #475569; }
-                  #email-broadcast-editor ul { list-style: disc; margin-left: 20px; }
-                  #email-broadcast-editor ol { list-style: decimal; margin-left: 20px; }
-                  #email-broadcast-editor h1 { font-size: 20px; font-weight: 800; margin: 6px 0; }
-                  #email-broadcast-editor h2 { font-size: 17px; font-weight: 700; margin: 6px 0; }
-                  #email-broadcast-editor h3 { font-size: 15px; font-weight: 700; margin: 6px 0; }
-                </style>
-                <div class="text-xs font-bold text-slate-700 uppercase tracking-wider">Create &amp; Send Custom Email Announcement</div>
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                  <div>
-                    <label class="block font-semibold text-slate-600 mb-1">Recipients</label>
-                    <select id="email-broadcast-audience" onchange="toggleBroadcastMemberInput()" class="w-full p-2.5 rounded-xl border border-slate-300 text-xs">
-                      <option value="ACTIVE_MEMBERS">Active Members (BCC)</option>
-                      <option value="INACTIVE_MEMBERS">Inactive Members (BCC)</option>
-                      <option value="ALL_MEMBERS">All Members — Active &amp; Inactive (BCC)</option>
-                      <option value="EXCO">Executive Officers Only</option>
-                      <option value="MEMBER">Specific Member (by ID)</option>
-                    </select>
-                  </div>
-                  <div id="email-broadcast-member-wrap" class="hidden">
-                    <label class="block font-semibold text-slate-600 mb-1">Member ID</label>
-                    <input type="number" id="email-broadcast-member-id" placeholder="e.g. 24" class="w-full p-2.5 rounded-xl border border-slate-300 text-xs" />
-                  </div>
-                  <div class="sm:col-span-2">
-                    <label class="block font-semibold text-slate-600 mb-1">Subject</label>
-                    <input type="text" id="email-broadcast-subject" placeholder="e.g. Notice of Monthly Cooperative Meeting" class="w-full p-2.5 rounded-xl border border-slate-300 text-xs" />
-                  </div>
-                </div>
-                <div>
-                  <label class="block font-semibold text-slate-600 text-xs mb-1">Message</label>
-                  <div class="rounded-xl border border-slate-300 overflow-hidden bg-white focus-within:border-emerald-500 transition">
-                    <div id="email-broadcast-toolbar" class="flex flex-wrap items-center gap-1 p-1.5 border-b border-slate-200 bg-slate-50">
-                      <button type="button" title="Bold" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('bold')" class="w-7 h-7 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs font-bold">B</button>
-                      <button type="button" title="Italic" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('italic')" class="w-7 h-7 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs italic">I</button>
-                      <button type="button" title="Underline" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('underline')" class="w-7 h-7 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs underline">U</button>
-                      <button type="button" title="Strikethrough" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('strikeThrough')" class="w-7 h-7 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs line-through">S</button>
-                      <span class="w-px h-5 bg-slate-300 mx-1"></span>
-                      <select title="Text style" onchange="execBroadcastBlock(this.value); this.selectedIndex=0;" class="text-[11px] rounded-md border border-slate-300 px-1 py-1 bg-white text-slate-700">
-                        <option value="">Style</option>
-                        <option value="h2">Heading</option>
-                        <option value="h3">Subheading</option>
-                        <option value="p">Paragraph</option>
-                        <option value="blockquote">Quote</option>
-                        <option value="pre">Code block</option>
-                      </select>
-                      <span class="w-px h-5 bg-slate-300 mx-1"></span>
-                      <button type="button" title="Bulleted list" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('insertUnorderedList')" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">• List</button>
-                      <button type="button" title="Numbered list" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('insertOrderedList')" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">1. List</button>
-                      <span class="w-px h-5 bg-slate-300 mx-1"></span>
-                      <button type="button" title="Insert hyperlink" onmousedown="event.preventDefault()" onclick="insertBroadcastLink()" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">🔗 Link</button>
-                      <button type="button" title="Attach / insert image" onmousedown="event.preventDefault()" onclick="triggerBroadcastImageUpload()" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">🖼️ Image</button>
-                      <button type="button" title="Insert image from URL" onmousedown="event.preventDefault()" onclick="insertBroadcastImageUrl()" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">🌐 Image URL</button>
-                      <span class="w-px h-5 bg-slate-300 mx-1"></span>
-                      <button type="button" title="Clear formatting" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('removeFormat')" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">Clear</button>
-                    </div>
-                    <div id="email-broadcast-editor" contenteditable="true" role="textbox" aria-multiline="true"
-                         onkeyup="saveBroadcastSelection()" onmouseup="saveBroadcastSelection()" onfocus="saveBroadcastSelection()"
-                         data-placeholder="Write your message to members…"
-                         class="min-h-[170px] max-h-[420px] overflow-y-auto p-3 text-sm text-slate-700 leading-relaxed focus:outline-none"></div>
-                  </div>
-                  <input type="file" id="email-broadcast-image-input" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" class="hidden" onchange="handleBroadcastImageUpload(this)" />
-                  <div class="text-[10px] text-slate-400 mt-1">Format text, add links, or insert images with the toolbar above. Formatting is preserved in the delivered email.</div>
-                </div>
-                <div class="flex justify-end">
-                  <button type="button" id="btn-admin-email-broadcast" onclick="sendAdminEmailBroadcast()" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm transition">
-                    📤 Send Announcement Email
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <!-- =================================================================
                  COMPULSORY DUES & LEVIES MANAGER (DYNAMIC & FUTURE-PROOF)
                  ================================================================= -->
             <div class="glass-panel p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
@@ -5551,6 +5421,161 @@
           </div>
 
           <!-- DESK 5: MULTI-TIER LOAN APPROVALS & APPEALS PIPELINE -->
+          <div id="desk-email" class="hidden space-y-6">
+            <!-- =================================================================
+                 EMAIL & NOTIFICATION MANAGEMENT (ADMIN SETTINGS)
+                 ================================================================= -->
+            <div id="admin-email-management-card" class="glass-panel p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
+              <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+                <div>
+                  <div class="flex items-center gap-2 mb-1">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-blue-100 text-blue-900 border border-blue-200">
+                      Email &amp; Alerts
+                    </span>
+                    <span id="admin-email-provider-badge" class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600">Checking provider...</span>
+                  </div>
+                  <h4 class="text-base font-bold text-wmcNavy-950">Email Notification Controls &amp; Broadcasts</h4>
+                  <p class="text-xs text-slate-500 mt-0.5">
+                    Pause or enable automated emails by category, test delivery, or send a custom announcement to members.
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" id="btn-admin-email-pause" onclick="togglePauseAllEmails()" class="px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-extrabold transition">
+                    ⏸️ Pause All Emails
+                  </button>
+                  <button type="button" id="btn-admin-email-test" onclick="sendAdminTestEmail()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition">
+                    🧪 Send Test Email
+                  </button>
+                </div>
+              </div>
+
+              <!-- Category Toggles -->
+              <div class="space-y-3">
+                <div class="text-xs font-bold text-slate-700 uppercase tracking-wider">Automated Email Categories</div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
+                    <input type="checkbox" id="email-cat-welcome" class="rounded text-wmcNavy-900" checked />
+                    <span><strong>Welcome &amp; Onboarding</strong><span class="block text-[10px] text-slate-500">Member code &amp; KYC guide</span></span>
+                  </label>
+                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
+                    <input type="checkbox" id="email-cat-dva" class="rounded text-wmcNavy-900" checked />
+                    <span><strong>DVA Generated</strong><span class="block text-[10px] text-slate-500">GTBank virtual NUBAN</span></span>
+                  </label>
+                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
+                    <input type="checkbox" id="email-cat-login" class="rounded text-wmcNavy-900" checked />
+                    <span><strong>Sign-In Alerts</strong><span class="block text-[10px] text-slate-500">Login security notice</span></span>
+                  </label>
+                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
+                    <input type="checkbox" id="email-cat-transactions" class="rounded text-wmcNavy-900" checked />
+                    <span><strong>Credits &amp; Debits</strong><span class="block text-[10px] text-slate-500">Breakdown &amp; balances</span></span>
+                  </label>
+                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
+                    <input type="checkbox" id="email-cat-kyc" class="rounded text-wmcNavy-900" checked />
+                    <span><strong>KYC &amp; Sensitive Edits</strong><span class="block text-[10px] text-slate-500">Approvals &amp; rejections</span></span>
+                  </label>
+                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
+                    <input type="checkbox" id="email-cat-loans" class="rounded text-wmcNavy-900" checked />
+                    <span><strong>Loans &amp; Guarantors</strong><span class="block text-[10px] text-slate-500">Stages &amp; consent alerts</span></span>
+                  </label>
+                  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-100">
+                    <input type="checkbox" id="email-cat-marketplace" class="rounded text-wmcNavy-900" checked />
+                    <span><strong>Marketplace Alerts</strong><span class="block text-[10px] text-slate-500">New goods &amp; orders</span></span>
+                  </label>
+                  <div class="flex items-center">
+                    <button type="button" onclick="saveAdminEmailSettings()" class="w-full py-3 px-4 rounded-xl bg-wmcNavy-900 hover:bg-wmcNavy-800 text-amber-300 font-bold text-xs shadow-sm transition">
+                      💾 Save Email Settings
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Create & Send Custom Broadcast -->
+              <div class="pt-4 border-t border-slate-200 space-y-3">
+                <style>
+                  #email-broadcast-editor:empty::before { content: attr(data-placeholder); color: #94a3b8; pointer-events: none; }
+                  #email-broadcast-editor a { color: #065f46; text-decoration: underline; }
+                  #email-broadcast-editor blockquote { border-left: 3px solid #cbd5e1; margin: 8px 0; padding: 2px 12px; color: #475569; }
+                  #email-broadcast-editor ul { list-style: disc; margin-left: 20px; }
+                  #email-broadcast-editor ol { list-style: decimal; margin-left: 20px; }
+                  #email-broadcast-editor h1 { font-size: 20px; font-weight: 800; margin: 6px 0; }
+                  #email-broadcast-editor h2 { font-size: 17px; font-weight: 700; margin: 6px 0; }
+                  #email-broadcast-editor h3 { font-size: 15px; font-weight: 700; margin: 6px 0; }
+                </style>
+                <div class="text-xs font-bold text-slate-700 uppercase tracking-wider">Create &amp; Send Custom Email Announcement</div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label class="block font-semibold text-slate-600 mb-1">Recipients</label>
+                    <select id="email-broadcast-audience" onchange="toggleBroadcastMemberInput()" class="w-full p-2.5 rounded-xl border border-slate-300 text-xs">
+                      <option value="ACTIVE_MEMBERS">Active Members (BCC)</option>
+                      <option value="INACTIVE_MEMBERS">Inactive Members (BCC)</option>
+                      <option value="ALL_MEMBERS">All Members — Active &amp; Inactive (BCC)</option>
+                      <option value="EXCO">Executive Officers Only</option>
+                      <option value="MEMBER">Specific Member (by ID)</option>
+                      <option value="CUSTOM_EMAILS">Specific Email(s) (separate with ;)</option>
+                    </select>
+                  </div>
+                  <div id="email-broadcast-member-wrap" class="hidden">
+                    <label class="block font-semibold text-slate-600 mb-1">Member ID</label>
+                    <input type="number" id="email-broadcast-member-id" placeholder="e.g. 24" class="w-full p-2.5 rounded-xl border border-slate-300 text-xs" />
+                  </div>
+                  <div id="email-broadcast-custom-emails-wrap" class="hidden sm:col-span-2">
+                    <label class="block font-semibold text-slate-600 mb-1">Email Address(es) <span class="text-[10px] font-normal text-slate-400">(separate multiple with ;)</span></label>
+                    <input type="text" id="email-broadcast-custom-emails" placeholder="e.g. member1@gmail.com; member2@gmail.com" class="w-full p-2.5 rounded-xl border border-slate-300 text-xs" />
+                  </div>
+                  <div class="sm:col-span-2">
+                    <label class="block font-semibold text-slate-600 mb-1">Subject</label>
+                    <input type="text" id="email-broadcast-subject" placeholder="e.g. Notice of Monthly Cooperative Meeting" class="w-full p-2.5 rounded-xl border border-slate-300 text-xs" />
+                  </div>
+                </div>
+                <div>
+                  <label class="block font-semibold text-slate-600 text-xs mb-1">Message</label>
+                  <div class="rounded-xl border border-slate-300 overflow-hidden bg-white focus-within:border-emerald-500 transition">
+                    <div id="email-broadcast-toolbar" class="flex flex-wrap items-center gap-1 p-1.5 border-b border-slate-200 bg-slate-50">
+                      <button type="button" title="Bold" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('bold')" class="w-7 h-7 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs font-bold">B</button>
+                      <button type="button" title="Italic" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('italic')" class="w-7 h-7 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs italic">I</button>
+                      <button type="button" title="Underline" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('underline')" class="w-7 h-7 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs underline">U</button>
+                      <button type="button" title="Strikethrough" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('strikeThrough')" class="w-7 h-7 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs line-through">S</button>
+                      <span class="w-px h-5 bg-slate-300 mx-1"></span>
+                      <select title="Text style" onchange="execBroadcastBlock(this.value); this.selectedIndex=0;" class="text-[11px] rounded-md border border-slate-300 px-1 py-1 bg-white text-slate-700">
+                        <option value="">Style</option>
+                        <option value="h2">Heading</option>
+                        <option value="h3">Subheading</option>
+                        <option value="p">Paragraph</option>
+                        <option value="blockquote">Quote</option>
+                        <option value="pre">Code block</option>
+                      </select>
+                      <span class="w-px h-5 bg-slate-300 mx-1"></span>
+                      <button type="button" title="Bulleted list" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('insertUnorderedList')" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">• List</button>
+                      <button type="button" title="Numbered list" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('insertOrderedList')" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">1. List</button>
+                      <span class="w-px h-5 bg-slate-300 mx-1"></span>
+                      <button type="button" title="Insert hyperlink" onmousedown="event.preventDefault()" onclick="insertBroadcastLink()" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">🔗 Link</button>
+                      <button type="button" title="Attach / insert image" onmousedown="event.preventDefault()" onclick="triggerBroadcastImageUpload()" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">🖼️ Image</button>
+                      <button type="button" title="Insert image from URL" onmousedown="event.preventDefault()" onclick="insertBroadcastImageUrl()" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">🌐 Image URL</button>
+                      <span class="w-px h-5 bg-slate-300 mx-1"></span>
+                      <button type="button" title="Clear formatting" onmousedown="event.preventDefault()" onclick="execBroadcastCmd('removeFormat')" class="h-7 px-2 inline-flex items-center justify-center rounded-md hover:bg-slate-200 text-slate-700 text-xs">Clear</button>
+                    </div>
+                    <div id="email-broadcast-editor" contenteditable="true" role="textbox" aria-multiline="true"
+                         onkeyup="saveBroadcastSelection()" onmouseup="saveBroadcastSelection()" onfocus="saveBroadcastSelection()"
+                         data-placeholder="Write your message to members…"
+                         class="min-h-[170px] max-h-[420px] overflow-y-auto p-3 text-sm text-slate-700 leading-relaxed focus:outline-none"></div>
+                  </div>
+                  <input type="file" id="email-broadcast-image-input" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" class="hidden" onchange="handleBroadcastImageUpload(this)" />
+                  <div class="text-[10px] text-slate-400 mt-1">Format text, add links, or insert images with the toolbar above. Formatting is preserved in the delivered email.</div>
+                </div>
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                  <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                    <input type="checkbox" id="email-broadcast-officer-sig" class="rounded text-wmcNavy-900" checked />
+                    <span>✍️ Include My Official Officer Signature (<span id="email-broadcast-officer-sig-preview" class="text-slate-500 font-normal">Current Officer</span>)</span>
+                  </label>
+                  <button type="button" id="btn-admin-email-broadcast" onclick="sendAdminEmailBroadcast()" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm transition">
+                    📤 Send Announcement Email
+                  </button>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
           <div id="desk-loans" class="hidden space-y-6">
             
             <!-- Loan Governance Header Card -->
@@ -11999,7 +12024,7 @@
   <script src="/static/vendor/dexie.min.js"></script>
   <script src="/db_local.js?v=20261130-pwa-01"></script>
   <script src="/sync.js?v=20261130-pwa-01"></script>
-  <script src="app.js?v=20261227-bill-payments-v2"></script>
+  <script src="app.js?v=20261227-email-scopes-v3"></script>
 
   <!-- =========================================================================
        MODAL: CREATE EXECUTIVE USER
@@ -12081,10 +12106,24 @@
               <input type="checkbox" id="desk-check-accounting" value="accounting" class="rounded text-indigo-600 focus:ring-indigo-500">
               <span>📊 Accounting &amp; Audit</span>
             </label>
-            <label class="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50 sm:col-span-2">
+            <label class="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
               <input type="checkbox" id="desk-check-governance" value="governance" class="rounded text-indigo-600 focus:ring-indigo-500">
-              <span>⚙️ Governance &amp; Config (President / Super Admin)</span>
+              <span>⚙️ Governance &amp; Config</span>
             </label>
+            <label class="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+              <input type="checkbox" id="desk-check-email" value="email" class="rounded text-indigo-600 focus:ring-indigo-500">
+              <span>📧 Email &amp; Broadcasts</span>
+            </label>
+          </div>
+          <div class="pt-2 border-t border-slate-200">
+            <label class="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Email Recipient Scope (when Email Desk is enabled)</label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+              <label class="flex items-center gap-1.5"><input type="checkbox" id="create-email-scope-single" value="email:single" class="rounded text-indigo-600"> Single Member / Specific Email(s)</label>
+              <label class="flex items-center gap-1.5"><input type="checkbox" id="create-email-scope-active" value="email:active" class="rounded text-indigo-600"> Active Members (BCC)</label>
+              <label class="flex items-center gap-1.5"><input type="checkbox" id="create-email-scope-inactive" value="email:inactive" class="rounded text-indigo-600"> Inactive Members (BCC)</label>
+              <label class="flex items-center gap-1.5"><input type="checkbox" id="create-email-scope-all" value="email:all" class="rounded text-indigo-600"> All Members (BCC)</label>
+              <label class="flex items-center gap-1.5 sm:col-span-2"><input type="checkbox" id="create-email-scope-exco" value="email:exco" class="rounded text-indigo-600"> Executive Officers Only</label>
+            </div>
           </div>
         </div>
         <p class="text-[11px] text-slate-500 bg-amber-50 border border-amber-200 rounded-xl p-3">
@@ -12139,6 +12178,48 @@
         <div class="flex items-center gap-3">
           <input type="checkbox" id="edit-admin-is-active" class="w-4 h-4 rounded">
           <label for="edit-admin-is-active" class="text-sm font-medium text-slate-700">Account Active</label>
+        </div>
+        <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <label class="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">Desk &amp; Feature Access</label>
+            <button type="button" onclick="applyEditAdminRoleDefaults()" class="text-[10px] font-bold text-indigo-600 hover:underline">Reset to Role Defaults</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <label class="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+              <input type="checkbox" id="edit-desk-check-members" value="members" class="rounded text-indigo-600 focus:ring-indigo-500">
+              <span>👥 Membership</span>
+            </label>
+            <label class="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+              <input type="checkbox" id="edit-desk-check-treasury" value="treasury" class="rounded text-indigo-600 focus:ring-indigo-500">
+              <span>🏛️ Treasury</span>
+            </label>
+            <label class="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+              <input type="checkbox" id="edit-desk-check-credit" value="credit" class="rounded text-indigo-600 focus:ring-indigo-500">
+              <span>💳 Credit</span>
+            </label>
+            <label class="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+              <input type="checkbox" id="edit-desk-check-accounting" value="accounting" class="rounded text-indigo-600 focus:ring-indigo-500">
+              <span>📊 Accounting</span>
+            </label>
+            <label class="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+              <input type="checkbox" id="edit-desk-check-governance" value="governance" class="rounded text-indigo-600 focus:ring-indigo-500">
+              <span>⚙️ Governance</span>
+            </label>
+            <label class="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50">
+              <input type="checkbox" id="edit-desk-check-email" value="email" class="rounded text-indigo-600 focus:ring-indigo-500">
+              <span>📧 Email &amp; Broadcasts</span>
+            </label>
+          </div>
+          <div class="pt-2 border-t border-slate-200">
+            <label class="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">Email Recipient Scope</label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+              <label class="flex items-center gap-1.5"><input type="checkbox" id="edit-email-scope-single" value="email:single" class="rounded text-indigo-600"> Single Member / Specific Email(s)</label>
+              <label class="flex items-center gap-1.5"><input type="checkbox" id="edit-email-scope-active" value="email:active" class="rounded text-indigo-600"> Active Members (BCC)</label>
+              <label class="flex items-center gap-1.5"><input type="checkbox" id="edit-email-scope-inactive" value="email:inactive" class="rounded text-indigo-600"> Inactive Members (BCC)</label>
+              <label class="flex items-center gap-1.5"><input type="checkbox" id="edit-email-scope-all" value="email:all" class="rounded text-indigo-600"> All Members (BCC)</label>
+              <label class="flex items-center gap-1.5 sm:col-span-2"><input type="checkbox" id="edit-email-scope-exco" value="email:exco" class="rounded text-indigo-600"> Executive Officers Only</label>
+            </div>
+          </div>
         </div>
         <div id="edit-admin-error" class="hidden text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3"></div>
         <div class="flex gap-3">

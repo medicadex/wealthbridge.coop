@@ -578,18 +578,45 @@
     }
   }
 
+  var K_HIDE_BAL = "wmc_lite_hide_balances";
+  var _hideBalances = false;
+  try { _hideBalances = localStorage.getItem(K_HIDE_BAL) === "1"; } catch (_) {}
+  var _balRaw = {};
+
+  function applyBalanceVisibility() {
+    var btn = $("btn-toggle-balances");
+    if (btn) btn.innerHTML = _hideBalances ? "&#128065; Show" : "&#128065; Hide";
+    var mask = "\u20A6\u2022\u2022\u2022\u2022\u2022\u2022";
+    ["dash-savings", "dash-shares", "dash-welfare", "adv-expected", "adv-outstanding"].forEach(function (id) {
+      if (_balRaw[id] != null) setText(id, _hideBalances ? mask : _balRaw[id]);
+    });
+    if (_balRaw["dash-savings-sub"] != null) {
+      setText("dash-savings-sub", _hideBalances ? "Available for use: " + mask : _balRaw["dash-savings-sub"]);
+    }
+    if (_balRaw["adv-foot"] != null) {
+      setText("adv-foot", _hideBalances ? "Amounts hidden" : _balRaw["adv-foot"]);
+    }
+  }
+
+  function toggleBalances() {
+    _hideBalances = !_hideBalances;
+    try { localStorage.setItem(K_HIDE_BAL, _hideBalances ? "1" : "0"); } catch (_) {}
+    applyBalanceVisibility();
+  }
+
   function renderDashboard(stmt, advice) {
     if (stmt) {
       var total = stmt.total_savings_balance_ngn != null ? stmt.total_savings_balance_ngn : stmt.savings_balance;
       var avail = stmt.available_savings_balance != null ? stmt.available_savings_balance : total;
-      setText("dash-savings", ngn(total));
-      setText("dash-savings-sub", "Available for use: " + ngn(avail));
+      _balRaw["dash-savings"] = ngn(total);
+      _balRaw["dash-savings-sub"] = "Available for use: " + ngn(avail);
       var shares = stmt.total_share_equity_ngn != null ? stmt.total_share_equity_ngn : stmt.share_capital;
-      setText("dash-shares", ngn(shares));
+      _balRaw["dash-shares"] = ngn(shares);
       setText("dash-share-units", (stmt.share_units != null ? stmt.share_units : (stmt.units_held || 0)) + " units");
-      setText("dash-welfare", ngn(stmt.welfare_balance));
+      _balRaw["dash-welfare"] = ngn(stmt.welfare_balance);
     }
     renderAdvice(advice && advice.data ? advice.data : null);
+    applyBalanceVisibility();
   }
 
   function renderAdvice(adv) {
@@ -597,10 +624,11 @@
     if (!adv || !adv.totals) {
       setText("adv-period", month);
       setText("adv-status", "NO ADVICE");
-      setText("adv-expected", ngn(0));
-      setText("adv-outstanding", ngn(0));
+      _balRaw["adv-expected"] = ngn(0);
+      _balRaw["adv-outstanding"] = ngn(0);
       $("adv-bar").style.width = "0%";
-      setText("adv-foot", "No payment advice has been issued for this month yet.");
+      _balRaw["adv-foot"] = "No payment advice has been issued for this month yet.";
+      applyBalanceVisibility();
       return;
     }
     setText("adv-period", (adv.billing_period || month).toString().toUpperCase());
@@ -608,12 +636,13 @@
     st.textContent = (adv.status || "DUE").replace(/_/g, " ");
     st.className = "pill " + (/paid|settled|cleared/i.test(adv.status || "") ? "paid" : "due");
     var t = adv.totals || {};
-    setText("adv-expected", ngn(t.total_expected));
-    setText("adv-outstanding", ngn(t.outstanding_balance));
+    _balRaw["adv-expected"] = ngn(t.total_expected);
+    _balRaw["adv-outstanding"] = ngn(t.outstanding_balance);
     var pct = adv.progress_percent != null ? adv.progress_percent : (t.total_expected ? Math.min(100, (t.total_paid / t.total_expected) * 100) : 100);
     $("adv-bar").style.width = Math.max(0, Math.min(100, pct)) + "%";
-    setText("adv-foot", "Paid " + ngn(t.total_paid) + " of " + ngn(t.total_expected) +
-      (adv.due_date ? " \u00B7 due " + String(adv.due_date).slice(0, 10) : ""));
+    _balRaw["adv-foot"] = "Paid " + ngn(t.total_paid) + " of " + ngn(t.total_expected) +
+      (adv.due_date ? " \u00B7 due " + String(adv.due_date).slice(0, 10) : "");
+    applyBalanceVisibility();
   }
 
   // ══════════════════════ PAYMENT PAGE ══════════════════════
@@ -2358,6 +2387,7 @@
     var sqClose = $("btn-sq-close"); if (sqClose) sqClose.onclick = function () { closeSquadIframeModal(true); };
 
     var mp = $("btn-make-payment"); if (mp) mp.onclick = openPayment;
+    var tb = $("btn-toggle-balances"); if (tb) tb.onclick = toggleBalances;
     var sq = $("btn-squad"); if (sq) sq.onclick = squadPay;
     var ur = $("btn-upload-receipt"); if (ur) ur.onclick = submitReceipt;
 

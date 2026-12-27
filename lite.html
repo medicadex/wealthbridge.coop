@@ -374,7 +374,10 @@
 
   <div class="stack">
     <div class="balcard">
-      <div class="kpi">SAVINGS BALANCE</div>
+      <div class="row">
+        <div class="kpi">SAVINGS BALANCE</div>
+        <button type="button" id="btn-toggle-balances" aria-label="Hide or show balances" style="background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);color:#fff;border-radius:10px;padding:4px 10px;font-size:12px;font-weight:700;cursor:pointer">&#128065; Hide</button>
+      </div>
       <div class="amt" id="dash-savings">₦0.00</div>
       <div class="sub" id="dash-savings-sub">Available for use</div>
     </div>
@@ -1031,6 +1034,6 @@
 <div id="toast" class="toast"></div>
 
 <script src="https://checkout.squadco.com/widget/squad.min.js" defer></script>
-<script src="/lite.js?v=20261227-security-v2"></script>
+<script src="/lite.js?v=20261227-security-v3"></script>
 </body>
 </html>

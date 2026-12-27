@@ -48,28 +48,35 @@ var EXECUTIVE_DESKS = {
       { key: "rbac", label: "🛡️ Roles & Access" },
       { key: "admin", label: "💻 System Config" }
     ]
+  },
+  email: {
+    label: "Email & Broadcasts",
+    icon: "📧",
+    subtabs: [
+      { key: "email", label: "📧 Email Controls & Broadcasts" }
+    ]
   }
 };
 
 window.EXECUTIVE_DESKS = EXECUTIVE_DESKS;
 
 var ROLE_DESK_ENTITLEMENTS = {
-  SUPER_ADMIN: ["members", "treasury", "credit", "accounting", "governance"],
-  PRESIDENT: ["governance", "credit", "members", "treasury"],
+  SUPER_ADMIN: ["members", "treasury", "credit", "accounting", "governance", "email"],
+  PRESIDENT: ["governance", "credit", "members", "treasury", "email"],
   GENERAL_SECRETARY: ["members"],
   FINANCIAL_SECRETARY: ["treasury", "accounting"],
   TREASURER: ["treasury", "accounting"],
   LEGAL_COMPLIANCE_LEAD: ["governance", "credit"],
   INTERNAL_AUDITOR: ["accounting", "treasury"],
   CREDIT_OFFICER: ["credit", "members"],
-  TECHNOLOGY_SYSTEMS_LEAD: ["governance", "members", "treasury", "credit", "accounting"],
+  TECHNOLOGY_SYSTEMS_LEAD: ["governance", "members", "treasury", "credit", "accounting", "email"],
   MEMBER: []
 };
 window.ROLE_DESK_ENTITLEMENTS = ROLE_DESK_ENTITLEMENTS;
 
 function handleAdminRoleSelectChange(role) {
   const defaults = ROLE_DESK_ENTITLEMENTS[role] || [];
-  ["members", "treasury", "credit", "accounting", "governance"].forEach(d => {
+  ["members", "treasury", "credit", "accounting", "governance", "email"].forEach(d => {
     const cb = document.getElementById(`desk-check-${d}`);
     if (cb) cb.checked = defaults.includes(d);
   });
@@ -1303,7 +1310,7 @@ function updateAuthNavUI() {
     // Filter executive desks according to user's authorized desks
     const pRole = currentUser.primary_role || "SUPER_ADMIN";
     const authorizedDesks = currentUser.authorized_desks || (ROLE_DESK_ENTITLEMENTS && ROLE_DESK_ENTITLEMENTS[pRole]) || ["governance"];
-    ["members", "treasury", "credit", "accounting", "governance"].forEach(deskKey => {
+    ["members", "treasury", "credit", "accounting", "governance", "email"].forEach(deskKey => {
       const isAllowed = authorizedDesks.includes(deskKey) || pRole === "SUPER_ADMIN" || (currentUser.roles && currentUser.roles.includes("SUPER_ADMIN"));
       // Sidebar button
       const sideBtn = document.getElementById(`sidebar-exec-desk-${deskKey}`);
@@ -2269,7 +2276,7 @@ async function loadLoansPageData() {
 window.loadLoansPageData = loadLoansPageData;
 
 function switchExecutiveTab(tabKey) {
-  const tabs = ["members", "sec", "fin", "targets", "pres", "admin", "loans", "polaris", "reconciliation", "rbac", "audit", "exits", "accounting", "dividends", "reports", "utilities"];
+  const tabs = ["members", "sec", "fin", "targets", "pres", "admin", "email", "loans", "polaris", "reconciliation", "rbac", "audit", "exits", "accounting", "dividends", "reports", "utilities"];
   tabs.forEach(t => {
     const desk = document.getElementById(`desk-${t}`);
     const btn = document.getElementById(`tab-btn-${t}`);
@@ -2311,6 +2318,9 @@ function switchExecutiveTab(tabKey) {
     loadSystemConfigTable();
     loadAdminCompulsoryDues();
     loadAdminCooperativeBankAccounts();
+  } else if (tabKey === "email") {
+    loadAdminEmailSettings();
+    hydrateEmailDeskForOfficer();
   } else if (tabKey === "rbac") {
     loadRbacDesk();
   } else if (tabKey === "audit") {
@@ -3662,10 +3672,80 @@ async function sendAdminTestEmail() {
 }
 window.sendAdminTestEmail = sendAdminTestEmail;
 
+const EMAIL_ROLE_TITLES = {
+  PRESIDENT: "President / Chairman",
+  GENERAL_SECRETARY: "General Secretary",
+  FINANCIAL_SECRETARY: "Financial Secretary",
+  TREASURER: "Treasurer",
+  CREDIT_OFFICER: "Credit Officer",
+  INTERNAL_AUDITOR: "Internal Auditor",
+  LEGAL_COMPLIANCE_LEAD: "Legal & Compliance Officer",
+  WELFARE_OFFICER: "Welfare Officer",
+  TECHNOLOGY_SYSTEMS_LEAD: "Technology & Systems Lead",
+  SUPER_ADMIN: "Super Administrator"
+};
+
+function getAuthorizedEmailScopes(u) {
+  if (!u) return new Set();
+  const role = String(u.primary_role || u.role || "").toUpperCase();
+  const perms = Array.isArray(u.permissions) ? u.permissions : [];
+  if (role === "SUPER_ADMIN") return new Set(["single", "active", "inactive", "all", "exco"]);
+  const explicit = perms.filter(p => typeof p === "string" && p.startsWith("email:")).map(p => p.split(":", 2)[1]);
+  if (explicit.length > 0) {
+    const out = new Set(explicit);
+    if (out.has("all")) { out.add("active"); out.add("inactive"); }
+    return out;
+  }
+  if (role === "PRESIDENT" || role === "TECHNOLOGY_SYSTEMS_LEAD" || perms.includes("manage_settings")) {
+    return new Set(["single", "active", "inactive", "all", "exco"]);
+  }
+  if (perms.includes("send_emails") || perms.includes("desk:email")) {
+    return new Set(["single"]);
+  }
+  return new Set();
+}
+
+function hydrateEmailDeskForOfficer() {
+  const prev = document.getElementById("email-broadcast-officer-sig-preview");
+  if (prev && currentUser) {
+    const name = currentUser.full_name || currentUser.username || "Executive Officer";
+    const role = String(currentUser.primary_role || currentUser.role || "EXECUTIVE").toUpperCase();
+    const title = EMAIL_ROLE_TITLES[role] || role.replace(/_/g, " ");
+    prev.textContent = `${name} — ${title}`;
+  }
+  const aud = document.getElementById("email-broadcast-audience");
+  if (aud && currentUser) {
+    const scopes = getAuthorizedEmailScopes(currentUser);
+    const scopeMap = {
+      ACTIVE_MEMBERS: "active",
+      INACTIVE_MEMBERS: "inactive",
+      ALL_MEMBERS: "all",
+      EXCO: "exco",
+      MEMBER: "single",
+      CUSTOM_EMAILS: "single"
+    };
+    let firstAllowed = "";
+    Array.from(aud.options).forEach(opt => {
+      const needed = scopeMap[opt.value] || "all";
+      const ok = scopes.has(needed);
+      opt.hidden = !ok;
+      opt.disabled = !ok;
+      if (ok && !firstAllowed) firstAllowed = opt.value;
+    });
+    if (firstAllowed && (aud.options[aud.selectedIndex]?.disabled || !aud.value)) {
+      aud.value = firstAllowed;
+    }
+    toggleBroadcastMemberInput();
+  }
+}
+window.hydrateEmailDeskForOfficer = hydrateEmailDeskForOfficer;
+
 function toggleBroadcastMemberInput() {
   const aud = document.getElementById("email-broadcast-audience");
   const wrap = document.getElementById("email-broadcast-member-wrap");
+  const cWrap = document.getElementById("email-broadcast-custom-emails-wrap");
   if (wrap && aud) wrap.classList.toggle("hidden", aud.value !== "MEMBER");
+  if (cWrap && aud) cWrap.classList.toggle("hidden", aud.value !== "CUSTOM_EMAILS");
 }
 window.toggleBroadcastMemberInput = toggleBroadcastMemberInput;
 
@@ -3839,8 +3919,14 @@ async function sendAdminEmailBroadcast() {
     alert("Please write a Message.");
     return;
   }
+  const customRaw = document.getElementById("email-broadcast-custom-emails")?.value.trim() || "";
+  const customList = customRaw ? customRaw.split(/[;,\s]+/).map(x => x.trim()).filter(Boolean) : [];
   if (aud === "MEMBER" && !midRaw) {
     alert("Please enter the target Member ID.");
+    return;
+  }
+  if (aud === "CUSTOM_EMAILS" && !customList.length) {
+    alert("Please enter at least one email address (separate multiple with ;).");
     return;
   }
   const audMap = {
@@ -3848,7 +3934,8 @@ async function sendAdminEmailBroadcast() {
     INACTIVE_MEMBERS: { audience: "ALL_MEMBERS", member_statuses: ["INACTIVE"], label: "INACTIVE MEMBERS" },
     ALL_MEMBERS: { audience: "ALL_MEMBERS", member_statuses: ["ALL"], label: "ALL MEMBERS" },
     EXCO: { audience: "EXCO", member_statuses: null, label: "EXECUTIVE OFFICERS" },
-    MEMBER: { audience: "MEMBER", member_statuses: null, label: "the selected member" }
+    MEMBER: { audience: "MEMBER", member_statuses: null, label: "the selected member" },
+    CUSTOM_EMAILS: { audience: "CUSTOM_EMAILS", member_statuses: null, label: `${customList.length} specified email(s)` }
   };
   const sel = audMap[aud] || audMap.ACTIVE_MEMBERS;
   if (!confirm(`Send this email announcement to ${sel.label}?`)) return;
@@ -3861,10 +3948,12 @@ async function sendAdminEmailBroadcast() {
       body: JSON.stringify({
         audience: sel.audience,
         member_id: sel.audience === "MEMBER" ? parseInt(midRaw, 10) : null,
+        custom_emails: sel.audience === "CUSTOM_EMAILS" ? customList : null,
         subject,
         message: plain,
         html,
-        member_statuses: sel.member_statuses
+        member_statuses: sel.member_statuses,
+        include_officer_signature: Boolean(document.getElementById("email-broadcast-officer-sig")?.checked)
       })
     });
     const data = await res.json().catch(() => ({}));
@@ -20476,7 +20565,7 @@ function switchExecutiveDesk(deskKey, defaultSubKey) {
   if (!deskConfig) return;
 
   // 1. Highlight Parent Desk Button
-  ["members", "treasury", "credit", "accounting", "governance"].forEach(k => {
+  ["members", "treasury", "credit", "accounting", "governance", "email"].forEach(k => {
     const btn = document.getElementById(`tab-btn-exec-${k}`);
     if (btn) {
       if (k === deskKey) {
@@ -20558,9 +20647,12 @@ async function loadAdminUsers() {
 }
 window.loadAdminUsers = loadAdminUsers;
 
+let _adminUsersById = {};
 function renderAdminUsersTable(users) {
   const tbody = document.getElementById('admin-users-tbody');
   if (!tbody) return;
+  _adminUsersById = {};
+  (users || []).forEach(u => { _adminUsersById[String(u.id)] = u; });
 
   const canManage = currentUser && (currentUser.is_admin_only || (currentUser.roles && (currentUser.roles.includes('SUPER_ADMIN') || currentUser.roles.includes('PRESIDENT') || currentUser.roles.includes('TECHNOLOGY_SYSTEMS_LEAD'))) || (currentUser.permissions && currentUser.permissions.includes('manage_admin_users')));
 
@@ -20664,9 +20756,14 @@ async function submitCreateAdminUser(e) {
   if (btn) { btn.disabled = true; btn.textContent = 'Creating...'; }
 
   const selectedDesks = [];
-  ["members", "treasury", "credit", "accounting", "governance"].forEach(d => {
+  ["members", "treasury", "credit", "accounting", "governance", "email"].forEach(d => {
     const cb = document.getElementById(`desk-check-${d}`);
     if (cb && cb.checked) selectedDesks.push(`desk:${d}`);
+  });
+  if (selectedDesks.includes("desk:email")) selectedDesks.push("send_emails");
+  ["single", "active", "inactive", "all", "exco"].forEach(sc => {
+    const cb = document.getElementById(`create-email-scope-${sc}`);
+    if (cb && cb.checked) selectedDesks.push(`email:${sc}`);
   });
 
   const payload = {
@@ -20706,6 +20803,22 @@ window.submitCreateAdminUser = submitCreateAdminUser;
 // ─────────────────────────────────────────────────────────────────────────────
 let _editingAdminUserId = null;
 
+function applyEditAdminRoleDefaults() {
+  const roleEl = document.getElementById('edit-admin-role');
+  const role = roleEl ? roleEl.value : '';
+  const defaults = ROLE_DESK_ENTITLEMENTS[role] || [];
+  ["members", "treasury", "credit", "accounting", "governance", "email"].forEach(d => {
+    const cb = document.getElementById(`edit-desk-check-${d}`);
+    if (cb) cb.checked = defaults.includes(d);
+  });
+  const hasAll = role === 'SUPER_ADMIN' || role === 'PRESIDENT' || role === 'TECHNOLOGY_SYSTEMS_LEAD';
+  ["single", "active", "inactive", "all", "exco"].forEach(sc => {
+    const cb = document.getElementById(`edit-email-scope-${sc}`);
+    if (cb) cb.checked = hasAll;
+  });
+}
+window.applyEditAdminRoleDefaults = applyEditAdminRoleDefaults;
+
 function openEditAdminUserModal(adminId, fullName, role, isActive) {
   const modal = document.getElementById('modal-edit-admin-user');
   if (!modal) return;
@@ -20716,6 +20829,34 @@ function openEditAdminUserModal(adminId, fullName, role, isActive) {
   if (nameEl) nameEl.value = fullName;
   if (roleEl) roleEl.value = role;
   if (activeEl) activeEl.checked = isActive;
+
+  const userObj = _adminUsersById[String(adminId)] || {};
+  let customPerms = userObj.permissions || [];
+  if (typeof customPerms === 'string') {
+    try { customPerms = JSON.parse(customPerms); } catch (_) { customPerms = []; }
+  }
+  const roleDefaults = ROLE_DESK_ENTITLEMENTS[role] || [];
+  ["members", "treasury", "credit", "accounting", "governance", "email"].forEach(d => {
+    const cb = document.getElementById(`edit-desk-check-${d}`);
+    if (!cb) return;
+    if (Array.isArray(customPerms) && customPerms.length > 0) {
+      cb.checked = customPerms.includes(`desk:${d}`) || (d === 'email' && customPerms.includes('send_emails')) || roleDefaults.includes(d);
+    } else {
+      cb.checked = roleDefaults.includes(d);
+    }
+  });
+  const explicitScopes = (Array.isArray(customPerms) ? customPerms : []).filter(p => typeof p === 'string' && p.startsWith('email:'));
+  const hasAllAccess = role === 'SUPER_ADMIN' || role === 'PRESIDENT' || role === 'TECHNOLOGY_SYSTEMS_LEAD';
+  ["single", "active", "inactive", "all", "exco"].forEach(sc => {
+    const cb = document.getElementById(`edit-email-scope-${sc}`);
+    if (!cb) return;
+    if (explicitScopes.length > 0) {
+      cb.checked = explicitScopes.includes(`email:${sc}`);
+    } else {
+      cb.checked = hasAllAccess;
+    }
+  });
+
   modal.style.display = 'flex';
   modal.classList.remove('hidden');
 }
@@ -20736,10 +20877,22 @@ async function submitEditAdminUser(e) {
   const btn = e.target ? e.target.querySelector('button[type="submit"]') : null;
   if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
 
+  const selectedDesks = [];
+  ["members", "treasury", "credit", "accounting", "governance", "email"].forEach(d => {
+    const cb = document.getElementById(`edit-desk-check-${d}`);
+    if (cb && cb.checked) selectedDesks.push(`desk:${d}`);
+  });
+  if (selectedDesks.includes("desk:email")) selectedDesks.push("send_emails");
+  ["single", "active", "inactive", "all", "exco"].forEach(sc => {
+    const cb = document.getElementById(`edit-email-scope-${sc}`);
+    if (cb && cb.checked) selectedDesks.push(`email:${sc}`);
+  });
+
   const payload = {
     full_name: (document.getElementById('edit-admin-fullname') || {}).value,
     role: (document.getElementById('edit-admin-role') || {}).value,
     is_active: (document.getElementById('edit-admin-is-active') || {}).checked,
+    extra_permissions: selectedDesks,
   };
 
   try {

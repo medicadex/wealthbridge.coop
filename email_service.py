@@ -1092,6 +1092,7 @@ def dispatch_custom_broadcast_email(
     member_id: Optional[int] = None,
     html: Optional[str] = None,
     member_statuses: Optional[Sequence[str]] = None,
+    custom_emails: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Dispatches a custom executive email broadcast to a member audience (BCC), EXCO, or a single MEMBER.
 
@@ -1101,10 +1102,22 @@ def dispatch_custom_broadcast_email(
     if not EmailService.is_configured():
         raise ValueError("Email provider is not configured on the server.")
     aud = str(audience or "ALL_MEMBERS").strip().upper()
-    rtype = "MEMBER" if aud == "MEMBER" else ("EXCO" if aud in ("EXCO", "ALL_ADMIN", "OFFICER") else "ALL_MEMBERS")
-    recipients, use_bcc = _resolve_recipient_emails(
-        db=db, recipient_type=rtype, recipient_id=member_id, member_statuses=member_statuses,
-    )
+    if aud == "CUSTOM_EMAILS":
+        raw_list = custom_emails or []
+        seen = set()
+        recipients = []
+        for item in raw_list:
+            for part in re.split(r"[;,\s]+", str(item or "").strip()):
+                addr = part.strip().lower()
+                if addr and re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", addr) and addr not in seen:
+                    seen.add(addr)
+                    recipients.append(addr)
+        use_bcc = len(recipients) > 1
+    else:
+        rtype = "MEMBER" if aud == "MEMBER" else ("EXCO" if aud in ("EXCO", "ALL_ADMIN", "OFFICER") else "ALL_MEMBERS")
+        recipients, use_bcc = _resolve_recipient_emails(
+            db=db, recipient_type=rtype, recipient_id=member_id, member_statuses=member_statuses,
+        )
     if not recipients:
         raise ValueError("No valid recipient email addresses found for the selected audience.")
     html_body = _build_html_body(

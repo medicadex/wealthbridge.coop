@@ -5767,12 +5767,50 @@ class EmailSettingsUpdateRequest(BaseModel):
 
 
 class EmailBroadcastRequest(BaseModel):
-    audience: str = Field(default="ALL_MEMBERS", description="ALL_MEMBERS, EXCO, or MEMBER")
+    audience: str = Field(default="ALL_MEMBERS", description="ALL_MEMBERS, EXCO, MEMBER, or CUSTOM_EMAILS")
     member_id: Optional[int] = Field(default=None, description="Target member ID when audience=MEMBER")
+    custom_emails: Optional[List[str]] = Field(default=None, description="List of target email addresses when audience=CUSTOM_EMAILS")
     subject: str = Field(..., min_length=3, max_length=180)
     message: str = Field("", max_length=60000, description="Plain-text body (fallback / source for the rich-text composer)")
     html: Optional[str] = Field(default=None, max_length=200000, description="Rich-text HTML body from the composer; sanitized server-side")
     member_statuses: Optional[List[str]] = Field(default=None, description="Audience status filter for ALL_MEMBERS: ACTIVE, INACTIVE, or ALL")
+    include_officer_signature: Optional[bool] = Field(default=False, description="Append signed-in officer's official signature block")
+    include_chairman_signature: Optional[bool] = Field(default=False, description="Legacy alias for include_officer_signature")
+
+
+_ROLE_TITLES = {
+    "PRESIDENT": "President / Chairman",
+    "GENERAL_SECRETARY": "General Secretary",
+    "FINANCIAL_SECRETARY": "Financial Secretary",
+    "TREASURER": "Treasurer",
+    "CREDIT_OFFICER": "Credit Officer",
+    "INTERNAL_AUDITOR": "Internal Auditor",
+    "LEGAL_COMPLIANCE_LEAD": "Legal & Compliance Officer",
+    "WELFARE_OFFICER": "Welfare Officer",
+    "TECHNOLOGY_SYSTEMS_LEAD": "Technology & Systems Lead",
+    "SUPER_ADMIN": "Super Administrator",
+}
+
+
+def _allowed_email_scopes(user: Dict[str, Any]) -> set:
+    role = str(user.get("primary_role") or user.get("role") or "").upper()
+    perms = set(user.get("permissions") or [])
+    if role == "SUPER_ADMIN":
+        return {"single", "active", "inactive", "all", "exco"}
+    explicit = {p.split(":", 1)[1] for p in perms if isinstance(p, str) and p.startswith("email:")}
+    if explicit:
+        if "all" in explicit:
+            explicit.update({"active", "inactive"})
+        return explicit
+    if role in ("PRESIDENT", "TECHNOLOGY_SYSTEMS_LEAD") or "manage_settings" in perms:
+        return {"single", "active", "inactive", "all", "exco"}
+    if "send_emails" in perms or "desk:email" in perms:
+        return {"single"}
+    return set()
+
+
+def _has_email_broadcast_access(user: Dict[str, Any]) -> bool:
+    return bool(_allowed_email_scopes(user))
 
 
 @app.get("/api/admin/email/settings")
@@ -5818,23 +5856,75 @@ def update_admin_email_settings(payload: EmailSettingsUpdateRequest, user: Dict[
 
 @app.post("/api/admin/email/broadcast")
 def send_admin_email_broadcast(payload: EmailBroadcastRequest, user: Dict[str, Any] = Depends(get_current_user)):
-    """Executive/Admin: sends a custom announcement email to All Active Members (BCC), Exco, or a specific member."""
-    if not (user.get("is_executive") or user.get("is_admin_only")):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive access required.")
+    """Executive/Admin: sends a custom announcement email to authorized audiences."""
+    scopes = _allowed_email_scopes(user)
+    if not ((user.get("is_executive") or user.get("is_admin_only")) and scopes):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Authorized Email & Broadcast clearance required.")
+
+    aud = str(payload.audience or "ALL_MEMBERS").strip().upper()
+    statuses = [str(s).strip().upper() for s in (payload.member_statuses or []) if str(s).strip()]
+    if aud in ("MEMBER", "CUSTOM_EMAILS"):
+        needed = "single"
+    elif aud == "EXCO":
+        needed = "exco"
+    elif statuses == ["ACTIVE"]:
+        needed = "active"
+    elif statuses == ["INACTIVE"]:
+        needed = "inactive"
+    else:
+        needed = "all"
+
+    if needed not in scopes:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"You do not have permission to send emails to this recipient scope ({needed})."
+        )
+
     from email_service import dispatch_custom_broadcast_email
+    import html as _html
     message_plain = (payload.message or "").strip()
     message_html = (payload.html or "").strip() or None
     if not message_plain and not message_html:
         raise HTTPException(status_code=400, detail="Please write a message before sending.")
+
+    if payload.include_officer_signature or payload.include_chairman_signature:
+        officer_name = str(user.get("full_name") or user.get("username") or "Executive Officer").strip()
+        raw_role = str(user.get("primary_role") or user.get("role") or "EXECUTIVE").strip().upper()
+        officer_title = _ROLE_TITLES.get(raw_role, raw_role.replace("_", " ").title())
+        sig_plain = (
+            "\n\n---\n"
+            "Signed,\n"
+            f"{officer_name}\n"
+            f"{officer_title}\n"
+            "Wealthbridge Multipurpose Cooperative Society Limited\n"
+            "wealthbridge.coopsociety@gmail.com"
+        )
+        sig_html = (
+            '<div style="margin-top:24px;padding-top:14px;border-top:1px solid #cbd5e1;'
+            'font-size:13px;color:#334155;line-height:1.6;">'
+            '<p style="margin:0 0 6px 0;font-style:italic;color:#64748b;">Signed,</p>'
+            f'<p style="margin:0;font-weight:800;color:#0f172a;">{_html.escape(officer_name)}</p>'
+            f'<p style="margin:2px 0 0 0;font-weight:700;color:#0f172a;">{_html.escape(officer_title)}</p>'
+            '<p style="margin:2px 0 0 0;font-weight:600;color:#065f46;">Wealthbridge Multipurpose Cooperative Society Limited</p>'
+            '<p style="margin:2px 0 0 0;font-size:12px;color:#64748b;">wealthbridge.coopsociety@gmail.com</p>'
+            '</div>'
+        )
+        message_plain = (message_plain + sig_plain) if message_plain else sig_plain.strip()
+        if message_html:
+            message_html = message_html + sig_html
+        else:
+            message_html = f"<p>{_html.escape(message_plain)}</p>" + sig_html
+
     try:
         res = dispatch_custom_broadcast_email(
             db=db,
-            audience=payload.audience,
+            audience=aud,
             subject=payload.subject.strip(),
             message=message_plain,
             member_id=payload.member_id,
             html=message_html,
             member_statuses=payload.member_statuses,
+            custom_emails=payload.custom_emails,
         )
         return res
     except ValueError as ve:

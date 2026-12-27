@@ -530,11 +530,18 @@ class FirestoreMembersMixin:
         self.fs.set_doc("admin_users", str(aid), doc)
         return {"status": "success", "default_password": password, "data": {k: v for k, v in doc.items() if k != "password_hash"}}
 
-    def update_admin_user(self, admin_id: int, updates: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
+    def update_admin_user(self, actor_admin_id: Any = None, target_admin_id: Any = None,
+                          admin_id: Any = None, updates: Dict[str, Any] = None, **kwargs) -> Dict[str, Any]:
+        tid = target_admin_id if target_admin_id is not None else (admin_id if admin_id is not None else actor_admin_id)
         patch = {**(updates or {}), **kwargs}
         patch.pop("password_hash", None)
+        if "extra_permissions" in patch:
+            ep = patch.pop("extra_permissions")
+            if ep is not None:
+                patch["permissions"] = list(ep)
+        patch = {k: v for k, v in patch.items() if v is not None}
         patch["updated_at"] = self._now_iso()
-        self.fs.set_doc("admin_users", str(admin_id), patch)
+        self.fs.set_doc("admin_users", str(tid), patch)
         return {"status": "success"}
 
     def delete_admin_user(self, actor_admin_id: Any = None, target_admin_id: Any = None, admin_id: Any = None, **kwargs) -> Dict[str, Any]:
