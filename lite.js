@@ -614,6 +614,7 @@
       _balRaw["dash-shares"] = ngn(shares);
       setText("dash-share-units", (stmt.share_units != null ? stmt.share_units : (stmt.units_held || 0)) + " units");
       _balRaw["dash-welfare"] = ngn(stmt.welfare_balance);
+      setText("dash-toc-pill", (stmt.toc_points != null ? stmt.toc_points : 0) + " pts \u00B7 " + (stmt.toc_tier || "BRONZE"));
     }
     renderAdvice(advice && advice.data ? advice.data : null);
     applyBalanceVisibility();
@@ -2290,6 +2291,7 @@
       setVal("prof-nok-rel", p.next_of_kin_relationship || nok.relationship);
       setVal("prof-nok-phone", p.next_of_kin_phone || nok.phone);
       setVal("prof-nok-address", p.next_of_kin_address || nok.address);
+      loadLiteNomineesUI(p, nok);
     } catch (e) {
       setText("prof-err", e.message || "Could not load your profile.");
     }
@@ -2335,6 +2337,13 @@
       next_of_kin_phone: val("prof-nok-phone") || null,
       next_of_kin_address: val("prof-nok-address") || null
     };
+    var nomRes = collectLiteNomineesPayload();
+    if (nomRes.error) {
+      if (errEl) errEl.textContent = nomRes.error;
+      return;
+    }
+    payload.nominee_same_as_nok = nomRes.sameAsNok;
+    if (nomRes.nominees !== null) payload.nominees = nomRes.nominees;
 
     var btn = $("btn-prof-save");
     if (btn) { btn.disabled = true; btn.textContent = "Saving\u2026"; }
@@ -2542,7 +2551,167 @@
     });
   }
 
+  function updateLiteNomineesTotal() {
+    var rows = document.querySelectorAll("#prof-nominees-list .lite-nom-row");
+    var sum = 0;
+    rows.forEach(function (r) {
+      var pEl = r.querySelector(".lite-nom-pct");
+      sum += parseFloat((pEl && pEl.value) || 0) || 0;
+    });
+    var el = $("prof-nominees-total");
+    if (el) {
+      var rounded = Math.round(sum * 100) / 100;
+      el.textContent = "Total: " + rounded + "%";
+      el.style.color = Math.abs(rounded - 100) <= 0.01 ? "#047857" : "#dc2626";
+    }
+  }
+
+  function addLiteNomineeRow(data) {
+    data = data || {};
+    var list = $("prof-nominees-list");
+    if (!list) return;
+    var row = document.createElement("div");
+    row.className = "lite-nom-row";
+    row.style.cssText = "border:1px solid #e2e8f0;border-radius:10px;padding:8px;display:grid;gap:6px;background:#f8fafc";
+    row.innerHTML =
+      '<div class="grid2">' +
+        '<input type="text" class="lite-nom-name" placeholder="Nominee full name *" value="' + esc(data.full_name || "") + '">' +
+        '<input type="text" class="lite-nom-rel" placeholder="Relationship" value="' + esc(data.relationship || "") + '">' +
+      '</div>' +
+      '<div class="grid2">' +
+        '<input type="tel" class="lite-nom-phone" placeholder="Phone" value="' + esc(data.phone || "") + '">' +
+        '<div class="row" style="gap:6px;align-items:center">' +
+          '<input type="number" min="1" max="100" step="0.5" class="lite-nom-pct" placeholder="% Share" value="' + (data.share_percent != null ? esc(String(data.share_percent)) : "") + '">' +
+          '<button type="button" class="btn ghost sm lite-nom-del" style="padding:6px 10px;color:#dc2626">✕</button>' +
+        '</div>' +
+      '</div>';
+    row.querySelector(".lite-nom-pct").addEventListener("input", updateLiteNomineesTotal);
+    row.querySelector(".lite-nom-del").addEventListener("click", function () { row.remove(); updateLiteNomineesTotal(); });
+    list.appendChild(row);
+    updateLiteNomineesTotal();
+  }
+
+  function toggleLiteNomineeSameAsNok() {
+    var chk = $("prof-nominee-same-nok");
+    var wrap = $("prof-nominees-wrap");
+    if (!chk || !wrap) return;
+    if (chk.checked) {
+      wrap.style.opacity = "0.6";
+      wrap.style.pointerEvents = "none";
+      var list = $("prof-nominees-list");
+      if (list) {
+        list.innerHTML = "";
+        addLiteNomineeRow({
+          full_name: val("prof-nok-name"),
+          relationship: val("prof-nok-rel"),
+          phone: val("prof-nok-phone"),
+          share_percent: 100
+        });
+      }
+    } else {
+      wrap.style.opacity = "1";
+      wrap.style.pointerEvents = "auto";
+    }
+  }
+
+  function loadLiteNomineesUI(p, nok) {
+    var chk = $("prof-nominee-same-nok");
+    var list = $("prof-nominees-list");
+    if (!list) return;
+    list.innerHTML = "";
+    var noms = Array.isArray(p.nominees) ? p.nominees : [];
+    if (chk) chk.checked = !!p.nominee_same_as_nok;
+    if (noms.length > 0) {
+      noms.forEach(function (n) { addLiteNomineeRow(n); });
+    } else if (chk && chk.checked && (p.next_of_kin_name || nok.full_name)) {
+      addLiteNomineeRow({
+        full_name: p.next_of_kin_name || nok.full_name || "",
+        relationship: p.next_of_kin_relationship || nok.relationship || "",
+        phone: p.next_of_kin_phone || nok.phone || "",
+        share_percent: 100
+      });
+    } else {
+      addLiteNomineeRow({ share_percent: 100 });
+    }
+    toggleLiteNomineeSameAsNok();
+  }
+
+  function collectLiteNomineesPayload() {
+    var chk = $("prof-nominee-same-nok");
+    var sameAsNok = !!(chk && chk.checked);
+    if (sameAsNok) {
+      var nm = val("prof-nok-name");
+      if (!nm) return { error: "Enter Next of Kin full name before selecting 'Same as Next of Kin'." };
+      return {
+        sameAsNok: true,
+        nominees: [{ full_name: nm, relationship: val("prof-nok-rel"), phone: val("prof-nok-phone"), share_percent: 100 }]
+      };
+    }
+    var rows = document.querySelectorAll("#prof-nominees-list .lite-nom-row");
+    var nominees = [];
+    var sum = 0;
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      var fn = ((r.querySelector(".lite-nom-name") || {}).value || "").trim();
+      var rel = ((r.querySelector(".lite-nom-rel") || {}).value || "").trim();
+      var ph = ((r.querySelector(".lite-nom-phone") || {}).value || "").trim();
+      var pct = parseFloat((r.querySelector(".lite-nom-pct") || {}).value || 0) || 0;
+      if (!fn && !rel && !ph && pct === 0) continue;
+      if (!fn) return { error: "Each nominee must have a full name." };
+      if (pct <= 0 || pct > 100) return { error: "Each nominee share % must be between 1 and 100." };
+      sum += pct;
+      nominees.push({ full_name: fn, relationship: rel, phone: ph, share_percent: Math.round(pct * 100) / 100 });
+    }
+    if (nominees.length > 0 && Math.abs(sum - 100) > 0.01) {
+      return { error: "Nominee share percentages must sum to 100% (currently " + (Math.round(sum * 100) / 100) + "%)." };
+    }
+    return { sameAsNok: false, nominees: nominees.length > 0 ? nominees : null };
+  }
+
+  async function submitLiteDispute() {
+    var errEl = $("lite-dispute-err");
+    var msgEl = $("lite-dispute-msg");
+    if (errEl) errEl.textContent = "";
+    if (msgEl) msgEl.textContent = "";
+    var mid = state.user && state.user.id;
+    if (!mid) return;
+    var subject = val("lite-dispute-subject");
+    var description = val("lite-dispute-desc");
+    if (subject.length < 3 || description.length < 10) {
+      if (errEl) errEl.textContent = "Enter a subject and at least 10 characters of details.";
+      return;
+    }
+    var btn = $("btn-lite-dispute-submit");
+    if (btn) { btn.disabled = true; btn.textContent = "Submitting\u2026"; }
+    try {
+      var res = await api("/api/members/" + mid + "/disputes", {
+        method: "POST",
+        body: {
+          category: val("lite-dispute-cat") || "OTHER",
+          subject: subject,
+          description: description,
+          reference_code: val("lite-dispute-ref") || null
+        }
+      });
+      var ref = (res && res.data && res.data.dispute_ref) || "Logged";
+      if (msgEl) msgEl.textContent = "\u2705 Dispute " + ref + " sent to Secretariat.";
+      setVal("lite-dispute-subject", "");
+      setVal("lite-dispute-desc", "");
+      setVal("lite-dispute-ref", "");
+    } catch (e) {
+      if (errEl) errEl.textContent = e.message || "Could not submit dispute.";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Submit Dispute & Notify Secretariat"; }
+    }
+  }
+
   async function boot() {
+    var dispBtn = $("btn-lite-dispute-submit");
+    if (dispBtn) dispBtn.addEventListener("click", submitLiteDispute);
+    var addNomBtn = $("btn-prof-add-nominee");
+    if (addNomBtn) addNomBtn.addEventListener("click", function () { addLiteNomineeRow({}); });
+    var sameNokChk = $("prof-nominee-same-nok");
+    if (sameNokChk) sameNokChk.addEventListener("change", toggleLiteNomineeSameAsNok);
     state.fpEnabled = (await Store.get(K_FP_ENABLED)) === "1";
     var hash = await Store.get(K_PIN_HASH);
     var dt = await Store.get(K_DEVICE_TOKEN);

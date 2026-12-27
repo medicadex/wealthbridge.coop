@@ -184,6 +184,12 @@ class FirestoreMembersMixin:
             "admission_date": m.get("admission_date") or now_iso[:10],
             "updated_at": now_iso,
         })
+        ref_mid = m.get("referred_by_member_id") or m.get("sponsor_member_id")
+        if ref_mid and hasattr(self, "record_toc_point_event"):
+            try:
+                self.record_toc_point_event(int(ref_mid), "verified_referral", str(member_id), f"Referred member {m.get('member_code') or member_id} activated")
+            except Exception:
+                pass
         return {"status": "success", "member_id": member_id, "membership_status": "ACTIVE", "message": f"Member admitted at {kyc_pct}% KYC."}
 
     def reject_member_kyc(self, member_id: int, reason: str = "", officer_id: Any = None, **kwargs) -> Dict[str, Any]:
@@ -691,3 +697,42 @@ class FirestoreMembersMixin:
             "message": "Role assignment revoked successfully.",
             "roles": kept,
         }
+
+    def submit_member_dispute(
+        self,
+        member_id: int,
+        category: str,
+        subject: str,
+        description: str,
+        reference_code: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        did = self.fs.next_seq("member_disputes")
+        now_iso = self._now_iso()
+        ref = f"DSP-{now_iso[:4]}-{did:04d}"
+        full_name = str(m.get("full_name") or f"{m.get('first_name') or ''} {m.get('last_name') or ''}").strip()
+        doc = {
+            "id": did,
+            "dispute_ref": ref,
+            "member_id": int(member_id),
+            "member_code": m.get("member_code") or f"ID-{member_id}",
+            "member_name": full_name or f"Member #{member_id}",
+            "member_email": m.get("email") or "",
+            "member_phone": m.get("phone") or "",
+            "category": str(category or "OTHER").strip().upper(),
+            "subject": str(subject).strip(),
+            "description": str(description).strip(),
+            "reference_code": str(reference_code or "").strip() or None,
+            "status": "OPEN",
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+        self.fs.set_doc("member_disputes", str(did), doc)
+        return doc
+
+    def get_member_disputes(self, member_id: int) -> List[Dict[str, Any]]:
+        rows = self.fs.query_eq("member_disputes", "member_id", int(member_id), limit=50)
+        rows.sort(key=lambda x: int(x.get("id") or 0), reverse=True)
+        return rows

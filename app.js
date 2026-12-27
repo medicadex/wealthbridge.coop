@@ -2539,7 +2539,7 @@ async function loadAuthenticatedMember() {
   // Header Status Bar
   document.getElementById("portal-member-name").textContent = currentUser.full_name;
   document.getElementById("portal-member-code").textContent = currentUser.member_code;
-  document.getElementById("portal-member-tier").textContent = `${currentUser.contribution_tier} Tier`;
+  document.getElementById("portal-member-tier").textContent = `${currentUser.contribution_tier} Tier` + (currentUser.toc_points != null ? ` • TOC ${currentUser.toc_points} pts (${currentUser.toc_tier || "BRONZE"})` : "");
   document.getElementById("portal-member-date").textContent = currentUser.admission_date || (currentUser.created_at ? String(currentUser.created_at).slice(0, 10) : "—");
 
   const roleBadge = document.getElementById("portal-member-role-badge");
@@ -3546,6 +3546,7 @@ async function loadSystemConfigTable() {
   if (!tbody) return;
 
   tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-slate-400">Loading categorized system parameters...</td></tr>`;
+  if (typeof loadTocPointsSettings === "function") loadTocPointsSettings();
 
   try {
     const res = await fetch(`${API_BASE_URL}/config?format=full`);
@@ -10320,6 +10321,8 @@ async function loadMemberProfile(memberId) {
     const nokAddrInput = document.getElementById("profile-nok-address");
     if (nokAddrInput) nokAddrInput.value = nok.residential_address || "";
 
+    loadWebNomineesUI(member, nok);
+
     // 4. Passport Photograph
     const photoPreview = document.getElementById("profile-photo-preview");
     const photoPlaceholder = document.getElementById("profile-photo-placeholder");
@@ -10483,6 +10486,15 @@ async function handleProfileSubmit(e) {
     next_of_kin_phone: document.getElementById("profile-nok-phone").value.trim() || null,
     next_of_kin_address: document.getElementById("profile-nok-address").value.trim() || null
   };
+  const nomPayload = collectWebNomineesPayload();
+  if (nomPayload.error) {
+    showProfileAlert(`⚠️ ${nomPayload.error}`, "error");
+    btn.disabled = false;
+    btn.innerHTML = origText;
+    return;
+  }
+  payload.nominee_same_as_nok = nomPayload.sameAsNok;
+  if (nomPayload.nominees !== null) payload.nominees = nomPayload.nominees;
 
   try {
     const res = await fetch(`${API_BASE_URL}/members/${currentUser.id}/profile`, {
@@ -10522,6 +10534,246 @@ async function handleProfileSubmit(e) {
     btn.innerHTML = origText;
   }
 }
+
+function updateWebNomineesTotal() {
+  const rows = document.querySelectorAll("#profile-nominees-list .web-nominee-row");
+  let sum = 0;
+  rows.forEach(r => {
+    sum += parseFloat((r.querySelector(".nom-pct") || {}).value || 0) || 0;
+  });
+  const el = document.getElementById("profile-nominees-total");
+  if (el) {
+    const rounded = Math.round(sum * 100) / 100;
+    el.textContent = `Total Share: ${rounded}%`;
+    el.className = Math.abs(rounded - 100) <= 0.01 ? "text-xs font-bold text-emerald-700" : "text-xs font-bold text-rose-600";
+  }
+}
+
+function addWebNomineeRow(data = {}) {
+  const list = document.getElementById("profile-nominees-list");
+  if (!list) return;
+  const row = document.createElement("div");
+  row.className = "web-nominee-row grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2 bg-white border border-slate-200 rounded-lg";
+  row.innerHTML = `
+    <input type="text" class="nom-name sm:col-span-4 p-2 rounded border border-slate-300 text-xs font-semibold" placeholder="Nominee Full Name *" value="${escapeAttr(data.full_name || "")}">
+    <input type="text" class="nom-rel sm:col-span-3 p-2 rounded border border-slate-300 text-xs" placeholder="Relationship" value="${escapeAttr(data.relationship || "")}">
+    <input type="tel" class="nom-phone sm:col-span-2 p-2 rounded border border-slate-300 text-xs font-mono" placeholder="Phone" value="${escapeAttr(data.phone || "")}">
+    <div class="sm:col-span-2 flex items-center gap-1">
+      <input type="number" min="1" max="100" step="0.5" class="nom-pct w-full p-2 rounded border border-slate-300 text-xs font-bold text-right" placeholder="%" value="${data.share_percent != null ? data.share_percent : ""}" oninput="updateWebNomineesTotal()">
+      <span class="text-xs font-bold text-slate-500">%</span>
+    </div>
+    <button type="button" onclick="this.closest('.web-nominee-row').remove(); updateWebNomineesTotal();" class="sm:col-span-1 text-rose-600 hover:text-rose-800 text-xs font-bold px-2 py-1" title="Remove">✕</button>
+  `;
+  list.appendChild(row);
+  updateWebNomineesTotal();
+}
+window.addWebNomineeRow = addWebNomineeRow;
+window.updateWebNomineesTotal = updateWebNomineesTotal;
+
+function toggleWebNomineeSameAsNok() {
+  const chk = document.getElementById("profile-nominee-same-nok");
+  const wrap = document.getElementById("profile-nominees-wrap");
+  if (!chk || !wrap) return;
+  if (chk.checked) {
+    wrap.classList.add("opacity-60", "pointer-events-none");
+    const list = document.getElementById("profile-nominees-list");
+    if (list) {
+      list.innerHTML = "";
+      addWebNomineeRow({
+        full_name: (document.getElementById("profile-nok-name") || {}).value || "",
+        relationship: (document.getElementById("profile-nok-rel") || {}).value || "",
+        phone: (document.getElementById("profile-nok-phone") || {}).value || "",
+        share_percent: 100
+      });
+    }
+  } else {
+    wrap.classList.remove("opacity-60", "pointer-events-none");
+  }
+}
+window.toggleWebNomineeSameAsNok = toggleWebNomineeSameAsNok;
+
+function loadWebNomineesUI(member, nok) {
+  const chk = document.getElementById("profile-nominee-same-nok");
+  const list = document.getElementById("profile-nominees-list");
+  if (!list) return;
+  list.innerHTML = "";
+  const nominees = Array.isArray(member.nominees) ? member.nominees : [];
+  if (chk) chk.checked = !!member.nominee_same_as_nok;
+  if (nominees.length > 0) {
+    nominees.forEach(n => addWebNomineeRow(n));
+  } else if (chk && chk.checked && (nok.full_name || member.next_of_kin_name)) {
+    addWebNomineeRow({
+      full_name: nok.full_name || member.next_of_kin_name || "",
+      relationship: nok.relationship || member.next_of_kin_relationship || "",
+      phone: nok.phone_number || member.next_of_kin_phone || "",
+      share_percent: 100
+    });
+  } else {
+    addWebNomineeRow({ share_percent: 100 });
+  }
+  const wrap = document.getElementById("profile-nominees-wrap");
+  if (wrap && chk) {
+    if (chk.checked) wrap.classList.add("opacity-60", "pointer-events-none");
+    else wrap.classList.remove("opacity-60", "pointer-events-none");
+  }
+}
+
+function collectWebNomineesPayload() {
+  const chk = document.getElementById("profile-nominee-same-nok");
+  const sameAsNok = !!(chk && chk.checked);
+  if (sameAsNok) {
+    const nm = ((document.getElementById("profile-nok-name") || {}).value || "").trim();
+    if (!nm) return { error: "Please fill Next of Kin Full Name before selecting 'Same as Next of Kin'." };
+    return {
+      sameAsNok: true,
+      nominees: [{
+        full_name: nm,
+        relationship: ((document.getElementById("profile-nok-rel") || {}).value || "").trim(),
+        phone: ((document.getElementById("profile-nok-phone") || {}).value || "").trim(),
+        share_percent: 100
+      }]
+    };
+  }
+  const rows = document.querySelectorAll("#profile-nominees-list .web-nominee-row");
+  const nominees = [];
+  let sum = 0;
+  for (const r of rows) {
+    const full_name = ((r.querySelector(".nom-name") || {}).value || "").trim();
+    const relationship = ((r.querySelector(".nom-rel") || {}).value || "").trim();
+    const phone = ((r.querySelector(".nom-phone") || {}).value || "").trim();
+    const pct = parseFloat((r.querySelector(".nom-pct") || {}).value || 0) || 0;
+    if (!full_name && !relationship && !phone && pct === 0) continue;
+    if (!full_name) return { error: "Every nominee row must have a Full Name." };
+    if (pct <= 0 || pct > 100) return { error: "Each nominee share % must be between 1 and 100." };
+    sum += pct;
+    nominees.push({ full_name, relationship, phone, share_percent: Math.round(pct * 100) / 100 });
+  }
+  if (nominees.length > 0 && Math.abs(sum - 100) > 0.01) {
+    return { error: `Nominee share percentages must sum to 100% (currently ${Math.round(sum * 100) / 100}%).` };
+  }
+  return { sameAsNok: false, nominees: nominees.length > 0 ? nominees : null };
+}
+
+function openMemberDisputeModal() {
+  const modal = document.getElementById("modal-member-dispute");
+  if (!modal) return;
+  const msg = document.getElementById("dispute-msg");
+  if (msg) msg.textContent = "";
+  modal.classList.remove("hidden");
+  modal.style.display = "flex";
+}
+window.openMemberDisputeModal = openMemberDisputeModal;
+
+function closeMemberDisputeModal() {
+  const modal = document.getElementById("modal-member-dispute");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.style.display = "none";
+}
+window.closeMemberDisputeModal = closeMemberDisputeModal;
+
+async function submitMemberDispute() {
+  if (!currentUser || !currentUser.id) return;
+  const category = (document.getElementById("dispute-category") || {}).value || "OTHER";
+  const reference_code = ((document.getElementById("dispute-ref") || {}).value || "").trim() || null;
+  const subject = ((document.getElementById("dispute-subject") || {}).value || "").trim();
+  const description = ((document.getElementById("dispute-description") || {}).value || "").trim();
+  const msgEl = document.getElementById("dispute-msg");
+  const btn = document.getElementById("btn-submit-dispute");
+  if (subject.length < 3 || description.length < 10) {
+    if (msgEl) { msgEl.className = "text-xs font-semibold text-rose-600"; msgEl.textContent = "Please enter a subject and at least 10 characters describing your dispute."; }
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = "Submitting..."; }
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/members/${currentUser.id}/disputes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ category, subject, description, reference_code })
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.detail || "Failed to submit dispute.");
+    const ref = (json.data && json.data.dispute_ref) || "Logged";
+    if (msgEl) {
+      msgEl.className = "text-xs font-semibold text-emerald-700";
+      msgEl.textContent = `✅ Dispute ${ref} submitted and Secretariat notified at wealthbridge.coopsociety@gmail.com.`;
+    }
+    document.getElementById("dispute-subject").value = "";
+    document.getElementById("dispute-description").value = "";
+    document.getElementById("dispute-ref").value = "";
+  } catch (err) {
+    if (msgEl) { msgEl.className = "text-xs font-semibold text-rose-600"; msgEl.textContent = err.message || "Error submitting dispute."; }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Submit & Notify Secretariat"; }
+  }
+}
+window.submitMemberDispute = submitMemberDispute;
+
+async function loadTocPointsSettings() {
+  if (!document.getElementById("toc-cfg-enabled")) return;
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/toc-points-settings`);
+    if (!res.ok) return;
+    const json = await res.json();
+    const d = (json && json.data) || {};
+    const pts = d.points || {};
+    const tiers = d.tiers || {};
+    document.getElementById("toc-cfg-enabled").checked = d.enabled !== false;
+    document.getElementById("toc-cfg-floor").checked = d.floor_at_zero !== false;
+    if (pts.timely_savings != null) document.getElementById("toc-pt-timely-savings").value = pts.timely_savings;
+    if (pts.late_savings != null) document.getElementById("toc-pt-late-savings").value = pts.late_savings;
+    if (pts.on_time_loan != null) document.getElementById("toc-pt-on-time-loan").value = pts.on_time_loan;
+    if (pts.loan_arrears != null) document.getElementById("toc-pt-loan-arrears").value = pts.loan_arrears;
+    if (pts.marketplace_trade != null) document.getElementById("toc-pt-marketplace").value = pts.marketplace_trade;
+    if (pts.verified_referral != null) document.getElementById("toc-pt-referral").value = pts.verified_referral;
+    if (tiers.bronze_min != null) document.getElementById("toc-tier-bronze").value = tiers.bronze_min;
+    if (tiers.silver_min != null) document.getElementById("toc-tier-silver").value = tiers.silver_min;
+    if (tiers.gold_min != null) document.getElementById("toc-tier-gold").value = tiers.gold_min;
+    if (tiers.platinum_min != null) document.getElementById("toc-tier-platinum").value = tiers.platinum_min;
+  } catch (err) {
+    console.warn("Could not load TOC points settings:", err);
+  }
+}
+window.loadTocPointsSettings = loadTocPointsSettings;
+
+async function saveTocPointsSettings() {
+  const msgEl = document.getElementById("toc-cfg-msg");
+  const btn = document.getElementById("btn-save-toc-settings");
+  const payload = {
+    enabled: !!document.getElementById("toc-cfg-enabled").checked,
+    floor_at_zero: !!document.getElementById("toc-cfg-floor").checked,
+    points: {
+      timely_savings: parseInt(document.getElementById("toc-pt-timely-savings").value || "10", 10),
+      late_savings: parseInt(document.getElementById("toc-pt-late-savings").value || "-20", 10),
+      on_time_loan: parseInt(document.getElementById("toc-pt-on-time-loan").value || "15", 10),
+      loan_arrears: parseInt(document.getElementById("toc-pt-loan-arrears").value || "-30", 10),
+      marketplace_trade: parseInt(document.getElementById("toc-pt-marketplace").value || "5", 10),
+      verified_referral: parseInt(document.getElementById("toc-pt-referral").value || "10", 10)
+    },
+    tiers: {
+      bronze_min: parseInt(document.getElementById("toc-tier-bronze").value || "0", 10),
+      silver_min: parseInt(document.getElementById("toc-tier-silver").value || "100", 10),
+      gold_min: parseInt(document.getElementById("toc-tier-gold").value || "250", 10),
+      platinum_min: parseInt(document.getElementById("toc-tier-platinum").value || "500", 10)
+    }
+  };
+  if (btn) { btn.disabled = true; btn.textContent = "Saving..."; }
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/toc-points-settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.detail || "Failed to save TOC settings.");
+    if (msgEl) { msgEl.className = "text-xs font-semibold text-emerald-700"; msgEl.textContent = "✅ TOC Points settings saved."; }
+  } catch (err) {
+    if (msgEl) { msgEl.className = "text-xs font-semibold text-rose-600"; msgEl.textContent = err.message || "Error saving TOC settings."; }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Save TOC Settings"; }
+  }
+}
+window.saveTocPointsSettings = saveTocPointsSettings;
 
 // -----------------------------------------------------------------------------
 // 10B. VERIFYME NG BANK LOOKUP & NUBAN ACCOUNT NAME RESOLUTION

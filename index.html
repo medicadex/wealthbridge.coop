@@ -980,6 +980,26 @@
             <label class="block font-bold text-slate-700 mb-1">Next of Kin Residential Address</label>
             <input type="text" id="profile-nok-address" placeholder="Physical residential address" class="w-full p-2.5 rounded-lg border border-slate-300 bg-white">
           </div>
+
+          <div class="pt-3 mt-3 border-t border-slate-200 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h5 class="font-bold text-wmcNavy-950 text-xs uppercase tracking-wider">Beneficiary Nomination (Article 11)</h5>
+                <p class="text-[11px] text-slate-500">Designate one or more beneficiaries. Share percentages must sum to 100%.</p>
+              </div>
+              <label class="inline-flex items-center gap-2 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-lg cursor-pointer">
+                <input type="checkbox" id="profile-nominee-same-nok" onchange="toggleWebNomineeSameAsNok()" class="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500">
+                <span>Same as Next of Kin (100%)</span>
+              </label>
+            </div>
+            <div id="profile-nominees-wrap" class="space-y-2">
+              <div id="profile-nominees-list" class="space-y-2"></div>
+              <div class="flex items-center justify-between gap-2">
+                <button type="button" onclick="addWebNomineeRow()" class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700">+ Add Nominee</button>
+                <span id="profile-nominees-total" class="text-xs font-bold text-slate-600">Total Share: 0%</span>
+              </div>
+            </div>
+          </div>
         </div>
 
         <!-- 7. ACCOUNT SECURITY & ACCESS PASSWORD -->
@@ -2755,6 +2775,8 @@
               </div>
             </div>
 
+
+
           </div> <!-- Closes page-dashboard -->
 
           <!-- =================================================================
@@ -3094,6 +3116,8 @@
                 </table>
               </div>
             </div>
+
+
 
 
             
@@ -3871,6 +3895,9 @@
                     Submit a 60-day notice to withdraw. Your account is settled after clearing any loans and guarantee liabilities.
                   </p>
                 </div>
+                <button type="button" onclick="openMemberDisputeModal()" class="px-4 py-2.5 rounded-xl border border-amber-300 text-amber-800 hover:bg-amber-50 text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap shadow-sm">
+                  <span>⚖️ Dispute / Complaint</span>
+                </button>
                 <button type="button" onclick="openMemberExitModal()" class="px-4 py-2.5 rounded-xl border border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap shadow-sm">
                   <span>Submit Exit Notice</span>
                 </button>
@@ -4922,6 +4949,8 @@
               </div>
             </div>
 
+
+
             <!-- Statutory Contact Modifications Queue -->
             <div>
               <div class="flex justify-between items-center mb-3">
@@ -4958,6 +4987,8 @@
               </div>
             </div>
 
+
+
             <!-- Society Member Directory -->
             <div>
               <h4 class="text-base font-bold text-wmcNavy-950 mb-3">Cooperative Members</h4>
@@ -4979,6 +5010,8 @@
                 </table>
               </div>
             </div>
+
+
           </div>
 
           <!-- DESK 2: FINANCIAL SECRETARY (Contributions & Fines) -->
@@ -5052,6 +5085,8 @@
                 </table>
               </div>
             </div>
+
+
 
             <!-- Compulsory Dues Audit — dues accrue monthly from the member's join month -->
             <div class="mt-6 pt-4 border-t border-slate-200">
@@ -5163,6 +5198,8 @@
                 </table>
               </div>
             </div>
+
+
 
             <!-- Categories Aggregates Cards -->
             <div id="admin-target-categories-grid" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-xs">
@@ -5304,6 +5341,76 @@
               </div>
             </div>
 
+            <!-- TOC CREDIT SCORING POINTS SETTINGS (SOP SEC. 5) -->
+            <div class="glass-panel p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                <div>
+                  <div class="flex items-center gap-2 mb-1">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-indigo-100 text-indigo-900 border border-indigo-200">TOC Points</span>
+                    <span class="text-xs text-slate-400 font-mono">SOP Sec. 5 (Advisory)</span>
+                  </div>
+                  <h4 class="text-base font-bold text-wmcNavy-950">TOC Credit Scoring Points Matrix</h4>
+                  <p class="text-xs text-slate-500">Configure point awards/deductions for automated transaction events and advisory tier thresholds.</p>
+                </div>
+                <button type="button" id="btn-save-toc-settings" onclick="saveTocPointsSettings()" class="px-4 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold shadow-sm">Save TOC Settings</button>
+              </div>
+              <div class="flex flex-wrap gap-6 text-xs">
+                <label class="inline-flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
+                  <input type="checkbox" id="toc-cfg-enabled" checked class="rounded border-slate-300 text-indigo-600">
+                  <span>Enable Automatic TOC Points</span>
+                </label>
+                <label class="inline-flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
+                  <input type="checkbox" id="toc-cfg-floor" checked class="rounded border-slate-300 text-indigo-600">
+                  <span>Floor Member Score at 0 (No Negative Totals)</span>
+                </label>
+              </div>
+              <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                <div>
+                  <label class="block font-bold text-slate-600 mb-1">Timely Savings (&le;28th)</label>
+                  <input type="number" id="toc-pt-timely-savings" value="10" class="w-full p-2 rounded-lg border border-slate-300 font-mono font-bold">
+                </div>
+                <div>
+                  <label class="block font-bold text-slate-600 mb-1">Late Savings (&gt;28th)</label>
+                  <input type="number" id="toc-pt-late-savings" value="-20" class="w-full p-2 rounded-lg border border-slate-300 font-mono font-bold">
+                </div>
+                <div>
+                  <label class="block font-bold text-slate-600 mb-1">On-Time Loan Repay</label>
+                  <input type="number" id="toc-pt-on-time-loan" value="15" class="w-full p-2 rounded-lg border border-slate-300 font-mono font-bold">
+                </div>
+                <div>
+                  <label class="block font-bold text-slate-600 mb-1">Loan Arrears</label>
+                  <input type="number" id="toc-pt-loan-arrears" value="-30" class="w-full p-2 rounded-lg border border-slate-300 font-mono font-bold">
+                </div>
+                <div>
+                  <label class="block font-bold text-slate-600 mb-1">Marketplace Trade</label>
+                  <input type="number" id="toc-pt-marketplace" value="5" class="w-full p-2 rounded-lg border border-slate-300 font-mono font-bold">
+                </div>
+                <div>
+                  <label class="block font-bold text-slate-600 mb-1">Verified Referral</label>
+                  <input type="number" id="toc-pt-referral" value="10" class="w-full p-2 rounded-lg border border-slate-300 font-mono font-bold">
+                </div>
+              </div>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs pt-2 border-t border-slate-100">
+                <div>
+                  <label class="block font-bold text-slate-600 mb-1">Bronze Min Pts</label>
+                  <input type="number" id="toc-tier-bronze" value="0" class="w-full p-2 rounded-lg border border-slate-300 font-mono font-bold">
+                </div>
+                <div>
+                  <label class="block font-bold text-slate-600 mb-1">Silver Min Pts</label>
+                  <input type="number" id="toc-tier-silver" value="100" class="w-full p-2 rounded-lg border border-slate-300 font-mono font-bold">
+                </div>
+                <div>
+                  <label class="block font-bold text-slate-600 mb-1">Gold Min Pts</label>
+                  <input type="number" id="toc-tier-gold" value="250" class="w-full p-2 rounded-lg border border-slate-300 font-mono font-bold">
+                </div>
+                <div>
+                  <label class="block font-bold text-slate-600 mb-1">Platinum Min Pts</label>
+                  <input type="number" id="toc-tier-platinum" value="500" class="w-full p-2 rounded-lg border border-slate-300 font-mono font-bold">
+                </div>
+              </div>
+              <div id="toc-cfg-msg" class="text-xs font-semibold"></div>
+            </div>
+
             <!-- =================================================================
                  COMPULSORY DUES & LEVIES MANAGER (DYNAMIC & FUTURE-PROOF)
                  ================================================================= -->
@@ -5354,6 +5461,8 @@
               </div>
             </div>
 
+
+
             <!-- =================================================================
                  COOPERATIVE CORPORATE BANK ACCOUNTS MANAGER
                  ================================================================= -->
@@ -5401,6 +5510,8 @@
                 </table>
               </div>
             </div>
+
+
 
 
             
@@ -5655,6 +5766,8 @@
               </div>
             </div>
 
+
+
             <!-- Table: Contested Decisions & Borrower Appeals -->
             <div class="glass-panel p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
@@ -5696,6 +5809,8 @@
               </div>
             </div>
 
+
+
             <!-- ══ LOAN PRODUCTS & PARAMETERS MANAGER ══════════════════════════════ -->
             <div class="mt-6 bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
               <div class="flex items-center justify-between px-5 py-3 bg-gradient-to-r from-indigo-900 to-indigo-700 text-white">
@@ -5734,6 +5849,8 @@
                 </table>
               </div>
             </div>
+
+
 
           </div>
 
@@ -5805,6 +5922,8 @@
               </div>
             </div>
 
+
+
             <!-- Verified Remittances & Allocation Redistribution Desk -->
             <div class="glass-panel p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
@@ -5854,6 +5973,8 @@
                 </table>
               </div>
             </div>
+
+
 
 
             
@@ -6056,6 +6177,8 @@
                 </table>
               </div>
             </div>
+
+
 
           </div>
 
@@ -6421,6 +6544,8 @@
               </div>
             </div>
 
+
+
           </div>
 
           <!-- DESK 8: TAMPER-EVIDENT FORENSIC AUDIT TRAIL -->
@@ -6510,6 +6635,8 @@
                 </table>
               </div>
             </div>
+
+
 
           </div>
 
@@ -7182,6 +7309,8 @@
                 </table>
               </div>
             </div>
+
+
           </div>
 
           <!-- =================================================================
@@ -9302,6 +9431,51 @@
   <!-- =========================================================================
        MODAL: MEMBER EXIT & VOLUNTARY WITHDRAWAL NOTICE
        ========================================================================= -->
+  <!-- Member Dispute / Complaint Modal (Article 26) -->
+  <div id="modal-member-dispute" class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-md hidden flex items-center justify-center p-4">
+    <div class="bg-white w-full max-w-xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+      <div class="bg-gradient-to-r from-amber-900 via-slate-900 to-wmcNavy-950 text-white p-5 flex items-center justify-between">
+        <div>
+          <h3 class="font-extrabold text-base">⚖️ Member Dispute / Complaint Form</h3>
+          <p class="text-xs text-amber-200">Article 26 — Logged to your dossier &amp; emailed to wealthbridge.coopsociety@gmail.com</p>
+        </div>
+        <button type="button" onclick="closeMemberDisputeModal()" class="text-white/80 hover:text-white text-lg font-bold px-2">✕</button>
+      </div>
+      <div class="p-5 overflow-y-auto space-y-3 text-xs">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Category *</label>
+            <select id="dispute-category" class="w-full p-2.5 rounded-xl border border-slate-300 font-semibold">
+              <option value="CONTRIBUTION_LEDGER">Contribution / Ledger Discrepancy</option>
+              <option value="LOAN_GUARANTOR">Loan / Guarantor Issue</option>
+              <option value="WELFARE_CLAIM">Welfare Claim</option>
+              <option value="MARKETPLACE">CO-CARE Marketplace</option>
+              <option value="GOVERNANCE_ETHICS">Governance / Conduct</option>
+              <option value="OTHER">Other Complaint</option>
+            </select>
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Related Ref (Optional)</label>
+            <input id="dispute-ref" type="text" placeholder="e.g. TXN-..., L-WMC-..." class="w-full p-2.5 rounded-xl border border-slate-300 font-mono">
+          </div>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Subject *</label>
+          <input id="dispute-subject" type="text" placeholder="Brief summary of the dispute or complaint" class="w-full p-2.5 rounded-xl border border-slate-300 font-semibold">
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Detailed Explanation *</label>
+          <textarea id="dispute-description" rows="4" placeholder="Describe what happened, dates, amounts, and expected resolution..." class="w-full p-2.5 rounded-xl border border-slate-300"></textarea>
+        </div>
+        <div id="dispute-msg" class="text-xs font-semibold"></div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeMemberDisputeModal()" class="px-4 py-2 rounded-xl border border-slate-300 font-bold text-slate-700">Cancel</button>
+          <button type="button" id="btn-submit-dispute" onclick="submitMemberDispute()" class="px-5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-bold">Submit &amp; Notify Secretariat</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="modal-member-exit-request" class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-md hidden flex items-center justify-center p-4">
     <div class="bg-white w-full max-w-xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
       <div class="bg-gradient-to-r from-rose-950 via-slate-900 to-rose-900 text-white p-6 border-b border-slate-800">

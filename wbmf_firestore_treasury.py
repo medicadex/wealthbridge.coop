@@ -1587,8 +1587,8 @@ class FirestoreTreasuryMixin:
                     shr["paid_up_amount"] = self._kobo_to_naira(shr["paid_up_amount_kobo"])
                     units = shr["paid_up_amount_kobo"] // 100_000
                     shr["units_held"] = units
-                    shr["is_minimum_met"] = units >= 10
-                    shr["benefits_qualified"] = units >= 10
+                    shr["is_minimum_met"] = units >= 5
+                    shr["benefits_qualified"] = units >= 5
                     shr["last_updated"] = now_iso
                     changed += 1
                 elif cat == "WELFARE_FUND":
@@ -1947,8 +1947,8 @@ class FirestoreTreasuryMixin:
                 acc["paid_up_amount"] = self._kobo_to_naira(acc["paid_up_amount_kobo"])
                 units = acc["paid_up_amount_kobo"] // 100_000
                 acc["units_held"] = units
-                acc["is_minimum_met"] = units >= 10
-                acc["benefits_qualified"] = units >= 10
+                acc["is_minimum_met"] = units >= 5
+                acc["benefits_qualified"] = units >= 5
                 acc["last_updated"] = now_iso
                 balance_writes = [{"update": {"name": self.fs.doc_path("share_accounts", str(member_id)), "fields": self._encode_fields(acc)}}]
             elif cat == "WELFARE_FUND" and ttype == "CREDIT":

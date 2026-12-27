@@ -140,16 +140,33 @@ class FirestoreCreditReportsMixin:
         allocs = self.fs.query_eq("dividend_allocations", "period_id", int(period_id), limit=500)
         return {"period": p, "allocations": allocs}
 
-    def simulate_dividend_distribution(self, period_id: Optional[int] = None, period_name: str = "", financial_year_start: str = "", financial_year_end: str = "", net_surplus: float = 0.0, statutory_reserve_pct: float = 50.0, weight_share_pct: float = 50.0, weight_savings_pct: float = 30.0, weight_patronage_pct: float = 20.0, min_shares: int = 10, min_months: int = 6, disqualify_arrears: bool = True, simulated_by: Any = None, **kwargs) -> Dict[str, Any]:
-        p = self.fs.get_doc("dividend_periods", str(period_id)) if period_id is not None else {"period_name": period_name, "distributable_surplus_kobo": self._naira_to_kobo(net_surplus)}
+    def simulate_dividend_distribution(self, period_id: Optional[int] = None, period_name: str = "", financial_year_start: str = "", financial_year_end: str = "", net_surplus: float = 0.0, statutory_reserve_pct: float = 25.0, education_fund_pct: float = 5.0, honorarium_pct: float = 10.0, weight_share_pct: float = 50.0, weight_savings_pct: float = 30.0, weight_patronage_pct: float = 20.0, min_shares: int = 5, min_months: int = 6, disqualify_arrears: bool = True, simulated_by: Any = None, **kwargs) -> Dict[str, Any]:
+        gross_kobo = self._naira_to_kobo(net_surplus)
+        res_kobo = int(round(gross_kobo * (float(statutory_reserve_pct) / 100.0)))
+        edu_kobo = int(round(gross_kobo * (float(education_fund_pct) / 100.0)))
+        hon_kobo = int(round(gross_kobo * (float(honorarium_pct) / 100.0)))
+        net_dist_kobo = max(0, gross_kobo - res_kobo - edu_kobo - hon_kobo)
+        p = self.fs.get_doc("dividend_periods", str(period_id)) if period_id is not None else {
+            "period_name": period_name,
+            "net_surplus": round(float(net_surplus), 2),
+            "statutory_reserve_pct": float(statutory_reserve_pct),
+            "statutory_reserve_amount": self._kobo_to_naira(res_kobo),
+            "education_fund_pct": float(education_fund_pct),
+            "education_fund_amount": self._kobo_to_naira(edu_kobo),
+            "honorarium_pct": float(honorarium_pct),
+            "honorarium_amount": self._kobo_to_naira(hon_kobo),
+            "distributable_surplus_kobo": net_dist_kobo,
+            "distributable_surplus": self._kobo_to_naira(net_dist_kobo),
+        }
         if not p:
             raise ValueError("Dividend period not found.")
         shrs = self.fs.list_collection("share_accounts", page_size=500)
-        total_paid_kobo = sum(int(s.get("paid_up_amount_kobo", 0)) for s in shrs if s.get("benefits_qualified"))
-        surplus_kobo = int(p.get("distributable_surplus_kobo") or self._naira_to_kobo(net_surplus))
+        qualified_shrs = [s for s in shrs if int(s.get("units_held") or 0) >= int(min_shares or 5) or s.get("benefits_qualified")]
+        total_paid_kobo = sum(int(s.get("paid_up_amount_kobo", 0)) for s in qualified_shrs)
+        surplus_kobo = int(p.get("distributable_surplus_kobo") or net_dist_kobo)
         allocs = []
-        for s in shrs:
-            if not s.get("benefits_qualified") or total_paid_kobo <= 0:
+        for s in qualified_shrs:
+            if total_paid_kobo <= 0:
                 continue
             share_kobo = int(s.get("paid_up_amount_kobo", 0))
             div_kobo = (surplus_kobo * share_kobo) // total_paid_kobo

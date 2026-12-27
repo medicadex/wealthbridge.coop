@@ -610,6 +610,8 @@ class WealthbridgeFirestoreDB(
             "total_welfare_pool_contributed_ngn": wlf_bal,
             "welfare_active_months": int(wlf.get("active_months_count") or 0),
             "max_ordinary_loan_capacity_ngn": round(avail_sav * 2.0, 2),
+            "toc_points": int(m.get("toc_points") or 0),
+            "toc_tier": str(m.get("toc_tier") or "BRONZE"),
         }
 
     def apply_for_loan(
@@ -1293,8 +1295,8 @@ class WealthbridgeFirestoreDB(
                     shr["paid_up_amount_kobo"] = int(shr.get("paid_up_amount_kobo", 0)) + amt_kobo
                     shr["paid_up_amount"] = kobo_to_naira(shr["paid_up_amount_kobo"])
                     shr["units_held"] = shr["paid_up_amount_kobo"] // 100_000  # NGN 1,000 per share unit
-                    shr["is_minimum_met"] = shr["units_held"] >= 10
-                    shr["benefits_qualified"] = shr["units_held"] >= 10
+                    shr["is_minimum_met"] = shr["units_held"] >= 5
+                    shr["benefits_qualified"] = shr["units_held"] >= 5
                     shr["last_updated"] = now_iso
                 elif cat == "WELFARE_FUND":
                     base_wlf_kobo = max(int(wlf.get("total_contributed_kobo") or 0), naira_to_kobo(wlf.get("cumulative_contributions") or 0))
@@ -1364,6 +1366,17 @@ class WealthbridgeFirestoreDB(
                 })
 
             self.fs.commit_transaction(tx, writes)
+            if ttype == "CREDIT":
+                try:
+                    _pm_month = str(payment_date or now_iso)[:7]
+                    _pm_day = int(str(payment_date or now_iso)[8:10])
+                    if float(allocations.get("SAVINGS") or 0.0) > 0:
+                        _ev = "timely_savings" if _pm_day <= 28 else "late_savings"
+                        self.record_toc_point_event(member_id, _ev, _pm_month, f"Monthly contribution ({payment_date})")
+                    if float(allocations.get("LOAN_REPAYMENT") or 0.0) > 0:
+                        self.record_toc_point_event(member_id, "on_time_loan", str(channel_ref or je_id), f"Loan repayment ({channel_ref or je_id})")
+                except Exception:
+                    pass
             # Synthetic negative linked IDs (-<member_id>) are registration/passbook
             # receipt uploads from the inward-upload queue: after crediting, confirm
             # the member's registration so the queue row is cleared.
@@ -1525,6 +1538,132 @@ class WealthbridgeFirestoreDB(
         doc = {"config_key": k, "config_value": str(v), "updated_by": updated_by_user_id or officer_id, "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
         self.fs.set_doc("system_config", k, doc)
         return doc
+
+    DEFAULT_TOC_POINTS_CONFIG: Dict[str, Any] = {
+        "enabled": True,
+        "floor_at_zero": True,
+        "points": {
+            "timely_savings": 10,
+            "late_savings": -20,
+            "on_time_loan": 15,
+            "loan_arrears": -30,
+            "marketplace_trade": 5,
+            "verified_referral": 10,
+        },
+        "tiers": {
+            "bronze_min": 0,
+            "silver_min": 100,
+            "gold_min": 250,
+            "platinum_min": 500,
+        },
+    }
+
+    def get_toc_points_settings(self) -> Dict[str, Any]:
+        import json as _json
+        base = {
+            "enabled": True,
+            "floor_at_zero": True,
+            "points": dict(self.DEFAULT_TOC_POINTS_CONFIG["points"]),
+            "tiers": dict(self.DEFAULT_TOC_POINTS_CONFIG["tiers"]),
+        }
+        try:
+            doc = self.fs.get_doc("system_config", "TOC_POINTS_CONFIG")
+            raw = (doc or {}).get("config_value")
+            if raw:
+                parsed = _json.loads(raw) if isinstance(raw, str) else dict(raw)
+                if "enabled" in parsed:
+                    base["enabled"] = bool(parsed["enabled"])
+                if "floor_at_zero" in parsed:
+                    base["floor_at_zero"] = bool(parsed["floor_at_zero"])
+                if isinstance(parsed.get("points"), dict):
+                    for k, v in parsed["points"].items():
+                        if k in base["points"]:
+                            base["points"][k] = int(v)
+                if isinstance(parsed.get("tiers"), dict):
+                    for k, v in parsed["tiers"].items():
+                        if k in base["tiers"]:
+                            base["tiers"][k] = int(v)
+        except Exception:
+            pass
+        return base
+
+    def update_toc_points_settings(self, cfg: Dict[str, Any], officer_id: Any = None) -> Dict[str, Any]:
+        import json as _json
+        merged = self.get_toc_points_settings()
+        if "enabled" in cfg:
+            merged["enabled"] = bool(cfg["enabled"])
+        if "floor_at_zero" in cfg:
+            merged["floor_at_zero"] = bool(cfg["floor_at_zero"])
+        if isinstance(cfg.get("points"), dict):
+            for k, v in cfg["points"].items():
+                if k in merged["points"]:
+                    merged["points"][k] = int(v)
+        if isinstance(cfg.get("tiers"), dict):
+            for k, v in cfg["tiers"].items():
+                if k in merged["tiers"]:
+                    merged["tiers"][k] = int(v)
+        self.update_system_config_item("TOC_POINTS_CONFIG", _json.dumps(merged), updated_by_user_id=officer_id)
+        return merged
+
+    @staticmethod
+    def _compute_toc_tier(points: int, tiers: Dict[str, int]) -> str:
+        pts = int(points or 0)
+        if pts >= int(tiers.get("platinum_min", 500)):
+            return "PLATINUM"
+        if pts >= int(tiers.get("gold_min", 250)):
+            return "GOLD"
+        if pts >= int(tiers.get("silver_min", 100)):
+            return "SILVER"
+        return "BRONZE"
+
+    def record_toc_point_event(self, member_id: int, event_type: str, ref_key: str, description: str = "") -> Optional[Dict[str, Any]]:
+        cfg = self.get_toc_points_settings()
+        if not cfg.get("enabled", True):
+            return None
+        delta = int((cfg.get("points") or {}).get(event_type, 0))
+        if delta == 0:
+            return None
+        clean_ref = str(ref_key or "").strip().replace("/", "_")
+        lock_id = f"toc_evt__{int(member_id)}__{event_type}__{clean_ref}"
+        if self.fs.get_doc("_unique_locks", lock_id):
+            return None
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            return None
+        cur_pts = int(m.get("toc_points") or 0)
+        new_pts = cur_pts + delta
+        if cfg.get("floor_at_zero", True):
+            new_pts = max(0, new_pts)
+        new_tier = self._compute_toc_tier(new_pts, cfg.get("tiers") or {})
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        eid = self.fs.next_seq("toc_point_events")
+        evt_doc = {
+            "id": eid,
+            "member_id": int(member_id),
+            "event_type": event_type,
+            "ref_key": clean_ref,
+            "delta": delta,
+            "points_before": cur_pts,
+            "points_after": new_pts,
+            "tier_after": new_tier,
+            "description": description,
+            "created_at": now_iso,
+        }
+        self.fs.set_doc("_unique_locks", lock_id, {"event_id": eid, "created_at": now_iso})
+        self.fs.set_doc("toc_point_events", str(eid), evt_doc)
+        self.fs.set_doc("members", str(member_id), {"toc_points": new_pts, "toc_tier": new_tier, "updated_at": now_iso})
+        return evt_doc
+
+    def get_member_toc_points(self, member_id: int) -> Dict[str, Any]:
+        m = self.fs.get_doc("members", str(member_id))
+        if not m:
+            raise ValueError("Member not found.")
+        cfg = self.get_toc_points_settings()
+        pts = int(m.get("toc_points") or 0)
+        tier = self._compute_toc_tier(pts, cfg.get("tiers") or {})
+        events = self.fs.query_eq("toc_point_events", "member_id", int(member_id), limit=50)
+        events.sort(key=lambda x: int(x.get("id") or 0), reverse=True)
+        return {"member_id": int(member_id), "toc_points": pts, "toc_tier": tier, "enabled": cfg.get("enabled", True), "events": events}
 
     def get_login_prompts_for_user(self, user_id: Any, member_code: str = "", roles: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         return []
@@ -1784,6 +1923,14 @@ class WealthbridgeFirestoreDB(
         loans = self.fs.list_collection("loans", page_size=200)
         if status_filter:
             loans = [l for l in loans if l.get("status") == status_filter]
+        try:
+            mmap = {int(m["id"]): m for m in self.fs.list_collection("members", page_size=500) if m.get("id") is not None}
+            for l in loans:
+                m = mmap.get(int(l.get("member_id") or 0)) or {}
+                l["member_toc_points"] = int(m.get("toc_points") or 0)
+                l["member_toc_tier"] = str(m.get("toc_tier") or "BRONZE")
+        except Exception:
+            pass
         loans.sort(key=lambda x: int(x.get("id", 0)), reverse=True)
         return loans
 
@@ -1878,6 +2025,32 @@ class WealthbridgeFirestoreDB(
             patch_src["phone"] = patch_src.pop("phone_number")
         if "national_id_nin" in patch_src and "identification_number" not in patch_src:
             patch_src["identification_number"] = patch_src.pop("national_id_nin")
+        if "nominees" in patch_src and patch_src["nominees"] is not None:
+            raw_noms = list(patch_src["nominees"] or [])
+            cleaned_noms = []
+            total_pct = 0.0
+            for idx_n, nom in enumerate(raw_noms, start=1):
+                if not isinstance(nom, dict):
+                    raise ValueError(f"Nominee #{idx_n} must be an object.")
+                nm = str(nom.get("full_name") or "").strip()
+                if not nm:
+                    raise ValueError(f"Nominee #{idx_n} full name is required.")
+                try:
+                    pct = round(float(nom.get("share_percent") or 0), 2)
+                except Exception:
+                    raise ValueError(f"Nominee #{idx_n} share percentage must be numeric.")
+                if pct <= 0 or pct > 100:
+                    raise ValueError(f"Nominee #{idx_n} share percentage must be between 1% and 100%.")
+                total_pct = round(total_pct + pct, 2)
+                cleaned_noms.append({
+                    "full_name": nm,
+                    "relationship": str(nom.get("relationship") or "").strip(),
+                    "phone": str(nom.get("phone") or "").strip(),
+                    "share_percent": pct,
+                })
+            if cleaned_noms and abs(total_pct - 100.0) > 0.01:
+                raise ValueError(f"Nominee share percentages must sum to 100% (currently {total_pct}%).")
+            patch_src["nominees"] = cleaned_noms
 
         sensitive_map = {
             "email": "pending_email",
@@ -2062,6 +2235,10 @@ class WealthbridgeFirestoreDB(
             if lock_id:
                 writes.append({"update": {"name": self.fs.doc_path("_unique_locks", lock_id), "fields": _encode_fields({"order_id": oid, "created_at": now_iso})}, "currentDocument": {"exists": False}})
             self.fs.commit_transaction(tx, writes)
+            try:
+                self.record_toc_point_event(member_id, "marketplace_trade", order_doc["order_reference"], f"CO-CARE order {order_doc['order_reference']}")
+            except Exception:
+                pass
             return order_doc
         except Exception:
             self.fs.rollback_transaction(tx)

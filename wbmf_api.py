@@ -1054,6 +1054,8 @@ class ProfileUpdateRequest(BaseModel):
     next_of_kin_relationship: Optional[str] = None
     next_of_kin_phone: Optional[str] = None
     next_of_kin_address: Optional[str] = None
+    nominee_same_as_nok: Optional[bool] = None
+    nominees: Optional[List[Dict[str, Any]]] = None
 
 class ApproveContactChangeRequest(BaseModel):
     member_id: int = Field(..., description="Member ID")
@@ -6908,6 +6910,133 @@ def get_member_exit_record(
         finally:
             cursor.close()
             conn.close()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class MemberDisputeRequest(BaseModel):
+    category: str = Field(default="OTHER", description="Dispute/complaint category")
+    subject: str = Field(..., min_length=3, max_length=160, description="Complaint subject")
+    description: str = Field(..., min_length=10, max_length=4000, description="Detailed complaint or dispute")
+    reference_code: Optional[str] = Field(default=None, description="Optional transaction or loan reference")
+
+
+@app.post("/api/members/{member_id}/disputes")
+def submit_member_dispute_endpoint(
+    member_id: int,
+    payload: MemberDisputeRequest,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Logs a member dispute/complaint (Article 26) and notifies the Secretariat via official email."""
+    if member_id != user["id"] and not user.get("is_executive"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    try:
+        rec = db.submit_member_dispute(
+            member_id=member_id,
+            category=payload.category,
+            subject=payload.subject,
+            description=payload.description,
+            reference_code=payload.reference_code,
+        )
+        email_sent = False
+        try:
+            from email_service import EmailService, OFFICIAL_EMAIL
+            subj = f"[Member Dispute {rec['dispute_ref']}] {rec['category']} - {rec['subject']}"
+            body = (
+                f"Wealthbridge Secretariat,\n\n"
+                f"A member has submitted a formal dispute/complaint under Article 26:\n\n"
+                f"Tracking Ref: {rec['dispute_ref']}\n"
+                f"Member: {rec['member_name']} ({rec['member_code']})\n"
+                f"Email: {rec['member_email'] or 'N/A'}\n"
+                f"Phone: {rec['member_phone'] or 'N/A'}\n"
+                f"Category: {rec['category']}\n"
+                f"Related Ref: {rec['reference_code'] or 'N/A'}\n"
+                f"Subject: {rec['subject']}\n\n"
+                f"Details:\n{rec['description']}\n\n"
+                f"Submitted At: {rec['created_at']}\n"
+            )
+            email_sent = bool(EmailService.send_email_sync([OFFICIAL_EMAIL], subject=subj, text_body=body))
+        except Exception as mail_err:
+            logger.warning(f"[MEMBER DISPUTE EMAIL] Failed to notify Secretariat: {mail_err}")
+        try:
+            _emit_notification(
+                "EXCO",
+                f"New Member Dispute: {rec['dispute_ref']}",
+                f"{rec['member_name']} ({rec['member_code']}) lodged a {rec['category']} complaint: {rec['subject']}",
+                category="GOVERNANCE",
+                severity="WARNING",
+                target_roles=["GENERAL_SECRETARY", "PRESIDENT", "LEGAL_COMPLIANCE_LEAD"],
+                reference_type="DISPUTE",
+                reference_id=str(rec["id"]),
+                action_route="executive",
+            )
+        except Exception:
+            pass
+        return {"status": "success", "data": rec, "secretariat_emailed": email_sent}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.error(f"[MEMBER DISPUTE] submit error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/members/{member_id}/disputes")
+def list_member_disputes_endpoint(
+    member_id: int,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Returns disputes/complaints submitted by a member."""
+    if member_id != user["id"] and not (user.get("is_executive") or "manage_members" in user.get("permissions", [])):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    try:
+        return {"status": "success", "data": db.get_member_disputes(member_id)}
+    except Exception as e:
+        logger.error(f"[MEMBER DISPUTE] list error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class TocPointsSettingsRequest(BaseModel):
+    enabled: bool = True
+    floor_at_zero: bool = True
+    points: Dict[str, int] = Field(default_factory=dict)
+    tiers: Dict[str, int] = Field(default_factory=dict)
+
+
+@app.get("/api/toc-points-settings")
+@app.get("/api/admin/toc-points-settings")
+def get_toc_points_settings_endpoint(user: Dict[str, Any] = Depends(get_current_user)):
+    """Returns configurable TOC Credit Scoring Points Matrix settings (SOP Sec. 5)."""
+    try:
+        return {"status": "success", "data": db.get_toc_points_settings()}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.put("/api/admin/toc-points-settings")
+def update_toc_points_settings_endpoint(
+    payload: TocPointsSettingsRequest,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Updates TOC Credit Scoring Points Matrix settings (Executive / System Config)."""
+    perms = set(user.get("permissions", []))
+    if not ({"manage_system_config", "manage_admin_users"}.intersection(perms) or user.get("is_super_admin") or user.get("primary_role") in ("PRESIDENT", "SUPER_ADMIN", "FINANCIAL_SECRETARY")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="System Config privileges required.")
+    try:
+        updated = db.update_toc_points_settings(payload.dict(), officer_id=user.get("id"))
+        return {"status": "success", "data": updated}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/members/{member_id}/toc-points")
+def get_member_toc_points_endpoint(member_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    """Returns a member's advisory TOC credit score, tier, and recent point events."""
+    if member_id != user["id"] and not (user.get("is_executive") or "view_all_members" in user.get("permissions", [])):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+    try:
+        return {"status": "success", "data": db.get_member_toc_points(member_id)}
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
