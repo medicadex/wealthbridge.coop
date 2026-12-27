@@ -2303,11 +2303,6 @@
               <span>Public Site</span>
             </a>
 
-            <button onclick="openProfileModal()" class="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-900 text-xs font-bold transition flex items-center gap-1.5 shadow-sm" title="Click to view KYC status">
-              <span>🛡️</span>
-              <span id="topbar-kyc-text">KYC: 0%</span>
-            </button>
-
             <!-- Adaptive View Mode Toggle Button -->
             <button id="btn-toggle-view-mode" type="button" onclick="toggleViewMode()" class="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold transition flex items-center gap-1.5 shadow-sm active:scale-95" title="Switch between Lite Mobile and Full Desktop view">
               <span id="btn-toggle-view-mode-icon">⚡</span>
@@ -2485,6 +2480,9 @@
               <span id="portal-member-status-badge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
                 ACTIVE
               </span>
+              <span id="portal-toc-badge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200" title="Advisory TOC Credit Score (SOP Sec. 5)">
+                ⭐ TOC: 0 pts (BRONZE)
+              </span>
               <span id="portal-contact-pending-badge" class="hidden px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300 animate-pulse">
                 ⏳ Contact Changes Pending Approval
               </span>
@@ -2536,10 +2534,6 @@
 
           <button onclick="openLoginModal()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition flex items-center gap-1">
             <span>🔄 Switch User</span>
-          </button>
-
-          <button type="button" onclick="openMemberDisputeModal()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition flex items-center gap-1">
-            <span>⚖️ Dispute</span>
           </button>
 
           <button onclick="showPublicLanding()" class="px-3 py-2 text-xs font-bold rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 transition">

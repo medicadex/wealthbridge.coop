@@ -2631,6 +2631,14 @@ function renderMemberStatement(stmt, options = {}) {
   document.getElementById("stat-avail-savings").textContent = "₦" + availSavings.toLocaleString(undefined, { minimumFractionDigits: 2 });
 
   document.getElementById("stat-shares-amount").textContent = "₦" + sharesPaid.toLocaleString(undefined, { minimumFractionDigits: 2 });
+  const tocPts = stmt.toc_points != null ? Number(stmt.toc_points) : 0;
+  const tocTier = String(stmt.toc_tier || "BRONZE").toUpperCase();
+  const tocBadge = document.getElementById("portal-toc-badge");
+  if (tocBadge) tocBadge.textContent = `⭐ TOC: ${tocPts} pts (${tocTier})`;
+  if (currentUser) {
+    currentUser.toc_points = tocPts;
+    currentUser.toc_tier = tocTier;
+  }
   document.getElementById("stat-shares-units").textContent = `${shareUnits} Units`;
 
   const qualBadge = document.getElementById("stat-share-qual");
@@ -19876,17 +19884,18 @@ const AVAILABLE_SHORTCUTS = [
   { id: "loans", icon: "🤝", label: "Apply for Loan", route: "loans" },
   { id: "targets", icon: "🎯", label: "Target Savings", route: "targets" },
   { id: "id_card", icon: "🪪", label: "Digital ID Card", action: "openElectronicIdModal" },
+  { id: "dispute", icon: "⚖️", label: "Dispute / Complaint", action: "openMemberDisputeModal" },
   { id: "profile", icon: "👤", label: "My Profile & KYC", route: "profile" }
 ];
 
 function getMemberShortcuts() {
-  if (!currentUser) return ["dues", "health", "loans", "id_card", "targets"];
+  if (!currentUser) return ["dues", "health", "loans", "id_card", "targets", "dispute"];
   const key = `wb_member_shortcuts_${currentUser.id}`;
   try {
     const saved = localStorage.getItem(key);
     if (saved) return JSON.parse(saved);
   } catch (e) {}
-  return ["dues", "health", "loans", "id_card", "targets"];
+  return ["dues", "health", "loans", "id_card", "targets", "dispute"];
 }
 
 function renderDashboardShortcuts() {
