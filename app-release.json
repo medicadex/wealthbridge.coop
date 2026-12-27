@@ -1,9 +1,10 @@
 {
   "platform": "android",
   "package": "coop.wealthbridge.app",
-  "versionCode": 3,
-  "versionName": "3.0",
-  "apk_url": "https://wealthbridge-app.onrender.com/downloads/wealthbridge-lite-3.0.apk",
-  "notes": "Adds phone push notifications, an in-app notification centre, and a mandatory password change for default/reset passwords.",
+  "versionCode": 4,
+  "versionName": "3.1",
+  "apk_url": "https://wealthbridge-app.onrender.com/downloads/wealthbridge-lite-3.1.apk",
+  "sha256": "1d5ea10045a06c92470c76f56dda060d468372067f6eb59690fd85e22cfa6833",
+  "notes": "Member self-service signup with copyable temporary password; full onboarding & KYC; in-app Squad checkout; Switch User on PIN screen; hardened backup & SHA-256 updater.",
   "mandatory": false
 }
