@@ -14716,7 +14716,19 @@ window.resolveLoanAppeal = resolveLoanAppeal;
 // -----------------------------------------------------------------------------
 // 5. POLARIS BANK MANUAL TRANSFER LOGGING & TREASURY RECONCILIATION
 // -----------------------------------------------------------------------------
-function openLogManualBankPaymentModal() {
+let _manualPmtCoopBanks = [];
+function onManualPaymentBankChange() {
+  const sel = document.getElementById("manual-pmt-bank");
+  const lbl = document.getElementById("manual-pmt-coop-bank-label");
+  const accEl = document.getElementById("manual-pmt-coop-acc");
+  if (!sel) return;
+  const match = _manualPmtCoopBanks.find(b => String(b.bank_name || "").trim() === sel.value);
+  if (lbl) lbl.textContent = (match && match.bank_name) ? `${match.bank_name} Account` : `${sel.value} Account`;
+  if (accEl && match && match.account_number) accEl.textContent = match.account_number;
+}
+window.onManualPaymentBankChange = onManualPaymentBankChange;
+
+async function openLogManualBankPaymentModal() {
   const modal = document.getElementById("modal-log-bank-payment");
   if (!modal) return;
   const memberCodeInput = document.getElementById("manual-pay-member-code") || document.getElementById("manual-pmt-member-code");
@@ -14729,8 +14741,21 @@ function openLogManualBankPaymentModal() {
     if (!dateInput.value) dateInput.value = todayStr;
   }
 
-  const coopAccEl = document.getElementById("manual-pmt-coop-acc");
-  if (coopAccEl) coopAccEl.textContent = "1140591312";
+  const bankSel = document.getElementById("manual-pmt-bank");
+  try {
+    const res = await fetch(`${API_BASE_URL}/cooperative-bank-accounts`);
+    const js = await res.json().catch(() => ({}));
+    const list = Array.isArray(js.data) ? js.data : [];
+    _manualPmtCoopBanks = list;
+    if (bankSel && list.length) {
+      bankSel.innerHTML = list.map(b => {
+        const bn = String(b.bank_name || "Cooperative Bank").trim();
+        const num = String(b.account_number || "").trim();
+        return `<option value="${escapeAttr(bn)}">${escapeHTML(num ? `${bn} — ${num}` : bn)}</option>`;
+      }).join("");
+      onManualPaymentBankChange();
+    }
+  } catch (_) {}
 
   modal.classList.remove("hidden");
 }
@@ -14805,6 +14830,7 @@ async function handleManualBankPaymentSubmit(e) {
         amount: amount,
         bank_reference: bankRef,
         payment_date: paymentDate,
+        bank_name: (document.getElementById("manual-pmt-bank") || {}).value || "Polaris Bank Limited",
         teller_narration: tellerNarration,
         receipt_document_url: receiptUrl
       })

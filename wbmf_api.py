@@ -1325,6 +1325,7 @@ class ManualBankPaymentRequest(BaseModel):
     receipt_file_path: Optional[str] = Field(default=None, description="Path or URL to uploaded payment receipt")
     receipt_document_url: Optional[str] = Field(default=None, description="Alias for receipt_file_path")
     receipt_mime_type: Optional[str] = Field(default=None, description="Receipt MIME type")
+    bank_name: Optional[str] = Field(default=None, description="Cooperative bank transferred into")
 
 class VerifyManualPaymentRequest(BaseModel):
     verification_notes: Optional[str] = Field(default=None, description="Reconciliation notes against bank statement")
@@ -6112,9 +6113,10 @@ def log_manual_bank_payment(
             amount=payload.amount,
             payment_date=payload.payment_date or date.today().strftime("%Y-%m-%d"),
             payment_reference=ref,
-            narration=payload.narration or payload.teller_narration,
+            narration=payload.narration or payload.teller_narration or "",
             receipt_file_path=payload.receipt_file_path or payload.receipt_document_url,
-            receipt_mime_type=payload.receipt_mime_type
+            receipt_mime_type=payload.receipt_mime_type,
+            bank_name=payload.bank_name,
         )
         _emit_notification(
             "EXCO",

@@ -656,18 +656,14 @@
   async function loadPaymentOptions() {
     var mid = state.user && state.user.id;
 
-    // A. Polaris (cooperative) account
+    // A. Cooperative bank accounts
     try {
       var banks = await api("/api/cooperative-bank-accounts");
       var list = (banks && banks.data) || [];
-      var polaris = null, primary = null;
-      for (var i = 0; i < list.length; i++) {
-        if (/polaris/i.test(list[i].bank_name || "")) { polaris = list[i]; break; }
-        if (!primary && list[i].is_primary) primary = list[i];
-      }
-      renderPolaris(polaris || primary || list[0] || null);
+      renderCoopBanks(list);
+      populateReceiptBankSelect("rcpt-bank", list);
     } catch (e) {
-      renderPolaris(null);
+      renderCoopBanks([]);
     }
 
     // B. Dedicated Virtual Account
@@ -688,11 +684,31 @@
       '</div>';
   }
 
-  function renderPolaris(acct) {
+  function renderCoopBanks(list) {
     var box = $("polaris-body");
     if (!box) return;
-    if (!acct) { box.innerHTML = '<p class="hint">Cooperative bank account details are currently unavailable. Please try again shortly.</p>'; return; }
-    box.innerHTML = acctHtml(acct.bank_name || "Polaris Bank", acct.account_number, acct.account_name);
+    if (!list || !list.length) {
+      box.innerHTML = '<p class="hint">Cooperative bank account details are currently unavailable. Please try again shortly.</p>';
+      return;
+    }
+    box.innerHTML = list.map(function (acct) {
+      return acctHtml(acct.bank_name || "Cooperative Bank", acct.account_number, acct.account_name);
+    }).join("");
+  }
+
+  function populateReceiptBankSelect(selectId, list) {
+    var sel = $(selectId);
+    if (!sel) return;
+    if (!list || !list.length) {
+      sel.innerHTML = '<option value="Polaris Bank Limited">Polaris Bank Limited</option>';
+      return;
+    }
+    sel.innerHTML = list.map(function (acct) {
+      var bn = String(acct.bank_name || "Cooperative Bank").trim();
+      var num = String(acct.account_number || "").trim();
+      var label = num ? (bn + " — " + num) : bn;
+      return '<option value="' + esc(bn) + '">' + esc(label) + '</option>';
+    }).join("");
   }
 
   function renderDva(resp) {
@@ -874,6 +890,38 @@
     }
   }
 
+  async function prepareReceiptUploadFile(file) {
+    if (!file) return file;
+    var isImg = (file.type && file.type.indexOf("image/") === 0) || /\.(jpg|jpeg|png|webp|heic)$/i.test(file.name || "");
+    if (!isImg || file.size <= 900000) return file;
+    return await new Promise(function (resolve) {
+      var reader = new FileReader();
+      reader.onload = function (ev) {
+        var img = new Image();
+        img.onload = function () {
+          var maxSide = 1400;
+          var w = img.width, h = img.height;
+          if (w > maxSide || h > maxSide) {
+            if (w >= h) { h = Math.round(h * maxSide / w); w = maxSide; }
+            else { w = Math.round(w * maxSide / h); h = maxSide; }
+          }
+          var c = document.createElement("canvas");
+          c.width = w; c.height = h;
+          c.getContext("2d").drawImage(img, 0, 0, w, h);
+          c.toBlob(function (blob) {
+            if (!blob) { resolve(file); return; }
+            var base = String(file.name || "receipt").replace(/\.[^.]+$/, "");
+            resolve(new File([blob], base + ".jpg", { type: "image/jpeg" }));
+          }, "image/jpeg", 0.82);
+        };
+        img.onerror = function () { resolve(file); };
+        img.src = ev.target.result;
+      };
+      reader.onerror = function () { resolve(file); };
+      reader.readAsDataURL(file);
+    });
+  }
+
   async function submitReceipt() {
     var amount = parseFloat(val("rcpt-amount"));
     var ref = val("rcpt-ref");
@@ -889,8 +937,9 @@
     var btn = $("btn-upload-receipt");
     if (btn) { btn.disabled = true; btn.textContent = "Uploading\u2026"; }
     try {
+      var readyFile = await prepareReceiptUploadFile(file);
       var fd = new FormData();
-      fd.append("file", file);
+      fd.append("file", readyFile);
       var up = await api("/api/upload", { method: "POST", body: fd });
       var mid = state.user && state.user.id;
       await api("/api/members/" + mid + "/manual-payments", {
@@ -899,6 +948,8 @@
           amount: amount,
           payment_reference: ref,
           payment_date: date || undefined,
+          bank_name: val("rcpt-bank") || "Polaris Bank Limited",
+          narration: "Mobile App Receipt Upload",
           receipt_file_path: up.file_url,
           receipt_mime_type: up.mime_type
         }
@@ -2005,8 +2056,9 @@
     var btn = $("btn-onb-upload");
     if (btn) { btn.disabled = true; btn.textContent = "Uploading\u2026"; }
     try {
+      var readyFile = await prepareReceiptUploadFile(file);
       var fd = new FormData();
-      fd.append("file", file);
+      fd.append("file", readyFile);
       var up = await api("/api/upload", { method: "POST", body: fd });
       var mid = state.user && state.user.id;
       await api("/api/members/" + mid + "/upload-registration-receipt", {

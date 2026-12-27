@@ -9394,7 +9394,8 @@ class WealthbridgeDB:
         payment_reference: str,
         narration: str = None,
         receipt_file_path: str = None,
-        receipt_mime_type: str = None
+        receipt_mime_type: str = None,
+        bank_name: str = None
     ) -> Dict[str, Any]:
         """Logs a direct Polaris Bank transfer remittance with receipt upload."""
         if amount <= 0:

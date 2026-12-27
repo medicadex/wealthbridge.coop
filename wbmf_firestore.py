@@ -1019,6 +1019,7 @@ class WealthbridgeFirestoreDB(
         narration: str = "",
         receipt_file_path: Optional[str] = None,
         receipt_mime_type: Optional[str] = None,
+        bank_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         amt_kobo = naira_to_kobo(amount)
         if amt_kobo <= 0:
@@ -1045,9 +1046,9 @@ class WealthbridgeFirestoreDB(
                 "amount_kobo": amt_kobo,
                 "amount": kobo_to_naira(amt_kobo),
                 "payment_date": payment_date,
-                "bank_name": "Polaris Bank Limited",
+                "bank_name": (bank_name or "Polaris Bank Limited").strip(),
                 "payment_reference": ref,
-                "narration": narration[:255],
+                "narration": str(narration or "")[:255],
                 "receipt_file_path": receipt_file_path,
                 "receipt_mime_type": receipt_mime_type,
                 "status": "PENDING_RECONCILIATION",
@@ -1264,7 +1265,7 @@ class WealthbridgeFirestoreDB(
                     "amount": kobo_to_naira(amt_kobo),
                     "payment_method": _pmethod,
                     "channel_reference": payment_ref,
-                    "narration": narration[:255],
+                    "narration": str(narration or "")[:255],
                     "status": "VERIFIED",
                     "verified_by_officer_id": officer_id,
                     "transaction_date": payment_date,

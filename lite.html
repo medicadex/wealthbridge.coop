@@ -431,15 +431,15 @@
   <div class="stack">
     <div class="sect-title">CHOOSE A PAYMENT MODE</div>
 
-    <!-- A. Polaris direct transfer -->
+    <!-- A. Cooperative bank direct transfer -->
     <div class="mode">
-      <h3>A · Direct transfer to Polaris Bank</h3>
+      <h3>A · Direct bank transfer to Cooperative</h3>
       <div class="tag">Bank transfer · upload your receipt after paying</div>
-      <div id="polaris-body">
+      <div id="polaris-body" class="stack">
         <div class="skel" style="width:60%"></div>
       </div>
       <div class="hint" id="polaris-hint">
-        After transferring, upload your payment receipt below so the Treasury can match and credit your account.
+        After transferring to any of our cooperative accounts above, upload your payment receipt below so Treasury can match and credit your account.
       </div>
     </div>
 
@@ -463,12 +463,16 @@
       </div>
     </div>
 
-    <!-- Upload receipt (Polaris only) -->
-    <div class="sect-title">UPLOAD PAYMENT RECEIPT (POLARIS TRANSFERS ONLY)</div>
+    <!-- Upload receipt (Cooperative bank transfers) -->
+    <div class="sect-title">UPLOAD PAYMENT RECEIPT (BANK TRANSFERS)</div>
     <div class="mode">
-      <h3>Confirm your Polaris transfer</h3>
+      <h3>Confirm your bank transfer</h3>
       <div class="tag">Attach proof so Treasury can reconcile your payment</div>
       <div class="stack" style="margin-top:10px">
+        <div>
+          <label for="rcpt-bank">Bank transferred into</label>
+          <select id="rcpt-bank"><option value="Polaris Bank Limited">Polaris Bank Limited</option></select>
+        </div>
         <div>
           <label for="rcpt-amount">Amount transferred (₦)</label>
           <input id="rcpt-amount" type="number" inputmode="decimal" min="1" placeholder="e.g. 25000">
@@ -1034,6 +1038,6 @@
 <div id="toast" class="toast"></div>
 
 <script src="https://checkout.squadco.com/widget/squad.min.js" defer></script>
-<script src="/lite.js?v=20261227-security-v3"></script>
+<script src="/lite.js?v=20261227-security-v5"></script>
 </body>
 </html>
