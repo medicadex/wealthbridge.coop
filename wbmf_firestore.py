@@ -1822,6 +1822,114 @@ class WealthbridgeFirestoreDB(
     def get_login_prompts_for_user(self, user_id: Any, member_code: str = "", roles: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         return []
 
+    @staticmethod
+    def _extract_dob_mm_dd(dob_raw: Any) -> Optional[Tuple[int, int]]:
+        s = str(dob_raw or "").strip()
+        if not s:
+            return None
+        s_date = s[:10].replace("/", "-")
+        parts = s_date.split("-")
+        try:
+            if len(parts) == 3:
+                if len(parts[0]) == 4:  # YYYY-MM-DD
+                    return int(parts[1]), int(parts[2])
+                if len(parts[2]) == 4:  # DD-MM-YYYY
+                    return int(parts[1]), int(parts[0])
+            if len(parts) == 2:  # MM-DD
+                return int(parts[0]), int(parts[1])
+        except Exception:
+            return None
+        return None
+
+    def run_daily_birthday_wishes(self, target_date: Optional[Any] = None) -> Dict[str, Any]:
+        """Sends personalized Happy Birthday email + Web/Lite app notification at 12:00 AM WAT."""
+        import calendar as _cal
+        from datetime import timedelta as _td
+        wat_tz = timezone(_td(hours=1))
+        now_wat = datetime.now(wat_tz)
+        today_wat = target_date if target_date is not None else now_wat.date()
+        yr = today_wat.year
+        mo = today_wat.month
+        dy = today_wat.day
+        is_leap = _cal.isleap(yr)
+
+        members = self.fs.list_collection("members", page_size=500)
+        celebrants = 0
+        emails_sent = 0
+        notifs_sent = 0
+
+        for m in members:
+            status_u = str(m.get("status") or "").upper()
+            if status_u in ("EXITED", "EXPELLED", "SUSPENDED"):
+                continue
+            mm_dd = self._extract_dob_mm_dd(m.get("date_of_birth"))
+            if not mm_dd:
+                continue
+            b_mo, b_dy = mm_dd
+            # Match exact MM-DD (or Feb 29 on Feb 28 in non-leap years)
+            if not ((b_mo == mo and b_dy == dy) or (not is_leap and b_mo == 2 and b_dy == 29 and mo == 2 and dy == 28)):
+                continue
+            try:
+                mid = int(m.get("id") or 0)
+            except Exception:
+                continue
+            if mid <= 0:
+                continue
+
+            lock_id = f"birthday_wish__{mid}__{yr}"
+            if self.fs.get_doc("_unique_locks", lock_id):
+                continue
+
+            first = str(m.get("first_name") or "").strip()
+            last = str(m.get("last_name") or "").strip()
+            member_name = (f"{first} {last}".strip() or str(m.get("full_name") or "").strip() or "Valued Member")
+            now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            self.fs.set_doc("_unique_locks", lock_id, {"member_id": mid, "year": yr, "sent_at": now_iso})
+            celebrants += 1
+
+            short_notif = (
+                f"Dear {member_name}, Today we celebrate you! 🥳 Everyone at Wealthbridge Cooperative wishes you "
+                f"happiness, good health, greater achievements and abundant blessings. WEALTHBRIDGE – Grow Together, Prosper Together! 💚💙"
+            )
+            try:
+                self.create_notification(
+                    recipient_type="MEMBER",
+                    title=f"🎂 Happy Birthday, {member_name}!",
+                    message=short_notif,
+                    category="BIRTHDAY",
+                    severity="SUCCESS",
+                    recipient_id=mid,
+                    reference_type="BIRTHDAY",
+                    reference_id=f"{yr}-{mo:02d}-{dy:02d}",
+                    action_route="dashboard",
+                )
+                notifs_sent += 1
+            except Exception:
+                pass
+
+            try:
+                import push_service
+                push_service.send_to_member(
+                    self,
+                    mid,
+                    title=f"🎂 Happy Birthday, {member_name}!",
+                    body="Today we celebrate you! Wishing you a wonderful birthday and a prosperous new year. 💚💙",
+                    data={"route": "dashboard", "category": "BIRTHDAY"},
+                )
+            except Exception:
+                pass
+
+            email_addr = str(m.get("email") or "").strip()
+            if email_addr:
+                try:
+                    from email_service import dispatch_birthday_email
+                    if dispatch_birthday_email(email_addr, member_name):
+                        emails_sent += 1
+                except Exception:
+                    pass
+
+        return {"status": "success", "date_wat": f"{yr:04d}-{mo:02d}-{dy:02d}", "celebrants": celebrants, "notifications_sent": notifs_sent, "emails_sent": emails_sent}
+
     def log_audit_event(self, user_id: Any, actor_name: str, actor_role: str, action: str, resource_type: str, resource_id: str, details_before=None, details_after=None, **kwargs) -> None:
         aid = self.fs.next_seq("audit_logs")
         self.fs.set_doc("audit_logs", str(aid), {

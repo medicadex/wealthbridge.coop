@@ -1138,3 +1138,35 @@ def dispatch_custom_broadcast_email(
         if ok:
             sent_batches += 1
     return {"status": "success", "recipient_count": len(recipients), "batches": sent_batches}
+
+
+def dispatch_birthday_email(email: str, member_name: str) -> bool:
+    """Sends a personalized Happy Birthday email to a member on their birthday."""
+    addr = str(email or "").strip().lower()
+    if not addr or "@" not in addr:
+        return False
+    name = str(member_name or "Valued Member").strip() or "Valued Member"
+    title = f"🎂 Happy Birthday, {name}!"
+    msg = (
+        f"Dear {name},\n\n"
+        f"Today, we celebrate you! 🥳\n\n"
+        f"Everyone at Wealthbridge Cooperative wishes you a wonderful birthday filled with "
+        f"happiness, good health, greater achievements and abundant blessings.\n\n"
+        f"Thank you for being part of our growing family.\n\n"
+        f"Cheers to a prosperous new year!\n\n"
+        f"WEALTHBRIDGE – Grow Together, Prosper Together! 💚💙"
+    )
+    html_body = _build_html_body(
+        title=title,
+        message=msg,
+        category="BIRTHDAY",
+        severity="SUCCESS",
+        action_route="dashboard",
+    )
+    return bool(EmailService.send_email_sync(
+        [addr],
+        subject=f"🎂 Happy Birthday, {name}! — Wealthbridge Cooperative",
+        text_body=msg,
+        html_body=html_body,
+        bcc=False,
+    ))

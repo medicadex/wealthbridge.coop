@@ -122,6 +122,37 @@ def startup_event():
     except Exception as e:
         logger.warning(f"[STARTUP] Super admin verification notice: {e}")
 
+    def _birthday_midnight_scheduler():
+        import time as _time
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        wat_tz = _tz(_td(hours=1))
+        # Catch up on startup if today's midnight wishes haven't been sent yet
+        try:
+            if hasattr(db, "run_daily_birthday_wishes"):
+                res = db.run_daily_birthday_wishes()
+                if res.get("celebrants"):
+                    logger.info(f"[BIRTHDAY SCHEDULER] Startup catch-up: {res}")
+        except Exception as b_err:
+            logger.warning(f"[BIRTHDAY SCHEDULER] Startup check skipped: {b_err}")
+        while True:
+            try:
+                now_wat = _dt.now(wat_tz)
+                next_midnight = (now_wat + _td(days=1)).replace(hour=0, minute=0, second=5, microsecond=0)
+                sleep_secs = max(5.0, (next_midnight - now_wat).total_seconds())
+                _time.sleep(sleep_secs)
+                if hasattr(db, "run_daily_birthday_wishes"):
+                    res = db.run_daily_birthday_wishes()
+                    logger.info(f"[BIRTHDAY SCHEDULER] 12:00 AM WAT run: {res}")
+            except Exception as b_err:
+                logger.warning(f"[BIRTHDAY SCHEDULER] Loop error: {b_err}")
+                _time.sleep(60.0)
+
+    try:
+        import threading as _threading
+        _threading.Thread(target=_birthday_midnight_scheduler, daemon=True, name="birthday-midnight-scheduler").start()
+    except Exception as e:
+        logger.warning(f"[STARTUP] Birthday scheduler start skipped: {e}")
+
 @app.get("/health")
 def health_check(deep: bool = False):
     """
@@ -7070,6 +7101,20 @@ def recalculate_all_toc_points_endpoint(user: Dict[str, Any] = Depends(get_curre
         return db.recalculate_all_toc_points(officer_id=user.get("id"))
     except Exception as e:
         logger.error(f"[TOC RECALCULATE] error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/admin/birthdays/send-today")
+def trigger_daily_birthday_wishes_endpoint(user: Dict[str, Any] = Depends(get_current_user)):
+    """Executive/Admin trigger for today's automated birthday emails & app notifications."""
+    if not (user.get("is_executive") or user.get("is_admin_only") or user.get("is_super_admin")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Executive privileges required.")
+    try:
+        if hasattr(db, "run_daily_birthday_wishes"):
+            return db.run_daily_birthday_wishes()
+        return {"status": "skipped", "reason": "Firestore engine required"}
+    except Exception as e:
+        logger.error(f"[BIRTHDAY SEND] error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 
