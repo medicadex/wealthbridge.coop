@@ -5348,9 +5348,12 @@
                   <h4 class="text-base font-bold text-wmcNavy-950">TOC Credit Scoring Points Matrix</h4>
                   <p class="text-xs text-slate-500">Configure point awards/deductions for automated transaction events and advisory tier thresholds.</p>
                 </div>
-                <button type="button" id="btn-save-toc-settings" onclick="saveTocPointsSettings()" class="px-4 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold shadow-sm">Save TOC Settings</button>
+                <div class="flex flex-wrap gap-2">
+                  <button type="button" id="btn-recalc-toc-points" onclick="recalculateAllTocPoints()" class="px-4 py-2 rounded-xl border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-xs font-bold shadow-sm">🔄 Recalculate From Registration</button>
+                  <button type="button" id="btn-save-toc-settings" onclick="saveTocPointsSettings()" class="px-4 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold shadow-sm">Save TOC Settings</button>
+                </div>
               </div>
-              <div class="flex flex-wrap gap-6 text-xs">
+              <div class="flex flex-wrap items-center gap-6 text-xs">
                 <label class="inline-flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
                   <input type="checkbox" id="toc-cfg-enabled" checked class="rounded border-slate-300 text-indigo-600">
                   <span>Enable Automatic TOC Points</span>
@@ -5359,6 +5362,14 @@
                   <input type="checkbox" id="toc-cfg-floor" checked class="rounded border-slate-300 text-indigo-600">
                   <span>Floor Member Score at 0 (No Negative Totals)</span>
                 </label>
+                <div class="flex items-center gap-2">
+                  <label class="font-bold text-slate-700">Monthly Savings Cutoff:</label>
+                  <select id="toc-cfg-due-mode" onchange="toggleTocCustomDueDay()" class="p-1.5 rounded-lg border border-slate-300 font-semibold text-xs bg-white">
+                    <option value="last_day">Last Day of Month (Auto Missed Month)</option>
+                    <option value="custom_day">Custom Day of Month</option>
+                  </select>
+                  <input type="number" id="toc-cfg-due-day" min="1" max="31" value="28" class="hidden w-16 p-1.5 rounded-lg border border-slate-300 font-mono font-bold text-xs text-center">
+                </div>
               </div>
               <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
                 <div>

@@ -1368,10 +1368,11 @@ class WealthbridgeFirestoreDB(
             self.fs.commit_transaction(tx, writes)
             if ttype == "CREDIT":
                 try:
-                    _pm_month = str(payment_date or now_iso)[:7]
-                    _pm_day = int(str(payment_date or now_iso)[8:10])
+                    _pm_str = str(payment_date or now_iso)
+                    _pm_month = _pm_str[:7]
+                    _toc_cfg = self.get_toc_points_settings()
                     if float(allocations.get("SAVINGS") or 0.0) > 0:
-                        _ev = "timely_savings" if _pm_day <= 28 else "late_savings"
+                        _ev = "timely_savings" if self._is_payment_on_time_for_toc(_pm_str, _toc_cfg) else "late_savings"
                         self.record_toc_point_event(member_id, _ev, _pm_month, f"Monthly contribution ({payment_date})")
                     if float(allocations.get("LOAN_REPAYMENT") or 0.0) > 0:
                         self.record_toc_point_event(member_id, "on_time_loan", str(channel_ref or je_id), f"Loan repayment ({channel_ref or je_id})")
@@ -1542,6 +1543,8 @@ class WealthbridgeFirestoreDB(
     DEFAULT_TOC_POINTS_CONFIG: Dict[str, Any] = {
         "enabled": True,
         "floor_at_zero": True,
+        "due_day_mode": "last_day",
+        "due_day": 28,
         "points": {
             "timely_savings": 10,
             "late_savings": -20,
@@ -1563,6 +1566,8 @@ class WealthbridgeFirestoreDB(
         base = {
             "enabled": True,
             "floor_at_zero": True,
+            "due_day_mode": self.DEFAULT_TOC_POINTS_CONFIG["due_day_mode"],
+            "due_day": self.DEFAULT_TOC_POINTS_CONFIG["due_day"],
             "points": dict(self.DEFAULT_TOC_POINTS_CONFIG["points"]),
             "tiers": dict(self.DEFAULT_TOC_POINTS_CONFIG["tiers"]),
         }
@@ -1575,6 +1580,10 @@ class WealthbridgeFirestoreDB(
                     base["enabled"] = bool(parsed["enabled"])
                 if "floor_at_zero" in parsed:
                     base["floor_at_zero"] = bool(parsed["floor_at_zero"])
+                if parsed.get("due_day_mode") in ("last_day", "custom_day"):
+                    base["due_day_mode"] = parsed["due_day_mode"]
+                if parsed.get("due_day") is not None:
+                    base["due_day"] = max(1, min(31, int(parsed["due_day"])))
                 if isinstance(parsed.get("points"), dict):
                     for k, v in parsed["points"].items():
                         if k in base["points"]:
@@ -1594,6 +1603,10 @@ class WealthbridgeFirestoreDB(
             merged["enabled"] = bool(cfg["enabled"])
         if "floor_at_zero" in cfg:
             merged["floor_at_zero"] = bool(cfg["floor_at_zero"])
+        if cfg.get("due_day_mode") in ("last_day", "custom_day"):
+            merged["due_day_mode"] = cfg["due_day_mode"]
+        if cfg.get("due_day") is not None:
+            merged["due_day"] = max(1, min(31, int(cfg["due_day"])))
         if isinstance(cfg.get("points"), dict):
             for k, v in cfg["points"].items():
                 if k in merged["points"]:
@@ -1604,6 +1617,28 @@ class WealthbridgeFirestoreDB(
                     merged["tiers"][k] = int(v)
         self.update_system_config_item("TOC_POINTS_CONFIG", _json.dumps(merged), updated_by_user_id=officer_id)
         return merged
+
+    @staticmethod
+    def _toc_month_cutoff_day(ym: str, cfg: Dict[str, Any]) -> int:
+        import calendar
+        try:
+            y, m = int(ym[:4]), int(ym[5:7])
+            last_dom = calendar.monthrange(y, m)[1]
+        except Exception:
+            last_dom = 28
+        if str(cfg.get("due_day_mode") or "last_day") == "last_day":
+            return last_dom
+        return min(last_dom, max(1, int(cfg.get("due_day") or 28)))
+
+    @classmethod
+    def _is_payment_on_time_for_toc(cls, payment_date_str: str, cfg: Dict[str, Any]) -> bool:
+        s = str(payment_date_str or "")
+        ym = s[:7]
+        try:
+            day = int(s[8:10])
+        except Exception:
+            return True
+        return day <= cls._toc_month_cutoff_day(ym, cfg)
 
     @staticmethod
     def _compute_toc_tier(points: int, tiers: Dict[str, int]) -> str:
@@ -1664,6 +1699,125 @@ class WealthbridgeFirestoreDB(
         events = self.fs.query_eq("toc_point_events", "member_id", int(member_id), limit=50)
         events.sort(key=lambda x: int(x.get("id") or 0), reverse=True)
         return {"member_id": int(member_id), "toc_points": pts, "toc_tier": tier, "enabled": cfg.get("enabled", True), "events": events}
+
+    def recalculate_all_toc_points(self, officer_id: Any = None) -> Dict[str, Any]:
+        """Recalculates TOC Points for every member from their registration/admission month."""
+        cfg = self.get_toc_points_settings()
+        pts_cfg = cfg.get("points") or {}
+        floor_zero = bool(cfg.get("floor_at_zero", True))
+        tiers_cfg = cfg.get("tiers") or {}
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat().replace("+00:00", "Z")
+        cur_ym = now_dt.strftime("%Y-%m")
+
+        members = self.fs.list_collection("members", page_size=500)
+        txns = self.fs.list_collection("transactions", page_size=1000)
+        orders = self.fs.list_collection("marketplace_orders", page_size=500)
+
+        # Group savings credits (earliest date per member+month) and loan repayments
+        sav_by_mem_ym: Dict[int, Dict[str, str]] = {}
+        loan_refs_by_mem: Dict[int, set] = {}
+        for t in txns:
+            if str(t.get("status") or "").upper() == "REVERSED":
+                continue
+            if str(t.get("transaction_type") or "CREDIT").upper() != "CREDIT":
+                continue
+            try:
+                mid = int(t.get("member_id") or 0)
+            except Exception:
+                continue
+            if mid <= 0:
+                continue
+            cat = str(t.get("ledger_category") or "").upper()
+            pdate = str(t.get("transaction_date") or t.get("created_at") or "")[:10]
+            if cat == "SAVINGS" and len(pdate) >= 7:
+                ym = pdate[:7]
+                m_map = sav_by_mem_ym.setdefault(mid, {})
+                if ym not in m_map or pdate < m_map[ym]:
+                    m_map[ym] = pdate
+            elif cat == "LOAN_REPAYMENT":
+                ref = str(t.get("channel_reference") or t.get("transaction_ref") or t.get("id") or "")
+                if ref:
+                    loan_refs_by_mem.setdefault(mid, set()).add(ref)
+
+        orders_by_mem: Dict[int, int] = {}
+        for o in orders:
+            try:
+                mid = int(o.get("buyer_member_id") or 0)
+            except Exception:
+                continue
+            if mid > 0 and str(o.get("status") or "").upper() != "CANCELLED":
+                orders_by_mem[mid] = orders_by_mem.get(mid, 0) + 1
+
+        referrals_by_sponsor: Dict[int, int] = {}
+        for m in members:
+            if str(m.get("status") or "").upper() == "ACTIVE":
+                ref_mid = m.get("referred_by_member_id") or m.get("sponsor_member_id")
+                if ref_mid:
+                    try:
+                        sp = int(ref_mid)
+                        referrals_by_sponsor[sp] = referrals_by_sponsor.get(sp, 0) + 1
+                    except Exception:
+                        pass
+
+        def _iter_months(start_ym: str, end_ym: str):
+            try:
+                sy, sm = int(start_ym[:4]), int(start_ym[5:7])
+                ey, em = int(end_ym[:4]), int(end_ym[5:7])
+            except Exception:
+                return []
+            res = []
+            y, m_num = sy, sm
+            while (y, m_num) <= (ey, em) and len(res) < 120:
+                res.append(f"{y:04d}-{m_num:02d}")
+                m_num += 1
+                if m_num > 12:
+                    m_num = 1
+                    y += 1
+            return res
+
+        updated_count = 0
+        for m in members:
+            try:
+                mid = int(m.get("id") or 0)
+            except Exception:
+                continue
+            if mid <= 0:
+                continue
+            reg_raw = str(m.get("admission_date") or m.get("created_at") or cur_ym)
+            reg_ym = reg_raw[:7] if len(reg_raw) >= 7 else cur_ym
+            score = 0
+            mem_sav = sav_by_mem_ym.get(mid, {})
+            for ym in _iter_months(reg_ym, cur_ym):
+                if ym in mem_sav:
+                    ev = "timely_savings" if self._is_payment_on_time_for_toc(mem_sav[ym], cfg) else "late_savings"
+                    score += int(pts_cfg.get(ev, 0))
+                elif ym < cur_ym:
+                    # Completed past month with no savings payment -> missed month
+                    score += int(pts_cfg.get("late_savings", 0))
+                if floor_zero:
+                    score = max(0, score)
+
+            for _ in loan_refs_by_mem.get(mid, set()):
+                score += int(pts_cfg.get("on_time_loan", 0))
+                if floor_zero:
+                    score = max(0, score)
+
+            for _ in range(orders_by_mem.get(mid, 0)):
+                score += int(pts_cfg.get("marketplace_trade", 0))
+                if floor_zero:
+                    score = max(0, score)
+
+            for _ in range(referrals_by_sponsor.get(mid, 0)):
+                score += int(pts_cfg.get("verified_referral", 0))
+                if floor_zero:
+                    score = max(0, score)
+
+            tier = self._compute_toc_tier(score, tiers_cfg)
+            self.fs.set_doc("members", str(mid), {"toc_points": score, "toc_tier": tier, "updated_at": now_iso})
+            updated_count += 1
+
+        return {"status": "success", "recalculated_members": updated_count, "due_day_mode": cfg.get("due_day_mode")}
 
     def get_login_prompts_for_user(self, user_id: Any, member_code: str = "", roles: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         return []

@@ -6998,6 +6998,8 @@ def list_member_disputes_endpoint(
 class TocPointsSettingsRequest(BaseModel):
     enabled: bool = True
     floor_at_zero: bool = True
+    due_day_mode: str = "last_day"
+    due_day: int = 28
     points: Dict[str, int] = Field(default_factory=dict)
     tiers: Dict[str, int] = Field(default_factory=dict)
 
@@ -7025,6 +7027,19 @@ def update_toc_points_settings_endpoint(
         updated = db.update_toc_points_settings(payload.dict(), officer_id=user.get("id"))
         return {"status": "success", "data": updated}
     except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/admin/toc-points/recalculate")
+def recalculate_all_toc_points_endpoint(user: Dict[str, Any] = Depends(get_current_user)):
+    """Recalculates TOC Points for all members from their registration/admission date."""
+    perms = set(user.get("permissions", []))
+    if not ({"manage_system_config", "manage_admin_users"}.intersection(perms) or user.get("is_super_admin") or user.get("primary_role") in ("PRESIDENT", "SUPER_ADMIN", "FINANCIAL_SECRETARY")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="System Config privileges required.")
+    try:
+        return db.recalculate_all_toc_points(officer_id=user.get("id"))
+    except Exception as e:
+        logger.error(f"[TOC RECALCULATE] error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 

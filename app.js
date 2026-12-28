@@ -10766,6 +10766,11 @@ async function loadTocPointsSettings() {
     const tiers = d.tiers || {};
     document.getElementById("toc-cfg-enabled").checked = d.enabled !== false;
     document.getElementById("toc-cfg-floor").checked = d.floor_at_zero !== false;
+    const dueModeEl = document.getElementById("toc-cfg-due-mode");
+    const dueDayEl = document.getElementById("toc-cfg-due-day");
+    if (dueModeEl) dueModeEl.value = d.due_day_mode || "last_day";
+    if (dueDayEl && d.due_day != null) dueDayEl.value = d.due_day;
+    toggleTocCustomDueDay();
     if (pts.timely_savings != null) document.getElementById("toc-pt-timely-savings").value = pts.timely_savings;
     if (pts.late_savings != null) document.getElementById("toc-pt-late-savings").value = pts.late_savings;
     if (pts.on_time_loan != null) document.getElementById("toc-pt-on-time-loan").value = pts.on_time_loan;
@@ -10782,12 +10787,24 @@ async function loadTocPointsSettings() {
 }
 window.loadTocPointsSettings = loadTocPointsSettings;
 
+function toggleTocCustomDueDay() {
+  const mode = (document.getElementById("toc-cfg-due-mode") || {}).value || "last_day";
+  const dayEl = document.getElementById("toc-cfg-due-day");
+  if (dayEl) {
+    if (mode === "custom_day") dayEl.classList.remove("hidden");
+    else dayEl.classList.add("hidden");
+  }
+}
+window.toggleTocCustomDueDay = toggleTocCustomDueDay;
+
 async function saveTocPointsSettings() {
   const msgEl = document.getElementById("toc-cfg-msg");
   const btn = document.getElementById("btn-save-toc-settings");
   const payload = {
     enabled: !!document.getElementById("toc-cfg-enabled").checked,
     floor_at_zero: !!document.getElementById("toc-cfg-floor").checked,
+    due_day_mode: (document.getElementById("toc-cfg-due-mode") || {}).value || "last_day",
+    due_day: parseInt((document.getElementById("toc-cfg-due-day") || {}).value || "28", 10),
     points: {
       timely_savings: parseInt(document.getElementById("toc-pt-timely-savings").value || "10", 10),
       late_savings: parseInt(document.getElementById("toc-pt-late-savings").value || "-20", 10),
@@ -10820,6 +10837,27 @@ async function saveTocPointsSettings() {
   }
 }
 window.saveTocPointsSettings = saveTocPointsSettings;
+
+async function recalculateAllTocPoints() {
+  const msgEl = document.getElementById("toc-cfg-msg");
+  const btn = document.getElementById("btn-recalc-toc-points");
+  if (btn) { btn.disabled = true; btn.textContent = "Recalculating..."; }
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/toc-points/recalculate`, { method: "POST" });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.detail || "Recalculation failed.");
+    if (msgEl) {
+      msgEl.className = "text-xs font-semibold text-emerald-700";
+      msgEl.textContent = `✅ Recalculated TOC Points from registration date for ${json.recalculated_members || 0} member(s).`;
+    }
+    if (typeof loadMembersManagement === "function") loadMembersManagement();
+  } catch (err) {
+    if (msgEl) { msgEl.className = "text-xs font-semibold text-rose-600"; msgEl.textContent = err.message || "Error recalculating TOC points."; }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🔄 Recalculate From Registration"; }
+  }
+}
+window.recalculateAllTocPoints = recalculateAllTocPoints;
 
 // -----------------------------------------------------------------------------
 // 10B. VERIFYME NG BANK LOOKUP & NUBAN ACCOUNT NAME RESOLUTION
