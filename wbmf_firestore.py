@@ -2113,6 +2113,8 @@ class WealthbridgeFirestoreDB(
         savs = {str(s.get("member_id", s.get("_doc_id"))): s for s in self.fs.list_collection("savings_accounts", page_size=300)}
         shrs = {str(s.get("member_id", s.get("_doc_id"))): s for s in self.fs.list_collection("share_accounts", page_size=300)}
         wlfs = {str(w.get("member_id", w.get("_doc_id"))): w for w in self.fs.list_collection("welfare_accounts", page_size=300)}
+        toc_cfg = self.get_toc_points_settings()
+        toc_tiers = toc_cfg.get("tiers") or {}
         if status_filter:
             rows = [r for r in rows if r.get("status") == status_filter]
         if search and search.strip():
@@ -2138,6 +2140,9 @@ class WealthbridgeFirestoreDB(
             clean["nok_relationship"] = nok.get("relationship")
             clean["nok_phone"] = nok.get("phone")
             clean["nok_address"] = nok.get("residential_address")
+            t_pts = int(r.get("toc_points") or 0)
+            clean["toc_points"] = t_pts
+            clean["toc_tier"] = self._compute_toc_tier(t_pts, toc_tiers)
             out.append(clean)
         out.sort(key=lambda x: int(x.get("id", 0)))
         return out

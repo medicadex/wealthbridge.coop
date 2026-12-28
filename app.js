@@ -3013,26 +3013,59 @@ async function loadExecMembersRegistry() {
     // 1. Render Main Member Management Dashboard Table
     renderMembersManagementTable(cachedMembers);
 
-    // 2. Update Quick Metrics Badges in Member Management Desk
+    // 2. Update Quick Metrics Badges in Member Management Desk (Dynamic TOC Tiers)
+    let tocTiers = { bronze_min: 0, silver_min: 100, gold_min: 250, platinum_min: 500 };
+    try {
+      const tRes = await authenticatedFetch(`${API_BASE_URL}/toc-points-settings`);
+      if (tRes.ok) {
+        const tJson = await tRes.json();
+        if (tJson && tJson.data && tJson.data.tiers) tocTiers = tJson.data.tiers;
+      }
+    } catch (_) {}
+
+    const resolveTocTier = (m) => {
+      const pts = Number(m.toc_points || 0);
+      if (pts >= Number(tocTiers.platinum_min ?? 500)) return "PLATINUM";
+      if (pts >= Number(tocTiers.gold_min ?? 250)) return "GOLD";
+      if (pts >= Number(tocTiers.silver_min ?? 100)) return "SILVER";
+      return "BRONZE";
+    };
+    cachedMembers.forEach(m => { m.toc_tier = resolveTocTier(m); });
+
     const total = cachedMembers.length;
     const active = cachedMembers.filter(m => m.membership_status === "ACTIVE").length;
-    const standard = cachedMembers.filter(m => m.contribution_tier === "STANDARD").length;
-    const plus = cachedMembers.filter(m => m.contribution_tier === "PLUS").length;
-    const premium = cachedMembers.filter(m => m.contribution_tier === "PREMIUM").length;
+    const bronze = cachedMembers.filter(m => m.toc_tier === "BRONZE").length;
+    const silver = cachedMembers.filter(m => m.toc_tier === "SILVER").length;
+    const gold = cachedMembers.filter(m => m.toc_tier === "GOLD").length;
+    const platinum = cachedMembers.filter(m => m.toc_tier === "PLATINUM").length;
 
     const elTotal = document.getElementById("mgmt-stat-total");
     const elActive = document.getElementById("mgmt-stat-active");
-    const elStandard = document.getElementById("mgmt-stat-standard");
-    const elPlus = document.getElementById("mgmt-stat-plus");
-    const elPremium = document.getElementById("mgmt-stat-premium");
+    const elBronze = document.getElementById("mgmt-stat-bronze");
+    const elSilver = document.getElementById("mgmt-stat-silver");
+    const elGold = document.getElementById("mgmt-stat-gold");
+    const elPlatinum = document.getElementById("mgmt-stat-platinum");
     const elBadge = document.getElementById("tab-members-badge");
 
     if (elTotal) elTotal.textContent = total;
     if (elActive) elActive.textContent = active;
-    if (elStandard) elStandard.textContent = standard;
-    if (elPlus) elPlus.textContent = plus;
-    if (elPremium) elPremium.textContent = premium;
+    if (elBronze) elBronze.textContent = bronze;
+    if (elSilver) elSilver.textContent = silver;
+    if (elGold) elGold.textContent = gold;
+    if (elPlatinum) elPlatinum.textContent = platinum;
     if (elBadge) elBadge.textContent = total;
+
+    const lblB = document.getElementById("mgmt-lbl-bronze");
+    const lblS = document.getElementById("mgmt-lbl-silver");
+    const lblG = document.getElementById("mgmt-lbl-gold");
+    const lblP = document.getElementById("mgmt-lbl-platinum");
+    const sMin = Number(tocTiers.silver_min ?? 100);
+    const gMin = Number(tocTiers.gold_min ?? 250);
+    const pMin = Number(tocTiers.platinum_min ?? 500);
+    if (lblB) lblB.textContent = `Bronze (0–${Math.max(0, sMin - 1)} pts)`;
+    if (lblS) lblS.textContent = `Silver (${sMin}–${Math.max(sMin, gMin - 1)} pts)`;
+    if (lblG) lblG.textContent = `Gold (${gMin}–${Math.max(gMin, pMin - 1)} pts)`;
+    if (lblP) lblP.textContent = `Platinum (${pMin}+ pts)`;
 
     // 3. Render Legacy Secretariat Table (if present)
     if (tbodyLegacy) {
@@ -3078,7 +3111,12 @@ function renderMembersManagementTable(list) {
 
   tbody.innerHTML = list.map(m => {
     const kycPct = m.kyc_completion_percent || 20;
-    const tierColor = m.contribution_tier === 'PREMIUM' ? 'bg-purple-100 text-purple-900 border-purple-200' : (m.contribution_tier === 'PLUS' ? 'bg-blue-100 text-blue-900 border-blue-200' : 'bg-amber-100 text-amber-900 border-amber-200');
+    const tocTier = String(m.toc_tier || "BRONZE").toUpperCase();
+    const tocPts = Number(m.toc_points || 0);
+    const tierColor = tocTier === 'PLATINUM' ? 'bg-purple-100 text-purple-900 border-purple-200'
+      : (tocTier === 'GOLD' ? 'bg-yellow-100 text-yellow-900 border-yellow-300'
+      : (tocTier === 'SILVER' ? 'bg-slate-200 text-slate-800 border-slate-300'
+      : 'bg-amber-100 text-amber-900 border-amber-200'));
     const statusColor = m.membership_status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : (m.membership_status === 'PENDING_KYC' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800');
 
     return `
@@ -3109,7 +3147,7 @@ function renderMembersManagementTable(list) {
         <!-- 4. Tier & Status -->
         <td class="p-3 align-middle">
           <span class="inline-block px-2 py-0.5 rounded text-[10px] font-bold border ${tierColor} mb-1">
-            ${m.contribution_tier || 'STANDARD'}
+            ${tocTier} (${tocPts} pts)
           </span>
           <br>
           <span class="inline-block px-2 py-0.5 rounded-full text-[9px] font-extrabold ${statusColor}">
@@ -3179,7 +3217,7 @@ function filterMembersRegistry() {
       (m.email && m.email.toLowerCase().includes(query)) ||
       (m.phone && m.phone.toLowerCase().includes(query));
 
-    const matchTier = !tierFilter || m.contribution_tier === tierFilter;
+    const matchTier = !tierFilter || String(m.toc_tier || "BRONZE").toUpperCase() === tierFilter;
     const matchStatus = !statusFilter || m.membership_status === statusFilter;
 
     return matchQuery && matchTier && matchStatus;
