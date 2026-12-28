@@ -1929,7 +1929,8 @@
           residential_address: address,
           identification_type: "NIN",
           password: null,
-          preferred_monthly_savings: (prefSavings && isFinite(prefSavings) && prefSavings > 0) ? prefSavings : null
+          preferred_monthly_savings: (prefSavings && isFinite(prefSavings) && prefSavings > 0) ? prefSavings : null,
+          sponsor_phone: val("reg-sponsor-phone") || null
         }
       });
       var code = data.member_code || "";
@@ -2292,6 +2293,7 @@
       setVal("prof-nok-phone", p.next_of_kin_phone || nok.phone);
       setVal("prof-nok-address", p.next_of_kin_address || nok.address);
       loadLiteNomineesUI(p, nok);
+      loadLiteSponsorUI(p);
     } catch (e) {
       setText("prof-err", e.message || "Could not load your profile.");
     }
@@ -2344,6 +2346,10 @@
     }
     payload.nominee_same_as_nok = nomRes.sameAsNok;
     if (nomRes.nominees !== null) payload.nominees = nomRes.nominees;
+    var spInp = $("prof-sponsor-phone");
+    if (spInp && !spInp.disabled && val("prof-sponsor-phone")) {
+      payload.sponsor_phone = val("prof-sponsor-phone");
+    }
 
     var btn = $("btn-prof-save");
     if (btn) { btn.disabled = true; btn.textContent = "Saving\u2026"; }
@@ -2706,7 +2712,61 @@
     }
   }
 
+  async function verifyLiteSponsorPhone(inputId, statusId, excludeId) {
+    var inp = $(inputId);
+    var st = $(statusId);
+    if (!inp || !st || inp.disabled) return;
+    var ph = val(inputId);
+    if (!ph) { st.textContent = ""; return; }
+    if (ph.replace(/\D/g, "").length < 7) {
+      st.style.color = "#dc2626";
+      st.textContent = "\u2715 Enter at least 7 digits.";
+      return;
+    }
+    try {
+      var u = "/api/members/verify-sponsor?phone=" + encodeURIComponent(ph);
+      if (excludeId) u += "&exclude_member_id=" + encodeURIComponent(excludeId);
+      var res = await api(u, { auth: false });
+      if (res && res.matched) {
+        st.style.color = "#047857";
+        st.textContent = "\u2713 Sponsor matched";
+      } else {
+        st.style.color = "#dc2626";
+        st.textContent = "\u2715 No matching member found";
+      }
+    } catch (_) {}
+  }
+
+  function loadLiteSponsorUI(p) {
+    var inp = $("prof-sponsor-phone");
+    var lk = $("prof-sponsor-lock");
+    var st = $("prof-sponsor-status");
+    if (!inp) return;
+    var hasSp = !!(p.sponsor_member_id || p.referred_by_member_id || p.sponsor_phone);
+    if (hasSp) {
+      inp.value = p.sponsor_phone || "Recorded";
+      inp.disabled = true;
+      if (lk) lk.classList.remove("hidden");
+      if (st) { st.style.color = "#047857"; st.textContent = "\u2713 Sponsor recorded (locked)"; }
+    } else {
+      inp.value = "";
+      inp.disabled = false;
+      if (lk) lk.classList.add("hidden");
+      if (st) st.textContent = "";
+    }
+  }
+
   async function boot() {
+    var regSp = $("reg-sponsor-phone");
+    if (regSp) {
+      regSp.addEventListener("blur", function () { verifyLiteSponsorPhone("reg-sponsor-phone", "reg-sponsor-status"); });
+      regSp.addEventListener("input", function () { setText("reg-sponsor-status", ""); });
+    }
+    var profSp = $("prof-sponsor-phone");
+    if (profSp) {
+      profSp.addEventListener("blur", function () { verifyLiteSponsorPhone("prof-sponsor-phone", "prof-sponsor-status", state.user && state.user.id); });
+      profSp.addEventListener("input", function () { setText("prof-sponsor-status", ""); });
+    }
     var dispBtn = $("btn-lite-dispute-submit");
     if (dispBtn) dispBtn.addEventListener("click", submitLiteDispute);
     var addNomBtn = $("btn-prof-add-nominee");

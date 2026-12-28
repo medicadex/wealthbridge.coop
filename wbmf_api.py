@@ -987,6 +987,7 @@ class RegistrationRequest(BaseModel):
     identification_type: Optional[str] = Field(default="NIN", description="Identification Document Type")
     identification_number: Optional[str] = Field(default=None, description="NIN or ID Number")
     preferred_monthly_savings: Optional[float] = Field(default=None, ge=0, description="Optional voluntary preferred monthly savings in NGN")
+    sponsor_phone: Optional[str] = Field(default=None, description="Optional phone number of sponsoring/referring member")
 
 class UpdatePreferredSavingsRequest(BaseModel):
     preferred_monthly_savings: Optional[float] = Field(default=None, ge=0, description="Voluntary preferred monthly savings in NGN (null or 0 resets to tier baseline)")
@@ -1056,6 +1057,7 @@ class ProfileUpdateRequest(BaseModel):
     next_of_kin_address: Optional[str] = None
     nominee_same_as_nok: Optional[bool] = None
     nominees: Optional[List[Dict[str, Any]]] = None
+    sponsor_phone: Optional[str] = None
 
 class ApproveContactChangeRequest(BaseModel):
     member_id: int = Field(..., description="Member ID")
@@ -2036,6 +2038,17 @@ def issue_fine(payload: IssueFineRequest, _: Dict[str, Any] = Depends(require_pe
 # -----------------------------------------------------------------------------
 # 4. REGISTRATION & PUBLIC SERVICES
 # -----------------------------------------------------------------------------
+@app.get("/api/members/verify-sponsor")
+def verify_sponsor_phone_endpoint(phone: str = Query(..., min_length=7), exclude_member_id: Optional[int] = Query(None)):
+    """Privacy-safe sponsor phone check: returns only {matched: true/false}, never revealing sponsor identity."""
+    try:
+        if hasattr(db, "verify_sponsor_phone"):
+            return db.verify_sponsor_phone(phone, exclude_member_id=exclude_member_id)
+        return {"matched": False}
+    except Exception:
+        return {"matched": False}
+
+
 @app.post("/api/register")
 def register_member(payload: RegistrationRequest, request: Request):
     """
@@ -2113,6 +2126,23 @@ def register_member(payload: RegistrationRequest, request: Request):
                 )
             except Exception as exc:
                 logger.warning(f"[REGISTRATION WELCOME EMAIL] skipped: {exc}")
+            sp_email = result.get("sponsor_email")
+            if sp_email:
+                try:
+                    from email_service import EmailService
+                    EmailService.send_email_sync(
+                        [sp_email],
+                        subject=f"[Wealthbridge] New Sponsored Applicant Registered ({member_code})",
+                        text_body=(
+                            f"Dear Cooperator,\n\n"
+                            f"{full_name or 'A new applicant'} ({member_code}) has successfully registered on Wealthbridge "
+                            f"using your phone number as their Sponsor.\n\n"
+                            f"Once their onboarding and KYC approval are completed, your TOC referral points will be credited automatically.\n\n"
+                            f"Best regards,\nWealthbridge Secretariat"
+                        ),
+                    )
+                except Exception as exc:
+                    logger.warning(f"[SPONSOR REGISTRATION EMAIL] skipped: {exc}")
 
         try:
             threading.Thread(target=_post_registration_side_effects, daemon=True).start()

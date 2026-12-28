@@ -2179,6 +2179,25 @@ class WealthbridgeFirestoreDB(
             patch_src["phone"] = patch_src.pop("phone_number")
         if "national_id_nin" in patch_src and "identification_number" not in patch_src:
             patch_src["identification_number"] = patch_src.pop("national_id_nin")
+        if "sponsor_phone" in patch_src:
+            raw_sp = str(patch_src.pop("sponsor_phone") or "").strip()
+            existing_sp_id = m.get("referred_by_member_id") or m.get("sponsor_member_id")
+            existing_sp_phone = str(m.get("sponsor_phone") or "").strip()
+            if existing_sp_id:
+                if raw_sp and raw_sp != existing_sp_phone:
+                    raise ValueError("Sponsor has already been recorded and cannot be edited.")
+            elif raw_sp:
+                sp = self._find_sponsor_by_phone(raw_sp, exclude_member_id=member_id)
+                if not sp:
+                    raise ValueError("Sponsor phone number not found among existing members. Leave blank if you were not referred.")
+                patch_src["referred_by_member_id"] = int(sp["id"])
+                patch_src["sponsor_member_id"] = int(sp["id"])
+                patch_src["sponsor_phone"] = raw_sp
+                if str(m.get("status") or "").upper() == "ACTIVE" and hasattr(self, "record_toc_point_event"):
+                    try:
+                        self.record_toc_point_event(int(sp["id"]), "verified_referral", str(member_id), f"Referred member {m.get('member_code') or member_id} linked")
+                    except Exception:
+                        pass
         if "nominees" in patch_src and patch_src["nominees"] is not None:
             raw_noms = list(patch_src["nominees"] or [])
             cleaned_noms = []

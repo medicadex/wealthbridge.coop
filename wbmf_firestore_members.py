@@ -47,6 +47,16 @@ class FirestoreMembersMixin:
         pw = payload.get("password") or _initial_credential()
         now_iso = self._now_iso()
 
+        sponsor_phone_raw = str(payload.get("sponsor_phone") or "").strip()
+        sponsor_mid = payload.get("referred_by_member_id") or payload.get("sponsor_member_id")
+        sponsor_email = None
+        if sponsor_phone_raw and not sponsor_mid:
+            sp = self._find_sponsor_by_phone(sponsor_phone_raw)
+            if not sp:
+                raise ValueError("Sponsor phone number not found among existing members. Leave blank if you were not referred.")
+            sponsor_mid = int(sp["id"])
+            sponsor_email = sp.get("email")
+
         doc = {
             "id": mid,
             "member_code": mcode,
@@ -73,6 +83,9 @@ class FirestoreMembersMixin:
             "registration_verification_status": "UNPAID",
             "kyc_completion_percent": 40,
             "next_of_kin": payload.get("next_of_kin") or {},
+            "referred_by_member_id": int(sponsor_mid) if sponsor_mid else None,
+            "sponsor_member_id": int(sponsor_mid) if sponsor_mid else None,
+            "sponsor_phone": sponsor_phone_raw or None,
             "admission_date": now_iso[:10],
             "created_at": now_iso,
             "updated_at": now_iso,
@@ -81,7 +94,24 @@ class FirestoreMembersMixin:
         self.fs.set_doc("savings_accounts", str(mid), {"member_id": mid, "total_balance_kobo": 0, "total_balance": 0.0, "encumbered_balance_kobo": 0, "encumbered_balance": 0.0})
         self.fs.set_doc("share_accounts", str(mid), {"member_id": mid, "units_held": 0, "paid_up_amount_kobo": 0, "paid_up_amount": 0.0, "is_minimum_met": False, "benefits_qualified": False})
         self.fs.set_doc("welfare_accounts", str(mid), {"member_id": mid, "total_contributed_kobo": 0, "total_contributed": 0.0})
-        return {"status": "success", "member_id": mid, "member_code": mcode, "default_password": pw, "data": self._safe_member(doc)}
+        return {"status": "success", "member_id": mid, "member_code": mcode, "default_password": pw, "sponsor_email": sponsor_email, "data": self._safe_member(doc)}
+
+    def _find_sponsor_by_phone(self, phone_raw: str, exclude_member_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        digits = "".join(ch for ch in str(phone_raw or "") if ch.isdigit())
+        if len(digits) < 7:
+            return None
+        tail10 = digits[-10:] if len(digits) >= 10 else digits
+        for existing_m in self.fs.list_collection("members", page_size=500):
+            if exclude_member_id is not None and int(existing_m.get("id") or 0) == int(exclude_member_id):
+                continue
+            ep = "".join(ch for ch in str(existing_m.get("phone") or "") if ch.isdigit())
+            if ep and tail10 and (ep == digits or (len(ep) >= 10 and ep[-10:] == tail10)):
+                return existing_m
+        return None
+
+    def verify_sponsor_phone(self, phone: str, exclude_member_id: Optional[int] = None) -> Dict[str, Any]:
+        sp = self._find_sponsor_by_phone(phone, exclude_member_id=exclude_member_id)
+        return {"matched": bool(sp)}
 
     def get_pending_members(self) -> List[Dict[str, Any]]:
         rows = self.fs.query_eq("members", "status", "PENDING_KYC", limit=200)

@@ -9457,7 +9457,8 @@ async function handleRegistrationSubmit(e) {
         residential_address: address,
         identification_type: "NIN",
         password: password,
-        preferred_monthly_savings: (preferredSavings && preferredSavings > 0) ? preferredSavings : null
+        preferred_monthly_savings: (preferredSavings && preferredSavings > 0) ? preferredSavings : null,
+        sponsor_phone: ((document.getElementById("reg-sponsor-phone") || {}).value || "").trim() || null
       })
     });
 
@@ -10368,6 +10369,7 @@ async function loadMemberProfile(memberId) {
     if (nokAddrInput) nokAddrInput.value = nok.residential_address || "";
 
     loadWebNomineesUI(member, nok);
+    loadWebSponsorUI(member);
 
     // 4. Passport Photograph
     const photoPreview = document.getElementById("profile-photo-preview");
@@ -10541,6 +10543,10 @@ async function handleProfileSubmit(e) {
   }
   payload.nominee_same_as_nok = nomPayload.sameAsNok;
   if (nomPayload.nominees !== null) payload.nominees = nomPayload.nominees;
+  const spEl = document.getElementById("profile-sponsor-phone");
+  if (spEl && !spEl.disabled && spEl.value.trim()) {
+    payload.sponsor_phone = spEl.value.trim();
+  }
 
   try {
     const res = await fetch(`${API_BASE_URL}/members/${currentUser.id}/profile`, {
@@ -10698,6 +10704,66 @@ function collectWebNomineesPayload() {
     return { error: `Nominee share percentages must sum to 100% (currently ${Math.round(sum * 100) / 100}%).` };
   }
   return { sameAsNok: false, nominees: nominees.length > 0 ? nominees : null };
+}
+
+function clearSponsorPhoneStatus(statusId) {
+  const el = document.getElementById(statusId);
+  if (el) { el.classList.add("hidden"); el.textContent = ""; }
+}
+window.clearSponsorPhoneStatus = clearSponsorPhoneStatus;
+
+async function verifySponsorPhoneUI(inputId, statusId, excludeMemberId = null) {
+  const inp = document.getElementById(inputId);
+  const st = document.getElementById(statusId);
+  if (!inp || !st || inp.disabled) return;
+  const phone = inp.value.trim();
+  if (!phone) { st.classList.add("hidden"); st.textContent = ""; return; }
+  if (phone.replace(/\D/g, "").length < 7) {
+    st.className = "text-[11px] font-bold mt-1 text-rose-600";
+    st.textContent = "✕ Enter a valid phone number (at least 7 digits).";
+    st.classList.remove("hidden");
+    return;
+  }
+  try {
+    let url = `${API_BASE_URL}/members/verify-sponsor?phone=${encodeURIComponent(phone)}`;
+    if (excludeMemberId) url += `&exclude_member_id=${encodeURIComponent(excludeMemberId)}`;
+    const res = await fetch(url);
+    const data = await res.json();
+    if (data && data.matched) {
+      st.className = "text-[11px] font-bold mt-1 text-emerald-700";
+      st.textContent = "✓ Sponsor matched";
+    } else {
+      st.className = "text-[11px] font-bold mt-1 text-rose-600";
+      st.textContent = "✕ No matching member found for this phone number";
+    }
+    st.classList.remove("hidden");
+  } catch (_) {}
+}
+window.verifySponsorPhoneUI = verifySponsorPhoneUI;
+
+function loadWebSponsorUI(member) {
+  const inp = document.getElementById("profile-sponsor-phone");
+  const badge = document.getElementById("profile-sponsor-lock-badge");
+  const st = document.getElementById("profile-sponsor-status");
+  if (!inp) return;
+  const hasSponsor = !!(member.sponsor_member_id || member.referred_by_member_id || member.sponsor_phone);
+  if (hasSponsor) {
+    inp.value = member.sponsor_phone || "Recorded";
+    inp.disabled = true;
+    inp.classList.add("bg-slate-100", "text-slate-500", "cursor-not-allowed");
+    if (badge) badge.classList.remove("hidden");
+    if (st) {
+      st.className = "text-[11px] font-bold mt-1 text-emerald-700";
+      st.textContent = "✓ Sponsor recorded (cannot be edited)";
+      st.classList.remove("hidden");
+    }
+  } else {
+    inp.value = "";
+    inp.disabled = false;
+    inp.classList.remove("bg-slate-100", "text-slate-500", "cursor-not-allowed");
+    if (badge) badge.classList.add("hidden");
+    if (st) { st.classList.add("hidden"); st.textContent = ""; }
+  }
 }
 
 function openMemberDisputeModal() {
