@@ -3309,6 +3309,14 @@ def verify_account_name(
 # GTSQUAD PAYMENT GATEWAY (Squad by GTCO / HabariPay)
 # -----------------------------------------------------------------------------
 from squad_service import SquadService
+from vtpass_service import VTpassService
+
+
+def _vending_service():
+    prov = os.getenv("VENDING_PROVIDER", "").strip().lower()
+    if prov == "vtpass" or (prov != "squad" and VTpassService.is_configured()):
+        return VTpassService
+    return SquadService
 from email_service import dispatch_notification_email, dispatch_login_alert_email
 
 @app.get("/api/squad/public-key")
@@ -3372,7 +3380,7 @@ def _vending_poll_final(merchant_reference: str, attempts: int = 5, delay: float
     """Polls a PENDING/202 vend to finality. Never re-vends."""
     last: Dict[str, Any] = {}
     for _ in range(max(1, attempts)):
-        res = SquadService.get_vending_transaction(merchant_reference)
+        res = _vending_service().get_vending_transaction(merchant_reference)
         if res.get("status") != "success":
             break
         last = res
@@ -3385,7 +3393,7 @@ def _vending_poll_final(merchant_reference: str, attempts: int = 5, delay: float
 def _resolve_data_bundle_amount(network: Optional[str], bundle_code: Optional[str]) -> float:
     """Looks up a data bundle's price from Squad's catalogue."""
     try:
-        bundles = SquadService.list_data_bundles(network or "").get("data") or []
+        bundles = _vending_service().list_data_bundles(network or "").get("data") or []
         for b in bundles:
             code = str(b.get("bundle_code") or b.get("code") or b.get("id") or "")
             if code == str(bundle_code):
@@ -3407,9 +3415,9 @@ def _vending_execute_line(service: str, line: Dict[str, Any]) -> Dict[str, Any]:
     customer_name = None
     try:
         if service == "AIRTIME":
-            res = SquadService.purchase_airtime(line.get("network"), cust, line.get("amount"), ref)
+            res = _vending_service().purchase_airtime(line.get("network"), cust, line.get("amount"), ref)
         elif service == "DATA":
-            res = SquadService.purchase_data(line.get("network"), cust, line.get("bundle_code"), ref, amount_naira=line.get("amount"))
+            res = _vending_service().purchase_data(line.get("network"), cust, line.get("bundle_code"), ref, amount_naira=line.get("amount"))
         else:
             svc_path = "electricity" if service == "ELECTRICITY" else "cabletv"
             squad_svc = "ELECTRICITY" if service == "ELECTRICITY" else "CABLE"
@@ -3420,7 +3428,7 @@ def _vending_execute_line(service: str, line: Dict[str, Any]) -> Dict[str, Any]:
             }
             if service == "ELECTRICITY":
                 look_body["context"] = {"meter_type": line.get("meter_type") or "prepaid"}
-            look = SquadService.lookup_bill_customer(svc_path, look_body)
+            look = _vending_service().lookup_bill_customer(svc_path, look_body)
             if look.get("status") != "success":
                 return {"status": "ERROR", "message": look.get("message") or "Customer lookup failed.", "data": {}}
             ldata = look.get("data") or {}
@@ -3436,7 +3444,7 @@ def _vending_execute_line(service: str, line: Dict[str, Any]) -> Dict[str, Any]:
             }
             if line.get("product_code"):
                 vend_body["products"] = [{"code": line.get("product_code")}]
-            res = SquadService.vend_bill(vend_body)
+            res = _vending_service().vend_bill(vend_body)
 
         if res.get("status") != "success":
             return {"status": "ERROR", "message": res.get("message") or "Vending failed.", "data": {}}
@@ -3461,13 +3469,13 @@ def _vending_execute_line(service: str, line: Dict[str, Any]) -> Dict[str, Any]:
 def vending_data_bundles(network: str = Query(..., description="MTN | AIRTEL | GLO | 9MOBILE"),
                          user: Dict[str, Any] = Depends(get_current_user)):
     """Data bundle catalogue for a given network."""
-    return SquadService.list_data_bundles(network)
+    return _vending_service().list_data_bundles(network)
 
 
 @app.get("/api/vending/electricity-providers")
 def vending_electricity_providers(user: Dict[str, Any] = Depends(get_current_user)):
     """List of electricity distribution companies (discos)."""
-    return SquadService.list_electricity_providers()
+    return _vending_service().list_electricity_providers()
 
 
 @app.get("/api/vending/products")
@@ -3475,7 +3483,7 @@ def vending_products(service: str = Query(..., description="cabletv | electricit
                      provider: str = Query(..., description="DSTV | GOTV | STARTIMES | disco code"),
                      user: Dict[str, Any] = Depends(get_current_user)):
     """Cable bouquet / electricity product catalogue."""
-    return SquadService.list_bill_products(service, provider)
+    return _vending_service().list_bill_products(service, provider)
 
 
 @app.post("/api/vending/lookup")
@@ -3496,7 +3504,7 @@ def vending_lookup(payload: VendingLookupRequest, user: Dict[str, Any] = Depends
     }
     if service == "ELECTRICITY":
         body["context"] = {"meter_type": payload.meter_type or "prepaid"}
-    return SquadService.lookup_bill_customer(svc_path, body)
+    return _vending_service().lookup_bill_customer(svc_path, body)
 
 
 @app.get("/api/vending/eligibility")
@@ -3672,9 +3680,9 @@ def vending_purchase_bulk(payload: VendingBulkRequest, user: Dict[str, Any] = De
 @app.get("/api/admin/squad/balance")
 def admin_squad_balance(user: Dict[str, Any] = Depends(require_permission("view_executive_console"))):
     """Cooperative Squad merchant wallet balance (amounts in KOBO + naira)."""
-    res = SquadService.get_merchant_balance()
+    res = _vending_service().get_merchant_balance()
     if res.get("status") != "success":
-        raise HTTPException(status_code=400, detail=res.get("message") or "Could not reach Squad.")
+        raise HTTPException(status_code=400, detail=res.get("message") or "Could not reach vending provider.")
     return {"status": "success", "data": res}
 
 
