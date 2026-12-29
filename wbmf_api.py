@@ -6102,6 +6102,164 @@ def send_admin_email_broadcast(payload: EmailBroadcastRequest, user: Dict[str, A
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+class PaymentReminderSendRequest(BaseModel):
+    billing_period: str = Field(..., min_length=7, max_length=7, description="Billing period YYYY-MM")
+    subject: str = Field(..., min_length=3, max_length=180)
+    template: str = Field(..., min_length=10, max_length=20000)
+    only_outstanding: bool = Field(default=True, description="Only send to active members with remaining balance > 0")
+
+
+def _format_month_label(ym: str) -> str:
+    try:
+        dt = datetime.strptime(ym[:7] + "-01", "%Y-%m-%d")
+        return dt.strftime("%B %Y")
+    except Exception:
+        return ym
+
+
+def _collect_active_member_reminders(billing_period: str, only_outstanding: bool = True) -> List[Dict[str, Any]]:
+    members = db.list_members(status_filter="ACTIVE") if hasattr(db, "list_members") else []
+    out: List[Dict[str, Any]] = []
+    for m in members:
+        if str(m.get("membership_status") or m.get("status") or "").upper() != "ACTIVE":
+            continue
+        email = str(m.get("email") or "").strip().lower()
+        if not email or "@" not in email:
+            continue
+        mid = int(m.get("id") or 0)
+        if mid <= 0:
+            continue
+        adv: Dict[str, Any] = {}
+        try:
+            if hasattr(db, "generate_or_get_monthly_advice"):
+                adv = db.generate_or_get_monthly_advice(mid, billing_period=billing_period) or {}
+        except Exception:
+            adv = {}
+        tot_adv = round(float(adv.get("total_expected_amount") or adv.get("total_amount") or 0.0), 2)
+        tot_paid = round(float(adv.get("total_amount_paid") or 0.0), 2)
+        rem_bal = max(0.0, round(float(adv.get("outstanding_balance") if adv.get("outstanding_balance") is not None else (tot_adv - tot_paid)), 2))
+        if only_outstanding and rem_bal <= 0.0:
+            continue
+        full_name = str(m.get("full_name") or f"{m.get('first_name') or ''} {m.get('last_name') or ''}").strip() or "Valued Member"
+        out.append({
+            "member_id": mid,
+            "member_code": m.get("member_code") or "",
+            "member_name": full_name,
+            "email": email,
+            "total_advice": tot_adv,
+            "total_paid": tot_paid,
+            "remaining_balance": rem_bal,
+        })
+    return out
+
+
+def _render_payment_reminder_text(text: str, rec: Dict[str, Any], month_label: str) -> str:
+    return (
+        str(text or "")
+        .replace("{member_name}", rec["member_name"])
+        .replace("{member_code}", rec.get("member_code") or "")
+        .replace("{month_label}", month_label)
+        .replace("{total_advice}", f"NGN {rec['total_advice']:,.2f}")
+        .replace("{total_paid}", f"NGN {rec['total_paid']:,.2f}")
+        .replace("{remaining_balance}", f"NGN {rec['remaining_balance']:,.2f}")
+    )
+
+
+@app.get("/api/admin/email/payment-reminders/preview")
+def preview_payment_reminder_emails(
+    billing_period: Optional[str] = Query(None, description="YYYY-MM"),
+    only_outstanding: bool = Query(True),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Returns active-member advice summary and editable default template for Payment Reminder emails."""
+    scopes = _allowed_email_scopes(user)
+    if not (user.get("is_executive") or user.get("is_admin_only")) or not {"active", "all"}.intersection(scopes):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to send payment reminders to active members.")
+    ym = (billing_period or datetime.now(timezone.utc).strftime("%Y-%m"))[:7]
+    month_label = _format_month_label(ym)
+    items = _collect_active_member_reminders(ym, only_outstanding=only_outstanding)
+    default_subject = f"Payment Reminder for {month_label} — Wealthbridge Cooperative"
+    default_template = (
+        "Dear {member_name},\n\n"
+        "Warm greetings from Wealthbridge Multipurpose Cooperative Society Limited.\n\n"
+        "This is a gentle reminder regarding your monthly cooperative contribution and obligations for {month_label}:\n\n"
+        "  • Total Payment Advice ({month_label}): {total_advice}\n"
+        "  • Total Amount Paid in {month_label}: {total_paid}\n"
+        "  • Remaining Balance to Pay: {remaining_balance}\n\n"
+        "Kindly remit your balance on or before the end of the month via the Wealthbridge Portal, mobile app, or cooperative bank transfer.\n\n"
+        "Thank you for your continued commitment.\n\n"
+        "Warm regards,\n"
+        "Wealthbridge Secretariat"
+    )
+    sample = items[0] if items else {
+        "member_name": "Valued Member",
+        "member_code": "WMC-2026-001",
+        "total_advice": 11500.0,
+        "total_paid": 0.0,
+        "remaining_balance": 11500.0,
+    }
+    return {
+        "status": "success",
+        "billing_period": ym,
+        "month_label": month_label,
+        "recipients_count": len(items),
+        "default_subject": default_subject,
+        "default_template": default_template,
+        "sample": sample,
+    }
+
+
+@app.post("/api/admin/email/payment-reminders/send")
+def send_payment_reminder_emails(
+    payload: PaymentReminderSendRequest,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Sends individualized payment reminder emails (and mobile push alerts) to ACTIVE members."""
+    scopes = _allowed_email_scopes(user)
+    if not (user.get("is_executive") or user.get("is_admin_only")) or not {"active", "all"}.intersection(scopes):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to send payment reminders to active members.")
+    from email_service import EmailService, _build_html_body
+    ym = payload.billing_period[:7]
+    month_label = _format_month_label(ym)
+    items = _collect_active_member_reminders(ym, only_outstanding=payload.only_outstanding)
+    if not items:
+        raise HTTPException(status_code=400, detail="No active members match the selected payment reminder criteria.")
+
+    sent_count = 0
+    failed_count = 0
+    for rec in items:
+        subj = _render_payment_reminder_text(payload.subject.strip(), rec, month_label)
+        body = _render_payment_reminder_text(payload.template.strip(), rec, month_label)
+        html_body = _build_html_body(
+            title=subj,
+            message=body,
+            category="PAYMENT_REMINDER",
+            severity="INFO",
+            action_route="dues",
+        )
+        try:
+            ok = EmailService.send_email_sync([rec["email"]], subject=subj, text_body=body, html_body=html_body, bcc=False)
+            if ok:
+                sent_count += 1
+            else:
+                failed_count += 1
+        except Exception:
+            failed_count += 1
+        try:
+            _emit_notification(
+                "MEMBER",
+                subj,
+                f"Advice: NGN {rec['total_advice']:,.2f} | Paid: NGN {rec['total_paid']:,.2f} | Remaining: NGN {rec['remaining_balance']:,.2f}",
+                category="PAYMENT_REMINDER",
+                severity="INFO",
+                recipient_id=rec["member_id"],
+                action_route="dues",
+            )
+        except Exception:
+            pass
+    return {"status": "success", "billing_period": ym, "month_label": month_label, "targeted": len(items), "sent_count": sent_count, "failed_count": failed_count}
+
+
 @app.get("/api/notifications")
 def get_system_notifications(
     since: Optional[str] = Query(default=None, description="ISO-8601; return only notifications created after this instant (offline delta sync)"),

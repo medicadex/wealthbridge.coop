@@ -4025,6 +4025,112 @@ async function sendAdminEmailBroadcast() {
     if (btn) { btn.disabled = false; btn.textContent = "📤 Send Announcement Email"; }
   }
 }
+
+let cachedPmtReminderSample = null;
+let cachedPmtReminderMonthLabel = "";
+
+function switchEmailConsoleTab(tab) {
+  const isRem = tab === "reminder";
+  const bPanel = document.getElementById("email-tab-panel-broadcast");
+  const rPanel = document.getElementById("email-tab-panel-reminder");
+  const bBtn = document.getElementById("email-tab-btn-broadcast");
+  const rBtn = document.getElementById("email-tab-btn-reminder");
+  if (bPanel) bPanel.classList.toggle("hidden", isRem);
+  if (rPanel) rPanel.classList.toggle("hidden", !isRem);
+  if (bBtn) bBtn.className = isRem ? "px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition" : "px-4 py-2 rounded-xl text-xs font-bold bg-wmcNavy-950 text-white shadow-sm transition";
+  if (rBtn) rBtn.className = isRem ? "px-4 py-2 rounded-xl text-xs font-bold bg-wmcNavy-950 text-white shadow-sm transition" : "px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition";
+  if (isRem) {
+    const mInp = document.getElementById("pmt-rem-month");
+    if (mInp && !mInp.value) {
+      mInp.value = new Date().toISOString().slice(0, 7);
+    }
+    loadPaymentReminderPreview();
+  }
+}
+window.switchEmailConsoleTab = switchEmailConsoleTab;
+
+async function loadPaymentReminderPreview() {
+  const mInp = document.getElementById("pmt-rem-month");
+  const ym = (mInp && mInp.value) || new Date().toISOString().slice(0, 7);
+  const onlyOut = !!(document.getElementById("pmt-rem-only-outstanding") && document.getElementById("pmt-rem-only-outstanding").checked);
+  const badge = document.getElementById("pmt-rem-recipient-badge");
+  if (badge) badge.textContent = "Loading...";
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/email/payment-reminders/preview?billing_period=${encodeURIComponent(ym)}&only_outstanding=${onlyOut}`);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.detail || "Could not load preview.");
+    cachedPmtReminderSample = json.sample || null;
+    cachedPmtReminderMonthLabel = json.month_label || ym;
+    if (badge) badge.textContent = `${json.recipients_count || 0} Active Member(s)`;
+    const subjEl = document.getElementById("pmt-rem-subject");
+    const tplEl = document.getElementById("pmt-rem-template");
+    if (subjEl && (!subjEl.dataset.edited || subjEl.dataset.lastMonth !== ym)) {
+      subjEl.value = json.default_subject || "";
+      subjEl.dataset.lastMonth = ym;
+    }
+    if (tplEl && !tplEl.value.trim()) {
+      tplEl.value = json.default_template || "";
+    }
+    renderPaymentReminderSample();
+  } catch (err) {
+    if (badge) badge.textContent = "Error";
+    showToast(err.message || "Failed to load payment reminder preview.", "error");
+  }
+}
+window.loadPaymentReminderPreview = loadPaymentReminderPreview;
+
+function renderPaymentReminderSample() {
+  const subj = (document.getElementById("pmt-rem-subject") || {}).value || "";
+  const tpl = (document.getElementById("pmt-rem-template") || {}).value || "";
+  const s = cachedPmtReminderSample || { member_name: "Valued Member", member_code: "WMC-2026-001", total_advice: 11500, total_paid: 0, remaining_balance: 11500 };
+  const ml = cachedPmtReminderMonthLabel || "this month";
+  const fmt = (n) => "NGN " + Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const apply = (txt) => String(txt || "")
+    .replace(/\{member_name\}/g, s.member_name || "Valued Member")
+    .replace(/\{member_code\}/g, s.member_code || "")
+    .replace(/\{month_label\}/g, ml)
+    .replace(/\{total_advice\}/g, fmt(s.total_advice))
+    .replace(/\{total_paid\}/g, fmt(s.total_paid))
+    .replace(/\{remaining_balance\}/g, fmt(s.remaining_balance));
+  const outSubj = document.getElementById("pmt-rem-sample-subj");
+  const outBody = document.getElementById("pmt-rem-sample-body");
+  if (outSubj) outSubj.textContent = "Subject: " + apply(subj);
+  if (outBody) outBody.textContent = apply(tpl);
+}
+window.renderPaymentReminderSample = renderPaymentReminderSample;
+
+async function sendPaymentReminderEmails() {
+  const ym = ((document.getElementById("pmt-rem-month") || {}).value || "").slice(0, 7);
+  const subject = ((document.getElementById("pmt-rem-subject") || {}).value || "").trim();
+  const template = ((document.getElementById("pmt-rem-template") || {}).value || "").trim();
+  const only_outstanding = !!(document.getElementById("pmt-rem-only-outstanding") && document.getElementById("pmt-rem-only-outstanding").checked);
+  const msgEl = document.getElementById("pmt-rem-status-msg");
+  const btn = document.getElementById("btn-send-pmt-reminders");
+  if (!ym || subject.length < 3 || template.length < 10) {
+    if (msgEl) { msgEl.className = "text-xs font-semibold text-rose-600"; msgEl.textContent = "Please select a month and enter a valid subject and message."; }
+    return;
+  }
+  if (!confirm(`Send individualized payment reminder emails for ${cachedPmtReminderMonthLabel || ym} to matching ACTIVE members?`)) return;
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Sending..."; }
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/admin/email/payment-reminders/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ billing_period: ym, subject, template, only_outstanding })
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.detail || "Failed to send payment reminders.");
+    if (msgEl) {
+      msgEl.className = "text-xs font-semibold text-emerald-700";
+      msgEl.textContent = `✅ Sent ${json.sent_count || 0} of ${json.targeted || 0} payment reminder email(s) for ${json.month_label || ym} (plus mobile push alerts).`;
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.className = "text-xs font-semibold text-rose-600"; msgEl.textContent = err.message || "Failed to send payment reminders."; }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "📤 Send Payment Reminder Emails"; }
+  }
+}
+window.sendPaymentReminderEmails = sendPaymentReminderEmails;
 window.sendAdminEmailBroadcast = sendAdminEmailBroadcast;
 
 function filterConfigCategory(catKey) {
