@@ -46,6 +46,13 @@ desktop.ini
 wbmf_sessions.json
 wbmf_device_tokens.json
 wbmf_device_revocations.json
+wbmf_push_tokens.json
+_app_head.js
+Continue Chat from Memory.md
+Continue Integration.md
+Review Prompt File.md
+Check and Continue.md
+Review Document and Continue Project.md
 uploads/*
 !uploads/.gitkeep
 
