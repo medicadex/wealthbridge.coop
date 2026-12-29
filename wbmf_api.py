@@ -6118,7 +6118,25 @@ def _format_month_label(ym: str) -> str:
 
 
 def _collect_active_member_reminders(billing_period: str, only_outstanding: bool = True) -> List[Dict[str, Any]]:
-    members = db.list_members(status_filter="ACTIVE") if hasattr(db, "list_members") else []
+    """Fast batch lookup of active-member monthly advice figures (avoids N+1 Firestore queries)."""
+    if hasattr(db, "fs"):
+        members = db.fs.query_eq("members", "status", "ACTIVE", limit=500)
+        adv_rows = db.fs.query_eq("payment_advices", "billing_period", billing_period, limit=500)
+        adv_by_mid: Dict[int, Dict[str, Any]] = {}
+        for a in adv_rows:
+            try:
+                amid = int(a.get("member_id") or 0)
+            except Exception:
+                continue
+            if amid > 0 and (amid not in adv_by_mid or str(a.get("_doc_id") or "") == f"{amid}__{billing_period}"):
+                adv_by_mid[amid] = a
+        rates = db._monthly_compulsory_dues_rates() if hasattr(db, "_monthly_compulsory_dues_rates") else {"welfare": 1000.0, "admin_levy": 0.0}
+        baseline_dues = float(rates.get("welfare") or 0.0) + float(rates.get("admin_levy") or 0.0)
+    else:
+        members = db.list_members(status_filter="ACTIVE") if hasattr(db, "list_members") else []
+        adv_by_mid = {}
+        baseline_dues = 1000.0
+
     out: List[Dict[str, Any]] = []
     for m in members:
         if str(m.get("membership_status") or m.get("status") or "").upper() != "ACTIVE":
@@ -6126,18 +6144,28 @@ def _collect_active_member_reminders(billing_period: str, only_outstanding: bool
         email = str(m.get("email") or "").strip().lower()
         if not email or "@" not in email:
             continue
-        mid = int(m.get("id") or 0)
+        try:
+            mid = int(m.get("id") or 0)
+        except Exception:
+            continue
         if mid <= 0:
             continue
-        adv: Dict[str, Any] = {}
-        try:
-            if hasattr(db, "generate_or_get_monthly_advice"):
+        adv = adv_by_mid.get(mid)
+        if adv is None and not hasattr(db, "fs") and hasattr(db, "generate_or_get_monthly_advice"):
+            try:
                 adv = db.generate_or_get_monthly_advice(mid, billing_period=billing_period) or {}
-        except Exception:
-            adv = {}
-        tot_adv = round(float(adv.get("total_expected_amount") or adv.get("total_amount") or 0.0), 2)
-        tot_paid = round(float(adv.get("total_amount_paid") or 0.0), 2)
-        rem_bal = max(0.0, round(float(adv.get("outstanding_balance") if adv.get("outstanding_balance") is not None else (tot_adv - tot_paid)), 2))
+            except Exception:
+                adv = {}
+        if adv:
+            tot_adv = round(float(adv.get("total_expected_amount") or adv.get("total_amount") or 0.0), 2)
+            tot_paid = round(float(adv.get("total_amount_paid") or 0.0), 2)
+            rem_bal = max(0.0, round(float(adv.get("outstanding_balance") if adv.get("outstanding_balance") is not None else (tot_adv - tot_paid)), 2))
+        else:
+            pref_sav = float(m.get("preferred_monthly_savings") or 10000.0)
+            shares = round((pref_sav * 0.10 + 499) // 500 * 500, 2)
+            tot_adv = round(pref_sav + shares + baseline_dues, 2)
+            tot_paid = 0.0
+            rem_bal = tot_adv
         if only_outstanding and rem_bal <= 0.0:
             continue
         full_name = str(m.get("full_name") or f"{m.get('first_name') or ''} {m.get('last_name') or ''}").strip() or "Valued Member"
@@ -6181,15 +6209,21 @@ def preview_payment_reminder_emails(
     default_subject = f"Payment Reminder for {month_label} — Wealthbridge Cooperative"
     default_template = (
         "Dear {member_name},\n\n"
-        "Warm greetings from Wealthbridge Multipurpose Cooperative Society Limited.\n\n"
-        "This is a gentle reminder regarding your monthly cooperative contribution and obligations for {month_label}:\n\n"
-        "  • Total Payment Advice ({month_label}): {total_advice}\n"
-        "  • Total Amount Paid in {month_label}: {total_paid}\n"
-        "  • Remaining Balance to Pay: {remaining_balance}\n\n"
-        "Kindly remit your balance on or before the end of the month via the Wealthbridge Portal, mobile app, or cooperative bank transfer.\n\n"
-        "Thank you for your continued commitment.\n\n"
+        "Season's greetings from **Wealthbridge Multipurpose Cooperative Society Limited**.\n\n"
+        "This is a friendly reminder of your monthly cooperative contributions and obligations for **{month_label}**.\n\n"
+        "**Your Payment Summary:**\n"
+        "- **Total Payment Advice:** {total_advice}\n"
+        "- **Total Amount Paid:** {total_paid}\n"
+        "- **Outstanding Balance:** {remaining_balance}\n\n"
+        "Kindly ensure your outstanding balance is settled on or before the last day of the month through any of our approved payment channels:\n\n"
+        "- Wealthbridge Web Portal\n"
+        "- Wealthbridge Mobile App\n"
+        "- Cooperative Bank Transfer\n\n"
+        "Thank you for your continued commitment and contribution to our collective growth.\n\n"
+        "**Together, We Save, Grow and Build Financial Possibilities.**\n\n"
         "Warm regards,\n"
-        "Wealthbridge Secretariat"
+        "**Wealthbridge Secretariat**\n"
+        "Wealthbridge Multipurpose Cooperative Society Limited"
     )
     sample = items[0] if items else {
         "member_name": "Valued Member",
@@ -6225,20 +6259,26 @@ def send_payment_reminder_emails(
     if not items:
         raise HTTPException(status_code=400, detail="No active members match the selected payment reminder criteria.")
 
+    import html as _html, re as _re
     sent_count = 0
     failed_count = 0
     for rec in items:
         subj = _render_payment_reminder_text(payload.subject.strip(), rec, month_label)
-        body = _render_payment_reminder_text(payload.template.strip(), rec, month_label)
+        raw_body = _render_payment_reminder_text(payload.template.strip(), rec, month_label)
+        plain_body = _re.sub(r"\*\*(.+?)\*\*", r"\1", raw_body)
+        esc_body = _html.escape(raw_body)
+        esc_body = _re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", esc_body)
+        rich_html = "<div style=\"font-size:14px;line-height:1.7;color:#1e293b;\">" + esc_body.replace("\n", "<br>") + "</div>"
         html_body = _build_html_body(
             title=subj,
-            message=body,
+            message=plain_body,
             category="PAYMENT_REMINDER",
             severity="INFO",
             action_route="dues",
+            body_html=rich_html,
         )
         try:
-            ok = EmailService.send_email_sync([rec["email"]], subject=subj, text_body=body, html_body=html_body, bcc=False)
+            ok = EmailService.send_email_sync([rec["email"]], subject=subj, text_body=plain_body, html_body=html_body, bcc=False)
             if ok:
                 sent_count += 1
             else:

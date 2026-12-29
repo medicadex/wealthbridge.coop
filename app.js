@@ -4029,6 +4029,54 @@ async function sendAdminEmailBroadcast() {
 let cachedPmtReminderSample = null;
 let cachedPmtReminderMonthLabel = "";
 
+const DEFAULT_PMT_REMINDER_TEMPLATE =
+  "Dear {member_name},\n\n" +
+  "Season's greetings from **Wealthbridge Multipurpose Cooperative Society Limited**.\n\n" +
+  "This is a friendly reminder of your monthly cooperative contributions and obligations for **{month_label}**.\n\n" +
+  "**Your Payment Summary:**\n" +
+  "- **Total Payment Advice:** {total_advice}\n" +
+  "- **Total Amount Paid:** {total_paid}\n" +
+  "- **Outstanding Balance:** {remaining_balance}\n\n" +
+  "Kindly ensure your outstanding balance is settled on or before the last day of the month through any of our approved payment channels:\n\n" +
+  "- Wealthbridge Web Portal\n" +
+  "- Wealthbridge Mobile App\n" +
+  "- Cooperative Bank Transfer\n\n" +
+  "Thank you for your continued commitment and contribution to our collective growth.\n\n" +
+  "**Together, We Save, Grow and Build Financial Possibilities.**\n\n" +
+  "Warm regards,\n" +
+  "**Wealthbridge Secretariat**\n" +
+  "Wealthbridge Multipurpose Cooperative Society Limited";
+
+function formatMonthLabelJS(ym) {
+  if (!ym || ym.length < 7) return "this month";
+  try {
+    const dt = new Date(`${ym.slice(0, 7)}-01T00:00:00Z`);
+    return dt.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+  } catch (_) {
+    return ym;
+  }
+}
+
+function onPaymentReminderMonthChange() {
+  const mInp = document.getElementById("pmt-rem-month");
+  const ym = (mInp && mInp.value) || new Date().toISOString().slice(0, 7);
+  const ml = formatMonthLabelJS(ym);
+  cachedPmtReminderMonthLabel = ml;
+  const subjEl = document.getElementById("pmt-rem-subject");
+  if (subjEl && (!subjEl.dataset.edited || subjEl.dataset.lastMonth !== ym)) {
+    subjEl.value = `Payment Reminder for ${ml} — Wealthbridge Cooperative`;
+    subjEl.dataset.lastMonth = ym;
+  }
+  const tplEl = document.getElementById("pmt-rem-template");
+  if (tplEl && !tplEl.value.trim()) {
+    tplEl.value = DEFAULT_PMT_REMINDER_TEMPLATE;
+  }
+  const badge = document.getElementById("pmt-rem-recipient-badge");
+  if (badge) badge.textContent = "Click Preview to Load";
+  renderPaymentReminderSample();
+}
+window.onPaymentReminderMonthChange = onPaymentReminderMonthChange;
+
 function switchEmailConsoleTab(tab) {
   const isRem = tab === "reminder";
   const bPanel = document.getElementById("email-tab-panel-broadcast");
@@ -4044,7 +4092,7 @@ function switchEmailConsoleTab(tab) {
     if (mInp && !mInp.value) {
       mInp.value = new Date().toISOString().slice(0, 7);
     }
-    loadPaymentReminderPreview();
+    onPaymentReminderMonthChange();
   }
 }
 window.switchEmailConsoleTab = switchEmailConsoleTab;
@@ -4054,7 +4102,9 @@ async function loadPaymentReminderPreview() {
   const ym = (mInp && mInp.value) || new Date().toISOString().slice(0, 7);
   const onlyOut = !!(document.getElementById("pmt-rem-only-outstanding") && document.getElementById("pmt-rem-only-outstanding").checked);
   const badge = document.getElementById("pmt-rem-recipient-badge");
+  const pBtn = document.getElementById("btn-preview-pmt-reminders");
   if (badge) badge.textContent = "Loading...";
+  if (pBtn) { pBtn.disabled = true; pBtn.textContent = "⏳ Loading..."; }
   try {
     const res = await authenticatedFetch(`${API_BASE_URL}/admin/email/payment-reminders/preview?billing_period=${encodeURIComponent(ym)}&only_outstanding=${onlyOut}`);
     const json = await res.json();
@@ -4069,12 +4119,14 @@ async function loadPaymentReminderPreview() {
       subjEl.dataset.lastMonth = ym;
     }
     if (tplEl && !tplEl.value.trim()) {
-      tplEl.value = json.default_template || "";
+      tplEl.value = json.default_template || DEFAULT_PMT_REMINDER_TEMPLATE;
     }
     renderPaymentReminderSample();
   } catch (err) {
     if (badge) badge.textContent = "Error";
     showToast(err.message || "Failed to load payment reminder preview.", "error");
+  } finally {
+    if (pBtn) { pBtn.disabled = false; pBtn.textContent = "🔍 Preview"; }
   }
 }
 window.loadPaymentReminderPreview = loadPaymentReminderPreview;
@@ -4095,7 +4147,10 @@ function renderPaymentReminderSample() {
   const outSubj = document.getElementById("pmt-rem-sample-subj");
   const outBody = document.getElementById("pmt-rem-sample-body");
   if (outSubj) outSubj.textContent = "Subject: " + apply(subj);
-  if (outBody) outBody.textContent = apply(tpl);
+  if (outBody) {
+    const htmlPrev = escapeHTML(apply(tpl)).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\n/g, "<br>");
+    outBody.innerHTML = htmlPrev;
+  }
 }
 window.renderPaymentReminderSample = renderPaymentReminderSample;
 
