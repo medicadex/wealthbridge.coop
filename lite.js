@@ -216,8 +216,12 @@
     } catch (netErr) {
       var cached = cacheable ? cacheRead(path) : null;
       if (cached != null) return cached;
-      var offlineErr = new Error("You appear to be offline. Please reconnect and try again.");
-      offlineErr.offline = true;
+      var isOff = (typeof navigator !== "undefined" && navigator.onLine === false);
+      var msg = isOff
+        ? "You appear to be offline. Please reconnect and try again."
+        : ("Connection error (" + (netErr && netErr.message ? netErr.message : "Network Error") + "). Please try again.");
+      var offlineErr = new Error(msg);
+      offlineErr.offline = isOff;
       throw offlineErr;
     }
 
@@ -898,7 +902,15 @@
   async function prepareReceiptUploadFile(file) {
     if (!file) return file;
     var isImg = (file.type && file.type.indexOf("image/") === 0) || /\.(jpg|jpeg|png|webp|heic)$/i.test(file.name || "");
-    if (!isImg || file.size <= 900000) return file;
+    if (!isImg || file.size <= 900000) {
+      // Materialize Android content:// URI bytes in memory so WebView fetch() never fails with ERR_UPLOAD_FILE_CHANGED
+      try {
+        var buf = await file.arrayBuffer();
+        return new File([buf], file.name || "receipt.jpg", { type: file.type || "application/octet-stream" });
+      } catch (_) {
+        return file;
+      }
+    }
     return await new Promise(function (resolve) {
       var reader = new FileReader();
       reader.onload = function (ev) {
@@ -944,7 +956,7 @@
     try {
       var readyFile = await prepareReceiptUploadFile(file);
       var fd = new FormData();
-      fd.append("file", readyFile);
+      fd.append("file", readyFile, (readyFile && readyFile.name) || (file && file.name) || "receipt.jpg");
       var up = await api("/api/upload", { method: "POST", body: fd });
       var mid = state.user && state.user.id;
       await api("/api/members/" + mid + "/manual-payments", {
@@ -2083,7 +2095,7 @@
     try {
       var readyFile = await prepareReceiptUploadFile(file);
       var fd = new FormData();
-      fd.append("file", readyFile);
+      fd.append("file", readyFile, (readyFile && readyFile.name) || (file && file.name) || "receipt.jpg");
       var up = await api("/api/upload", { method: "POST", body: fd });
       var mid = state.user && state.user.id;
       await api("/api/members/" + mid + "/upload-registration-receipt", {

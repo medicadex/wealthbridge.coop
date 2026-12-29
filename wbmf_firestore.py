@@ -1227,6 +1227,15 @@ class WealthbridgeFirestoreDB(
         try:
             if lock_id and self.fs.get_doc("_unique_locks", lock_id, transaction=tx):
                 raise ValueError(f"Duplicate remittance posting blocked (idempotency_key={clean_idem}).")
+            clean_ref_u = str(payment_ref or "").strip().upper()
+            if clean_ref_u and not is_administrative and not kwargs.get("_allow_existing_ref"):
+                existing_txns = self.fs.query_eq("transactions", "member_id", int(member_id), limit=200)
+                if any(
+                    str(et.get("status") or "").upper() != "REVERSED"
+                    and str(et.get("channel_reference") or "").strip().upper() == clean_ref_u
+                    for et in existing_txns
+                ):
+                    raise ValueError(f"Duplicate payment reference '{payment_ref}' is already posted for this member.")
 
             sav = self.fs.get_doc("savings_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "total_balance_kobo": 0, "encumbered_balance_kobo": 0}
             shr = self.fs.get_doc("share_accounts", str(member_id), transaction=tx) or {"member_id": member_id, "units_held": 0, "paid_up_amount_kobo": 0, "is_minimum_met": False, "benefits_qualified": False}
@@ -1366,7 +1375,7 @@ class WealthbridgeFirestoreDB(
                 })
 
             self.fs.commit_transaction(tx, writes)
-            if ttype == "CREDIT":
+            if str(transaction_type or "CREDIT").upper() == "CREDIT":
                 try:
                     _pm_str = str(payment_date or now_iso)
                     _pm_month = _pm_str[:7]
