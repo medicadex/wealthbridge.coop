@@ -1747,6 +1747,7 @@ class FirestoreTreasuryMixin:
                     allocations=allocations or {},
                     linked_payment_id=None,
                     officer_id=self._clean_officer_id(officer_id),
+                    _allow_existing_ref=True,
                 )
                 break
             except Exception as exc:  # noqa: BLE001 - retry transient Firestore errors
