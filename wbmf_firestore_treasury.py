@@ -253,13 +253,14 @@ class FirestoreTreasuryMixin:
         period = str(advice.get("billing_period") or "")
         if len(period) != 7:
             return False
-        txns = [
+        all_month_txns = [
             t for t in self.fs.query_eq("transactions", "member_id", int(member_id), limit=500)
             if str(t.get("transaction_type") or "").upper() == "CREDIT"
-            and str(t.get("status") or "").upper() != "REVERSED"
             and str(t.get("transaction_date") or t.get("created_at") or "")[:7] == period
         ]
-        if not txns:
+        txns = [t for t in all_month_txns if str(t.get("status") or "").upper() != "REVERSED"]
+        has_reversed = len(txns) < len(all_month_txns)
+        if not txns and not has_reversed:
             return False
         changed = False
         bucket_total = 0.0
@@ -267,12 +268,20 @@ class FirestoreTreasuryMixin:
             tx_sum = round(sum(float(t.get("amount") or 0.0) for t in txns
                                if str(t.get("ledger_category") or "").upper() == cat), 2)
             current = float(advice.get(key) or 0.0)
-            bucket_total += tx_sum if tx_sum > current else current
-            if tx_sum > current + 0.01:
-                advice[key] = tx_sum
-                changed = True
+            if has_reversed:
+                effective = tx_sum
+                if abs(effective - current) > 0.01:
+                    advice[key] = effective
+                    changed = True
+            else:
+                effective = tx_sum if tx_sum > current else current
+                if tx_sum > current + 0.01:
+                    advice[key] = tx_sum
+                    changed = True
+            bucket_total += effective
         bucket_total = round(bucket_total, 2)
-        if bucket_total > float(advice.get("total_amount_paid") or 0.0) + 0.01:
+        cur_tot_paid = float(advice.get("total_amount_paid") or 0.0)
+        if (has_reversed and abs(bucket_total - cur_tot_paid) > 0.01) or (bucket_total > cur_tot_paid + 0.01):
             advice["total_amount_paid"] = bucket_total
             changed = True
         if not changed:
@@ -1658,7 +1667,7 @@ class FirestoreTreasuryMixin:
         new_out = round(max(0.0, tot_exp - new_tot_paid), 2)
         patch["total_amount_paid"] = new_tot_paid
         patch["outstanding_balance"] = new_out
-        patch["status"] = "FULLY_SETTLED" if new_out <= 0.01 else "PARTIALLY_PAID"
+        patch["status"] = "FULLY_SETTLED" if new_out <= 0.01 else ("PARTIALLY_PAID" if new_tot_paid > 0 else "DUE")
         patch["updated_at"] = now_iso
         adv_doc_id = self._advice_doc_id(adv, member_id)
         return {"doc_id": adv_doc_id, "patch": patch}
