@@ -480,7 +480,7 @@ def _record_failed_login(request: Request, identifier: str) -> None:
 
 def _enforce_register_rate_limit(request: Request) -> None:
     """Sliding-window IP rate limit on public /api/register (max 5 per 15 min)."""
-    ip = _client_ip(request)
+    ip = _extract_client_ip(request)
     key = f"reg|{ip}"
     now = time.time()
     with _auth_lock:
