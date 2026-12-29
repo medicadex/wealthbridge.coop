@@ -1162,10 +1162,29 @@
     try { await api("/api/notifications/read-all", { method: "POST" }); } catch (_) {}
   }
 
+  function navigateInAppRoute(route) {
+    var r = String(route || "").replace(/^[#/]+/, "").toLowerCase();
+    var unpaid = state.user && !state.user.registration_fee_paid && !state.user.is_admin_only;
+    if (unpaid && (r === "dashboard" || r === "dues" || r === "payment" || r === "pay" || r === "transactions" || r === "ledger" || r === "health" || r === "bills")) {
+      openOnboarding();
+      return;
+    }
+    if (r === "dashboard" || r === "") openDashboard();
+    else if (r === "dues" || r === "payment" || r === "pay") openPayment();
+    else if (r === "transactions" || r === "ledger") openTransactions();
+    else if (r === "notifications" || r === "announcement") openNotifications();
+    else if (r === "health") openHealth();
+    else if (r === "profile" || r === "kyc") openProfile();
+    else if (r === "onboarding") openOnboarding();
+    else if (r === "disputes") showView("disputes");
+    else if (r === "bills") openBills();
+    else if (r === "settings") openSettings();
+    else openNotifications();
+  }
+
   function openNotifRoute(route, id) {
     if (id) markNotifRead(id, true);
-    var r = String(route || "").replace(/^[#/]+/, "");
-    goExternal(r);
+    navigateInAppRoute(route);
   }
 
   // ── OS notification permission prompt (native only) ───────────────────────
@@ -1200,7 +1219,7 @@
       // Tap on an OS notification: deep-link to the referenced screen.
       p.addListener("pushNotificationActionPerformed", function (res) {
         var d = (res && res.notification && res.notification.data) || {};
-        if (d.route) { goExternal(String(d.route).replace(/^[#/]+/, "")); }
+        if (d.route) { navigateInAppRoute(d.route); }
         else { openNotifications(); }
       });
     } catch (_) {}
