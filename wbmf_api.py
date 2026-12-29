@@ -3900,6 +3900,23 @@ async def squad_webhook(request: Request):
         return {"status": "received"}
 
 
+@app.post("/api/vtpass/webhook")
+async def vtpass_webhook(request: Request):
+    """Receives VTpass transaction/variation-update webhooks and returns VTpass's required ack."""
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if isinstance(payload, dict):
+        event_type = payload.get("type", "unknown")
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        req_id = data.get("requestId") or payload.get("requestId") or ""
+        tx_status = (data.get("content") or {}).get("transactions", {}).get("status") or data.get("status") or ""
+        code = data.get("code") or ""
+        print(f"[VTpass Webhook] type={event_type} requestId={req_id} code={code} status={tx_status}")
+    return {"response": "success"}
+
+
 def _parse_pending_ts(value: Any) -> Optional[datetime]:
     """Parses a stored pending-payment timestamp into a naive UTC datetime."""
     if not value:
