@@ -196,7 +196,7 @@
   async function api(path, opts) {
     opts = opts || {};
     var method = String(opts.method || "GET").toUpperCase();
-    var headers = {};
+    var headers = { "X-Client-Channel": "LITE" };
     if (opts.auth !== false && state.token) headers["Authorization"] = "Bearer " + state.token;
     var body = opts.body;
     if (body && !(body instanceof FormData)) {

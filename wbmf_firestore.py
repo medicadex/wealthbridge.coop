@@ -1822,6 +1822,35 @@ class WealthbridgeFirestoreDB(
     def get_login_prompts_for_user(self, user_id: Any, member_code: str = "", roles: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         return []
 
+    def record_member_last_seen(
+        self,
+        member_id: Any,
+        channel: str = "WEB",
+        ip_address: str = "",
+        location: str = "",
+        device: str = "",
+    ) -> None:
+        try:
+            mid = int(member_id)
+        except Exception:
+            return
+        if mid <= 0:
+            return
+        ch = "LITE" if str(channel or "").upper() in ("LITE", "APK", "MOBILE") else "WEB"
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        patch: Dict[str, Any] = {
+            "last_seen_at": now_iso,
+            "last_seen_channel": ch,
+            "last_seen_ip": str(ip_address or "").strip() or None,
+            "last_seen_location": str(location or "").strip() or None,
+            "last_seen_device": str(device or "").strip()[:120] or None,
+        }
+        if ch == "LITE":
+            patch["last_seen_lite_at"] = now_iso
+        else:
+            patch["last_seen_web_at"] = now_iso
+        self.fs.set_doc("members", str(mid), patch)
+
     @staticmethod
     def _extract_dob_mm_dd(dob_raw: Any) -> Optional[Tuple[int, int]]:
         s = str(dob_raw or "").strip()

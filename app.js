@@ -3105,7 +3105,7 @@ function renderMembersManagementTable(list) {
   if (!tbody) return;
 
   if (!list || list.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400 font-semibold">🔍 No members found matching your filters.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="p-8 text-center text-slate-400 font-semibold">🔍 No members found matching your filters.</td></tr>`;
     return;
   }
 
@@ -3170,6 +3170,13 @@ function renderMembersManagementTable(list) {
           <div class="w-20 bg-slate-200 h-1.5 rounded-full overflow-hidden">
             <div class="bg-gradient-to-r from-amber-500 to-emerald-500 h-full rounded-full" style="width: ${kycPct}%"></div>
           </div>
+        </td>
+
+        <!-- 7. Last Seen (Web & Lite) + IP & Location -->
+        <td class="p-3 align-middle text-[10px]">
+          <div class="text-slate-700"><span class="font-bold text-slate-500">Web:</span> ${m.last_seen_web_at ? escapeHTML(String(m.last_seen_web_at).replace('T', ' ').slice(0, 16)) : '—'}</div>
+          <div class="text-slate-700"><span class="font-bold text-indigo-600">Lite:</span> ${m.last_seen_lite_at ? escapeHTML(String(m.last_seen_lite_at).replace('T', ' ').slice(0, 16)) : '—'}</div>
+          ${(m.last_seen_ip || m.last_seen_location) ? `<div class="text-[9px] text-slate-500 font-mono mt-0.5">${escapeHTML(m.last_seen_ip || '—')}${m.last_seen_location ? ` · ${escapeHTML(m.last_seen_location)}` : ''}</div>` : ''}
         </td>
 
         <!-- 7. Action Suite -->

@@ -1587,6 +1587,82 @@ class UpdateDividendPreferencePayload(BaseModel):
 # -----------------------------------------------------------------------------
 # 1. AUTHENTICATION & RBAC ENDPOINTS
 # -----------------------------------------------------------------------------
+_IP_GEO_CACHE: Dict[str, str] = {}
+
+
+def _extract_client_ip(request: Request) -> str:
+    for hdr in ("x-forwarded-for", "cf-connecting-ip", "x-real-ip"):
+        raw = str(request.headers.get(hdr) or "").strip()
+        if raw:
+            return raw.split(",")[0].strip()
+    return str(request.client.host if request.client else "").strip()
+
+
+def _detect_client_channel(request: Request, user_agent: str = "") -> str:
+    ch = str(request.headers.get("x-client-channel") or "").strip().upper()
+    if ch in ("LITE", "APK", "MOBILE"):
+        return "LITE"
+    if ch == "WEB":
+        return "WEB"
+    ua = str(user_agent or "").lower()
+    if "capacitor" in ua or "; wv)" in ua:
+        return "LITE"
+    return "WEB"
+
+
+def _resolve_ip_location(ip_addr: str, headers: Any = None) -> str:
+    ip = str(ip_addr or "").strip()
+    if not ip or ip in ("127.0.0.1", "::1", "localhost") or ip.startswith(("10.", "192.168.", "172.16.")):
+        return "Local / Private Network"
+    if ip in _IP_GEO_CACHE:
+        return _IP_GEO_CACHE[ip]
+    # Check CDN/proxy geo headers first
+    if headers is not None:
+        city = str(headers.get("x-vercel-ip-city") or headers.get("cf-ipcity") or "").strip()
+        country = str(headers.get("cf-ipcountry") or headers.get("x-country-code") or "").strip()
+        if city or country:
+            loc = ", ".join(p for p in (city, country) if p)
+            _IP_GEO_CACHE[ip] = loc
+            return loc
+    try:
+        import urllib.request as _ureq, json as _json
+        with _ureq.urlopen(f"http://ip-api.com/json/{ip}?fields=status,country,regionName,city", timeout=2.5) as resp:
+            data = _json.loads(resp.read().decode("utf-8"))
+        if data.get("status") == "success":
+            loc = ", ".join(p for p in (data.get("city"), data.get("regionName"), data.get("country")) if p)
+            if loc:
+                _IP_GEO_CACHE[ip] = loc
+                return loc
+    except Exception:
+        pass
+    return "Unknown"
+
+
+def _record_member_last_seen_async(member_id: Any, channel: str, client_ip: str, user_agent: str, headers: Any = None) -> None:
+    if not hasattr(db, "record_member_last_seen"):
+        return
+    try:
+        mid = int(member_id)
+    except Exception:
+        return
+    if mid <= 0:
+        return
+    hdr_snap = {
+        "cf-ipcountry": headers.get("cf-ipcountry") if headers else None,
+        "cf-ipcity": headers.get("cf-ipcity") if headers else None,
+        "x-country-code": headers.get("x-country-code") if headers else None,
+    }
+
+    def _worker():
+        try:
+            loc = _resolve_ip_location(client_ip, hdr_snap)
+            db.record_member_last_seen(mid, channel=channel, ip_address=client_ip, location=loc, device=user_agent)
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 @app.post("/api/auth/login")
 def login(payload: LoginRequest, request: Request):
     """
@@ -1610,8 +1686,10 @@ def login(payload: LoginRequest, request: Request):
             auth_data["user"]["member_code"],
             auth_data["user"].get("roles", [])
         )
-        client_ip = request.client.host if request.client else ""
+        client_ip = _extract_client_ip(request)
         user_agent = request.headers.get("user-agent", "")
+        _ch = _detect_client_channel(request, user_agent)
+        _record_member_last_seen_async(auth_data["user"].get("id"), _ch, client_ip, user_agent, request.headers)
         dispatch_login_alert_email(auth_data["user"], ip_address=client_ip, user_agent=user_agent, db=db)
         return {
             "status": "SUCCESS",
@@ -1700,8 +1778,9 @@ def device_login(payload: DeviceLoginRequest, request: Request):
         _clear_login_attempts(request, "biometric")
         login_prompts = db.get_login_prompts_for_user(user["id"], user.get("member_code", ""), user.get("roles", []))
         try:
-            client_ip = request.client.host if request.client else ""
+            client_ip = _extract_client_ip(request)
             user_agent = request.headers.get("user-agent", "")
+            _record_member_last_seen_async(user.get("id"), "LITE", client_ip, user_agent, request.headers)
             dispatch_login_alert_email(user, ip_address=client_ip, user_agent=user_agent, db=db)
         except Exception:
             pass
