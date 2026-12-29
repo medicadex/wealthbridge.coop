@@ -313,9 +313,14 @@ class EmailService:
                 )
                 if resp.ok:
                     return True
-                logger.warning(f"[EMAIL RESEND ERROR] status={resp.status_code} body={resp.text[:200]}")
+                err_msg = f"Resend API error {resp.status_code}: {resp.text[:200]}"
+                logger.warning(f"[EMAIL RESEND ERROR] {err_msg}")
+                if raise_on_error:
+                    raise RuntimeError(err_msg)
             except Exception as exc:
                 logger.warning(f"[EMAIL RESEND EXCEPTION] {exc}")
+                if raise_on_error:
+                    raise
             return False
 
         # Standard SMTP (Gmail App Password / Cloud SMTP)
@@ -1173,8 +1178,9 @@ def dispatch_custom_broadcast_email(
     # Plain-text fallback: prefer the caller's text, else strip the rich body to readable text.
     plain_message = str(message or "").strip()
     if not plain_message and html:
+        import html as _html_mod
         plain_message = re.sub(r"<[^>]+>", " ", str(html))
-        plain_message = re.sub(r"\s+", " ", html.unescape(plain_message)).strip()
+        plain_message = re.sub(r"\s+", " ", _html_mod.unescape(plain_message)).strip()
     clean_subj = subject if subject.startswith("[Wealthbridge]") else f"[Wealthbridge] {subject}"
     text_body = f"{subject}\n\n{plain_message}\n\nPortal: {PORTAL_URL}\nSupport: {OFFICIAL_EMAIL}"
     batch_size = 45 if use_bcc else 10

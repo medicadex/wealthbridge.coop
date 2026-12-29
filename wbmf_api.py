@@ -6260,9 +6260,9 @@ def send_payment_reminder_emails(
         raise HTTPException(status_code=400, detail="No active members match the selected payment reminder criteria.")
 
     import html as _html, re as _re
-    sent_count = 0
-    failed_count = 0
-    for rec in items:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _send_one_reminder(rec: Dict[str, Any]) -> bool:
         subj = _render_payment_reminder_text(payload.subject.strip(), rec, month_label)
         raw_body = _render_payment_reminder_text(payload.template.strip(), rec, month_label)
         plain_body = _re.sub(r"\*\*(.+?)\*\*", r"\1", raw_body)
@@ -6277,14 +6277,11 @@ def send_payment_reminder_emails(
             action_route="dues",
             body_html=rich_html,
         )
+        ok = False
         try:
-            ok = EmailService.send_email_sync([rec["email"]], subject=subj, text_body=plain_body, html_body=html_body, bcc=False)
-            if ok:
-                sent_count += 1
-            else:
-                failed_count += 1
+            ok = bool(EmailService.send_email_sync([rec["email"]], subject=subj, text_body=plain_body, html_body=html_body, bcc=False))
         except Exception:
-            failed_count += 1
+            ok = False
         try:
             _emit_notification(
                 "MEMBER",
@@ -6297,6 +6294,16 @@ def send_payment_reminder_emails(
             )
         except Exception:
             pass
+        return ok
+
+    sent_count = 0
+    failed_count = 0
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for ok in pool.map(_send_one_reminder, items):
+            if ok:
+                sent_count += 1
+            else:
+                failed_count += 1
     return {"status": "success", "billing_period": ym, "month_label": month_label, "targeted": len(items), "sent_count": sent_count, "failed_count": failed_count}
 
 
@@ -6570,6 +6577,22 @@ def process_simplified_remittance_endpoint(payload: ProcessSimplifiedRemittanceR
             loan_id=payload.loan_id,
             suspense_deposit_id=payload.suspense_deposit_id
         )
+        if not payload.is_administrative and payload.member_id and hasattr(db, "create_notification"):
+            try:
+                _dir_u = str(payload.transaction_type or "CREDIT").upper()
+                db.create_notification(
+                    recipient_type="MEMBER",
+                    title=f"{'Credit' if _dir_u == 'CREDIT' else 'Debit'} Alert: NGN {float(payload.total_amount or 0):,.2f}",
+                    message=f"{payload.narration or 'Cooperative remittance posted'} (Ref: {payload.payment_reference or res.get('journal_entry', '')}).",
+                    category="TRANSACTION",
+                    severity="SUCCESS" if _dir_u == "CREDIT" else "INFO",
+                    recipient_id=int(payload.member_id),
+                    reference_type="TRANSACTION",
+                    reference_id=str(payload.payment_reference or res.get("journal_entry") or ""),
+                    action_route="transactions",
+                )
+            except Exception:
+                pass
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
