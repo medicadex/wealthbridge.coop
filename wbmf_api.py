@@ -100,7 +100,7 @@ async def _sanitized_http_exception_handler(request: Request, exc: StarletteHTTP
     if exc.status_code >= 500 and not getattr(exc, "_public_detail", False):
         logger.error("[API 5xx] %s %s -> %s", request.method, request.url.path, detail)
         detail = (
-            "An internal error occurred while processing your request. "
+            f"An internal error occurred while processing your request (Error {exc.status_code}). "
             "Please try again or contact the Secretariat (wealthbridge.coopsociety@gmail.com)."
         )
     return JSONResponse(status_code=exc.status_code, content={"detail": detail}, headers=getattr(exc, "headers", None))
@@ -1703,7 +1703,7 @@ def login(payload: LoginRequest, request: Request):
         logger.error(f"[AUTH ERROR] Failed login for '{payload.identifier}': {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Cooperative servers are temporarily unreachable. Please check your internet connection and try again in a few moments, or contact the Secretariat (wealthbridge.coopsociety@gmail.com)."
+            detail="Cooperative servers are temporarily unreachable (Error 503). Please check your internet connection and try again in a few moments, or contact the Secretariat (wealthbridge.coopsociety@gmail.com)."
         )
 
 @app.post("/api/auth/download-token")
@@ -1798,7 +1798,7 @@ def device_login(payload: DeviceLoginRequest, request: Request):
         logger.error(f"[AUTH ERROR] Device (biometric) login failed: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Cooperative servers are temporarily unreachable. Please check your internet connection and try again in a few moments.",
+            detail="Cooperative servers are temporarily unreachable (Error 503). Please check your internet connection and try again in a few moments.",
         )
 
 
@@ -1950,7 +1950,7 @@ def resend_email_verification(user: Dict[str, Any] = Depends(get_current_user)):
         logger.warning(f"[RESEND VERIFY] link generation failed: {exc}")
         link = None
     if not link:
-        raise public_error(status_code=503, detail="We could not create a verification link right now. Please try again in a few minutes, or contact the Secretariat.")
+        raise public_error(status_code=503, detail="We could not create a verification link right now (Error 503). Please try again in a few minutes, or contact the Secretariat.")
     try:
         dispatch_verification_email(db=db, email=email, full_name=user.get("full_name") or "", verify_link=link)
     except Exception as exc:
@@ -2290,7 +2290,7 @@ def register_member(payload: RegistrationRequest, request: Request):
         logger.error(f"[REGISTRATION ERROR] Failed registration for {payload.email}: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Cooperative servers are temporarily unreachable. Please check your internet connection and try again in a few moments, or contact the Secretariat (wealthbridge.coopsociety@gmail.com)."
+            detail="Cooperative servers are temporarily unreachable (Error 503). Please check your internet connection and try again in a few moments, or contact the Secretariat (wealthbridge.coopsociety@gmail.com)."
         )
 
 @app.get("/")

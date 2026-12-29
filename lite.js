@@ -232,7 +232,11 @@
           else showLogin("Your session expired. Please sign in again.");
         });
       }
-      var err = new Error(extractErr(data, "Request failed (" + res.status + ")."));
+      var rawMsg = extractErr(data, "Request failed.");
+      if (String(rawMsg).indexOf(String(res.status)) === -1) {
+        rawMsg = rawMsg + " (Error " + res.status + ")";
+      }
+      var err = new Error(rawMsg);
       err.status = res.status;
       err.code = data && data.code;
       throw err;

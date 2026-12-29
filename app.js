@@ -246,7 +246,7 @@ function formatApiErrorMessage(detail, fallback = "An unexpected error occurred.
   const lower = msg.toLowerCase();
   for (const kw of technicalKeywords) {
     if (lower.includes(kw)) {
-      return "Cooperative servers are temporarily unreachable. Please check your internet connection and try again in a few moments, or contact the Secretariat (wealthbridge.coopsociety@gmail.com).";
+      return "Cooperative servers are temporarily unreachable (Network / Server Error). Please check your internet connection and try again in a few moments, or contact the Secretariat (wealthbridge.coopsociety@gmail.com).";
     }
   }
 
@@ -1521,7 +1521,7 @@ async function handleLoginSubmit(e) {
 
   } catch (err) {
     console.error("Login fetch error:", err);
-    showLoginAlert("⚠️ Cooperative servers are temporarily unreachable. Please check your internet connection and try again in a few moments, or contact the Secretariat (wealthbridge.coopsociety@gmail.com).", "error");
+    showLoginAlert("⚠️ Unable to connect to server (Network Error: Check your internet connection or try again in a few moments, or contact wealthbridge.coopsociety@gmail.com).", "error");
     if (submitBtn) {
       submitBtn.disabled = false;
       submitBtn.textContent = "Sign In to Portal →";
@@ -1743,7 +1743,7 @@ const WealthbridgeBiometric = {
       applyAuthenticatedSession(data, null);
     } catch (err) {
       console.error("Biometric login error:", err);
-      showLoginAlert("⚠️ Cooperative servers are temporarily unreachable. Please try again shortly.", "error");
+      showLoginAlert("⚠️ Cooperative servers are temporarily unreachable (Network Error). Please try again shortly.", "error");
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = "Sign in with biometrics"; }
     }
@@ -9672,7 +9672,7 @@ async function handleRegistrationSubmit(e) {
     }, 1500);
 
   } catch (err) {
-    showRegAlert("⚠️ Servers unreachable. Check your internet and try again, or contact the Secretariat (wealthbridge.coopsociety@gmail.com).", "error");
+    showRegAlert("⚠️ Servers unreachable (Network Error). Check your internet and try again, or contact the Secretariat (wealthbridge.coopsociety@gmail.com).", "error");
     submitBtn.disabled = false;
     submitBtn.textContent = "Submit Application & Generate Member ID";
   }
