@@ -1909,12 +1909,15 @@ class WealthbridgeFirestoreDB(
 
             try:
                 import push_service
-                push_service.send_to_member(
-                    self,
-                    mid,
+                push_service.dispatch_push_notification(
+                    db=self,
+                    recipient_type="MEMBER",
                     title=f"🎂 Happy Birthday, {member_name}!",
-                    body="Today we celebrate you! Wishing you a wonderful birthday and a prosperous new year. 💚💙",
-                    data={"route": "dashboard", "category": "BIRTHDAY"},
+                    message="Today we celebrate you! Wishing you a wonderful birthday and a prosperous new year. 💚💙",
+                    recipient_id=mid,
+                    category="BIRTHDAY",
+                    severity="SUCCESS",
+                    action_route="dashboard",
                 )
             except Exception:
                 pass

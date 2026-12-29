@@ -5994,6 +5994,28 @@ def send_admin_email_broadcast(payload: EmailBroadcastRequest, user: Dict[str, A
             member_statuses=payload.member_statuses,
             custom_emails=payload.custom_emails,
         )
+        # Mirror broadcast email to in-app notifications (Web + Lite) and FCM push (.apk)
+        try:
+            b_title = payload.subject.strip()
+            b_msg = (message_plain or "")[:240]
+            if aud == "MEMBER" and payload.member_id:
+                _emit_notification(
+                    "MEMBER", b_title, b_msg,
+                    category="ANNOUNCEMENT", severity="INFO",
+                    recipient_id=int(payload.member_id), action_route="notifications",
+                )
+            elif aud in ("EXCO", "ALL_ADMIN", "OFFICER"):
+                _emit_notification(
+                    "EXCO", b_title, b_msg,
+                    category="ANNOUNCEMENT", severity="INFO", action_route="notifications",
+                )
+            elif aud != "CUSTOM_EMAILS":
+                _emit_notification(
+                    "ALL_MEMBERS", b_title, b_msg,
+                    category="ANNOUNCEMENT", severity="INFO", action_route="notifications",
+                )
+        except Exception as push_err:
+            logger.warning(f"[BROADCAST PUSH MIRROR] skipped: {push_err}")
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))

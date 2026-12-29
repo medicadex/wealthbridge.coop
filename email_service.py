@@ -890,6 +890,22 @@ def dispatch_transaction_alert_email(
                 f"Support: {OFFICIAL_EMAIL}"
             )
             EmailService.send_email_sync([email_addr], subject=subject, text_body=text_body, html_body=html_body, bcc=False)
+            try:
+                import push_service
+                push_title = f"{'Credit' if dir_u == 'CREDIT' else 'Debit'} Alert: NGN {amt_f:,.2f}"
+                push_msg = f"{narration or 'Cooperative ledger entry'} (Ref: {reference or dir_u}). Savings: NGN {bal['savings']:,.2f}"
+                push_service.dispatch_push_notification(
+                    db=db,
+                    recipient_type="MEMBER",
+                    title=push_title,
+                    message=push_msg,
+                    recipient_id=int(member_id),
+                    category="TRANSACTION",
+                    severity="SUCCESS" if dir_u == "CREDIT" else "INFO",
+                    action_route="transactions",
+                )
+            except Exception:
+                pass
         except Exception as exc:
             logger.warning(f"[TXN EMAIL ALERT ERROR] {exc}")
 
@@ -918,6 +934,22 @@ def dispatch_login_alert_email(user: Dict[str, Any], ip_address: str = "", user_
     )
     html_body = _build_html_body(title=title, message=msg, category="SECURITY", severity="INFO", action_route="dashboard")
     EmailService.send_async([email_addr], subject=f"[Wealthbridge] {title}", text_body=msg, html_body=html_body, bcc=False)
+    uid = user.get("id")
+    if uid is not None and db is not None:
+        try:
+            import push_service
+            push_service.dispatch_push_notification(
+                db=db,
+                recipient_type="MEMBER",
+                title=title,
+                message=f"Sign-in detected on your Wealthbridge account at {now_str}.",
+                recipient_id=uid,
+                category="SECURITY",
+                severity="INFO",
+                action_route="dashboard",
+            )
+        except Exception:
+            pass
 
 
 def dispatch_welcome_email(
@@ -1078,6 +1110,20 @@ def dispatch_dva_created_email(
             )
             html_body = _build_html_body(title=title, message=msg, category="DVA", severity="SUCCESS", action_route="dues")
             EmailService.send_email_sync([addr], subject=f"[Wealthbridge] {title}", text_body=msg, html_body=html_body, bcc=False)
+            try:
+                import push_service
+                push_service.dispatch_push_notification(
+                    db=db,
+                    recipient_type="MEMBER",
+                    title=title,
+                    message=f"{bank_name} — {account_number} ({account_name})",
+                    recipient_id=int(member_id),
+                    category="DVA",
+                    severity="SUCCESS",
+                    action_route="dues",
+                )
+            except Exception:
+                pass
         except Exception as exc:
             logger.warning(f"[DVA EMAIL ALERT ERROR] {exc}")
 
