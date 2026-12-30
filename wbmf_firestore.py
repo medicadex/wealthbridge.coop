@@ -2227,6 +2227,12 @@ class WealthbridgeFirestoreDB(
         loans = self.fs.list_collection("loans", page_size=200)
         if status_filter:
             loans = [l for l in loans if l.get("status") == status_filter]
+        else:
+            loans = [
+                l for l in loans
+                if str(l.get("status") or "").upper() in ("PENDING", "UNDER_APPEAL")
+                and str(l.get("loan_category") or "").upper() != "UTILITY_VENDING"
+            ]
         try:
             mmap = {int(m["id"]): m for m in self.fs.list_collection("members", page_size=500) if m.get("id") is not None}
             for l in loans:
@@ -2759,6 +2765,27 @@ class WealthbridgeFirestoreDB(
             "created_at": now_iso,
         }
         self.fs.set_doc("loan_repayments", str(rep_id), rep_doc)
+
+        tid = self.fs.next_seq("transactions")
+        tref = f"TXN-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{tid:05d}"
+        txn_doc = {
+            "id": tid,
+            "transaction_ref": tref,
+            "member_id": member_id,
+            "transaction_type": "DEBIT",
+            "ledger_category": "LOAN_DISBURSEMENT",
+            "amount_kobo": principal_kobo,
+            "amount": float(amount_dec),
+            "payment_method": "UTILITY_VENDING",
+            "bank_name": "Bill Payments",
+            "channel_reference": source_vending_ref or ref,
+            "narration": purpose[:255],
+            "status": "VERIFIED",
+            "verified_by_officer_id": None,
+            "transaction_date": str(anchor),
+            "created_at": now_iso,
+        }
+        self.fs.set_doc("transactions", str(tid), txn_doc)
         return {
             "status": "success",
             "id": loan_id,

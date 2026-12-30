@@ -1135,17 +1135,16 @@
     state.notifications.forEach(function (n) {
       var isRead = Boolean(n.is_read);
       var when = n.created_at ? String(n.created_at).replace("T", " ").slice(0, 16) : "";
-      var route = n.action_route || "";
-      html += '<div class="notif' + (isRead ? "" : " unread") + '">' +
+      html += '<div class="notif' + (isRead ? "" : " unread") + '" data-notif-view="' + n.id + '" style="cursor:pointer">' +
         (isRead ? "" : '<span class="dot"></span>') +
         '<div class="t">' + esc(n.title || "Notification") + '</div>' +
         (n.message ? '<div class="m">' + esc(n.message) + '</div>' : '') +
         (when ? '<div class="dt">' + esc(when) + '</div>' : '') +
         '<div class="actions">' +
+        '<button type="button" data-notif-view="' + n.id + '">Open</button>' +
         (isRead
           ? '<button type="button" class="gray" data-notif-unread="' + n.id + '">Mark unread</button>'
           : '<button type="button" data-notif-read="' + n.id + '">Mark read</button>') +
-        (route ? '<button type="button" data-notif-open="' + esc(route) + '" data-notif-id="' + n.id + '">Open \u2192</button>' : '') +
         '</div></div>';
     });
     listEl.innerHTML = html;
@@ -1201,6 +1200,44 @@
   function openNotifRoute(route, id) {
     if (id) markNotifRead(id, true);
     navigateInAppRoute(route);
+  }
+
+  function closeNotifModal() {
+    var modal = $("notif-detail-modal");
+    if (modal) modal.classList.add("hidden");
+  }
+
+  function openNotifModal(id) {
+    var item = null;
+    for (var i = 0; i < state.notifications.length; i++) {
+      if (Number(state.notifications[i].id) === Number(id)) { item = state.notifications[i]; break; }
+    }
+    if (!item) return;
+    if (!item.is_read) markNotifRead(id, true);
+    var modal = $("notif-detail-modal");
+    if (!modal) return;
+    var titleEl = $("ndm-title");
+    var metaEl = $("ndm-meta");
+    var bodyEl = $("ndm-body");
+    var gotoBtn = $("ndm-goto");
+    var when = item.created_at ? String(item.created_at).replace("T", " ").slice(0, 16) : "";
+    var cat = item.category ? String(item.category) : "";
+    if (titleEl) titleEl.textContent = item.title || "Notification";
+    if (metaEl) metaEl.textContent = [cat, when].filter(Boolean).join(" • ");
+    if (bodyEl) bodyEl.textContent = item.message || "";
+    if (gotoBtn) {
+      if (item.action_route) {
+        gotoBtn.classList.remove("hidden");
+        gotoBtn.onclick = function () {
+          closeNotifModal();
+          navigateInAppRoute(item.action_route);
+        };
+      } else {
+        gotoBtn.classList.add("hidden");
+        gotoBtn.onclick = null;
+      }
+    }
+    modal.classList.remove("hidden");
   }
 
   // ── OS notification permission prompt (native only) ───────────────────────
@@ -2501,6 +2538,14 @@
 
     var bell = $("btn-notifications"); if (bell) bell.onclick = openNotifications;
     var nra = $("btn-notif-readall"); if (nra) nra.onclick = markAllNotifRead;
+    var ndmClose = $("ndm-close"); if (ndmClose) ndmClose.onclick = closeNotifModal;
+    var ndmCloseX = $("ndm-close-x"); if (ndmCloseX) ndmCloseX.onclick = closeNotifModal;
+    var ndmModal = $("notif-detail-modal");
+    if (ndmModal) {
+      ndmModal.addEventListener("click", function (ev) {
+        if (ev.target === ndmModal) closeNotifModal();
+      });
+    }
     var npe = $("notif-perm-enable"); if (npe) npe.onclick = enablePush;
     var npd = $("notif-perm-dismiss"); if (npd) npd.onclick = dismissNotifPrompt;
 
@@ -2581,6 +2626,8 @@
       if (rd) { markNotifRead(rd.getAttribute("data-notif-read"), true); return; }
       var un = e.target.closest("[data-notif-unread]");
       if (un) { markNotifRead(un.getAttribute("data-notif-unread"), false); return; }
+      var vw = e.target.closest("[data-notif-view]");
+      if (vw) { openNotifModal(vw.getAttribute("data-notif-view")); return; }
       var op = e.target.closest("[data-notif-open]");
       if (op) { openNotifRoute(op.getAttribute("data-notif-open"), op.getAttribute("data-notif-id")); return; }
       var c = e.target.closest("[data-copy]");

@@ -10284,7 +10284,7 @@ function renderNotificationsList() {
         : `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">PERSONAL</span>`);
     const dateStr = n.created_at ? String(n.created_at).replace("T", " ").slice(0, 16) : "";
     return `
-      <div class="p-3 ${isRead ? 'bg-white' : 'bg-amber-50/60'} hover:bg-slate-50 transition space-y-1.5">
+      <div onclick="openNotificationModal(${n.id})" class="p-3 ${isRead ? 'bg-white' : 'bg-amber-50/60'} hover:bg-slate-50 transition space-y-1.5 cursor-pointer">
         <div class="flex items-start justify-between gap-2">
           <div class="flex items-center gap-1.5 flex-wrap">
             ${!isRead ? '<span class="w-2 h-2 rounded-full bg-rose-600 inline-block"></span>' : ''}
@@ -10293,13 +10293,13 @@ function renderNotificationsList() {
           </div>
           <span class="text-[9px] font-mono text-slate-400 whitespace-nowrap">${escapeHTML(dateStr)}</span>
         </div>
-        <p class="text-[11px] text-slate-600 leading-snug">${escapeHTML(n.message || '')}</p>
+        <p class="text-[11px] text-slate-600 leading-snug line-clamp-2">${escapeHTML(n.message || '')}</p>
         <div class="flex items-center gap-2 pt-0.5 text-[10px] font-bold">
+          <button type="button" onclick="event.stopPropagation(); openNotificationModal(${n.id})" class="text-indigo-600 hover:text-indigo-800">Open</button>
           ${isRead
-            ? `<button type="button" onclick="toggleNotificationRead(${n.id}, false)" class="text-slate-500 hover:text-slate-800">Mark Unread</button>`
-            : `<button type="button" onclick="toggleNotificationRead(${n.id}, true)" class="text-emerald-700 hover:text-emerald-900">✓ Mark Read</button>`}
-          ${n.action_route ? `<button type="button" onclick="openNotificationRoute('${escapeAttr(n.action_route)}', ${n.id})" class="text-indigo-600 hover:text-indigo-800">Open &rarr;</button>` : ''}
-          <button type="button" onclick="clearSingleNotification(${n.id})" class="ml-auto text-rose-500 hover:text-rose-700">Clear</button>
+            ? `<button type="button" onclick="event.stopPropagation(); toggleNotificationRead(${n.id}, false)" class="text-slate-500 hover:text-slate-800">Mark Unread</button>`
+            : `<button type="button" onclick="event.stopPropagation(); toggleNotificationRead(${n.id}, true)" class="text-emerald-700 hover:text-emerald-900">✓ Mark Read</button>`}
+          <button type="button" onclick="event.stopPropagation(); clearSingleNotification(${n.id})" class="ml-auto text-rose-500 hover:text-rose-700">Clear</button>
         </div>
       </div>
     `;
@@ -10364,6 +10364,73 @@ async function clearAllNotifications() {
   }
 }
 window.clearAllNotifications = clearAllNotifications;
+
+function closeNotificationModal() {
+  const modal = document.getElementById("wmc-notif-detail-modal");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeNotificationModal = closeNotificationModal;
+
+async function openNotificationModal(id) {
+  const item = cachedNotifications.find(n => Number(n.id) === Number(id));
+  if (!item) return;
+  if (!item.is_read) {
+    await toggleNotificationRead(id, true);
+  }
+  const drawer = document.getElementById("topbar-notif-drawer");
+  if (drawer) drawer.classList.add("hidden");
+
+  let modal = document.getElementById("wmc-notif-detail-modal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "wmc-notif-detail-modal";
+    modal.className = "hidden fixed inset-0 z-[100] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4";
+    modal.innerHTML = `
+      <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden">
+        <div class="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-start justify-between gap-3">
+          <div class="space-y-1">
+            <div id="wmc-notif-modal-meta" class="flex items-center gap-2 flex-wrap text-[10px]"></div>
+            <h3 id="wmc-notif-modal-title" class="font-black text-base text-wmcNavy-950 leading-snug"></h3>
+          </div>
+          <button type="button" onclick="closeNotificationModal()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition text-lg leading-none" aria-label="Close">&times;</button>
+        </div>
+        <div class="p-5 max-h-[60vh] overflow-y-auto">
+          <p id="wmc-notif-modal-body" class="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap break-words"></p>
+        </div>
+        <div id="wmc-notif-modal-actions" class="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 flex-wrap"></div>
+      </div>
+    `;
+    modal.addEventListener("click", (ev) => {
+      if (ev.target === modal) closeNotificationModal();
+    });
+    document.body.appendChild(modal);
+  }
+
+  const scopeLabel = (item.scope === "MARKETPLACE" || String(item.recipient_type || "").toUpperCase() === "ALL_MEMBERS")
+    ? '<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-black">MARKETPLACE</span>'
+    : ((item.scope === "EXCO" || ["EXCO", "ALL_ADMIN", "OFFICER"].includes(String(item.recipient_type || "").toUpperCase()))
+      ? '<span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-black">EXCO</span>'
+      : '<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-black">PERSONAL</span>');
+  const dateStr = item.created_at ? String(item.created_at).replace("T", " ").slice(0, 16) : "";
+  const catTag = item.category ? `<span class="px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-bold">${escapeHTML(String(item.category))}</span>` : "";
+
+  document.getElementById("wmc-notif-modal-meta").innerHTML = `${scopeLabel}${catTag}${dateStr ? `<span class="font-mono text-slate-400">${escapeHTML(dateStr)}</span>` : ""}`;
+  document.getElementById("wmc-notif-modal-title").textContent = item.title || "Notification";
+  document.getElementById("wmc-notif-modal-body").textContent = item.message || "";
+
+  const routeBtn = item.action_route
+    ? `<button type="button" onclick="closeNotificationModal(); openNotificationRoute('${escapeAttr(item.action_route)}', ${item.id})" class="px-3.5 py-2 rounded-xl bg-wmcNavy-950 hover:bg-wmcNavy-800 text-white text-xs font-bold transition">Go to Section &rarr;</button>`
+    : "";
+  document.getElementById("wmc-notif-modal-actions").innerHTML = `
+    <button type="button" onclick="toggleNotificationRead(${item.id}, false); closeNotificationModal();" class="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-xs font-bold transition">Mark Unread</button>
+    <div class="flex items-center gap-2 ml-auto">
+      ${routeBtn}
+      <button type="button" onclick="closeNotificationModal()" class="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold transition">Close</button>
+    </div>
+  `;
+  modal.classList.remove("hidden");
+}
+window.openNotificationModal = openNotificationModal;
 
 async function openNotificationRoute(route, id) {
   await toggleNotificationRead(id, true);

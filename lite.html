@@ -1096,6 +1096,22 @@
   </div>
 </div>
 
+<!-- Notification Full Message Modal -->
+<div id="notif-detail-modal" class="modal hidden">
+  <div class="modal-card" style="max-height:82vh;display:flex;flex-direction:column">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">
+      <h3 id="ndm-title" style="margin:0;line-height:1.35">Notification</h3>
+      <button class="icon-btn" id="ndm-close-x" type="button" aria-label="Close" style="flex-shrink:0">&times;</button>
+    </div>
+    <div id="ndm-meta" class="muted" style="font-size:11px;margin-top:6px"></div>
+    <div id="ndm-body" style="margin-top:12px;font-size:13.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word;overflow-y:auto;max-height:48vh"></div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="ndm-close" type="button">Close</button>
+      <button class="btn teal hidden" id="ndm-goto" type="button">Go to section &rarr;</button>
+    </div>
+  </div>
+</div>
+
 <!-- In-app Squad Checkout Modal (WebView-safe fallback if inline widget is unavailable) -->
 <div id="squad-checkout-modal" class="modal hidden" style="padding:0">
   <div style="width:100%;height:100%;display:flex;flex-direction:column;background:var(--navy)">
@@ -1112,6 +1128,6 @@
 <div id="toast" class="toast"></div>
 
 <script src="https://checkout.squadco.com/widget/squad.min.js" defer></script>
-<script src="/lite.js?v=20261227-security-v5"></script>
+<script src="/lite.js?v=20261230-notif-modal"></script>
 </body>
 </html>

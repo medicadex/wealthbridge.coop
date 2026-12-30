@@ -8514,6 +8514,12 @@ class WealthbridgeDB:
             loan_doc = {"id": loan_id, "tenure_months": 1, "total_amount_payable": total_payable,
                         "principal_amount": amount_dec, "admin_cost_fee": admin_fee}
             self._generate_loan_repayment_schedule(cursor, loan_doc, anchor)
+            tx_ref = f"TXN-{anchor.strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}"
+            cursor.execute("""
+                INSERT INTO transactions
+                (transaction_ref, member_id, transaction_type, ledger_category, amount, payment_method, channel_reference, narration, status)
+                VALUES (%s, %s, 'DEBIT', 'LOAN_DISBURSEMENT', %s, 'UTILITY_VENDING', %s, %s, 'VERIFIED');
+            """, (tx_ref, member_id, amount_dec, source_vending_ref or ref, purpose[:250]))
             conn.commit()
             return {"status": "success", "id": loan_id, "loan_reference": loan_ref,
                     "principal_amount": float(amount_dec), "total_amount_payable": float(total_payable),
